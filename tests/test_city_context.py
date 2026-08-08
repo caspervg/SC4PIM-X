@@ -607,14 +607,10 @@ def test_atc_billboards_are_depth_tested_without_writing_depth(monkeypatch):
 def test_atc_world_scale_matches_sprite_pixel_density_per_zoom():
     import sc4pimx.SC4LotPreview as preview
 
+    boost = preview.LotEditorWin.ATC_PREVIEW_SIZE_BOOST
     # AVP sprites are authored at 1<<zoom px/m: 1, 2, 4, 8, 16.
-    assert [preview.LotEditorWin.atc_world_scale(z) for z in range(5)] == [
-        1.0,
-        0.5,
-        0.25,
-        0.125,
-        0.0625,
-    ]
+    for zoom, base in enumerate([1.0, 0.5, 0.25, 0.125, 0.0625]):
+        assert preview.LotEditorWin.atc_world_scale(zoom) == pytest.approx(base * boost)
 
 
 def test_atc_billboard_keeps_the_camera_zoom_scale(monkeypatch):

@@ -663,6 +663,12 @@ class LotEditorWin(wx.Frame):
     zoomScale = [1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1.0 / 2.0, 1, 2, 4, 8]
     zoomScale3D = [1 / 32.0, 1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1.0 / 2.0, 1, 2, 4]
     zoomScaleATC = [1 / 64.0, 1.0 / 32.0, 1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1 / 2.0, 1, 2]
+    # Slight uniform enlargement so the small pixel-art anims stay readable
+    # next to full S3D props. A per-asset fudge, not a derived constant: AVP
+    # chunks include varying motion/margin padding around the actual figure,
+    # so no single multiplier is exactly right for every animation.
+    ATC_PREVIEW_SIZE_BOOST = 1.3
+
     @staticmethod
     def atc_world_scale(zoom):
         """Metres per sprite pixel for the ATC variant at this asset zoom.
@@ -673,7 +679,7 @@ class LotEditorWin(wx.Frame):
         the conversion halves with every zoom step. A fixed constant only
         ever matched one zoom and left Sims tiny at every other one.
         """
-        return 1.0 / (1 << zoom)
+        return LotEditorWin.ATC_PREVIEW_SIZE_BOOST / (1 << zoom)
 
     def __init__(self, parent, ID, title, size):
         wx.Frame.__init__(self, parent, ID, title, size=size, style=wx.DEFAULT_FRAME_STYLE)
