@@ -5758,19 +5758,7 @@ class ConfigureDialog(sc.SizedDialog):
         self.ReadConfig()
         pane = self.GetContentsPane()
         pane.SetSizerType('vertical')
-        headerPane = sc.SizedPanel(pane, -1)
-        headerPane.SetSizerType('horizontal')
-        headerPane.SetSizerProp('expand', True)
-        app_bmp = UITheme.app_icon_bitmap(36)
-        if app_bmp is not None:
-            icon_ctrl = wx.StaticBitmap(headerPane, -1, app_bmp)
-            icon_ctrl.SetSizerProp('valign', 'center')
-        titlePane = sc.SizedPanel(headerPane, -1)
-        titlePane.SetSizerType('vertical')
-        titlePane.SetSizerProp('valign', 'center')
-        title_lbl = wx.StaticText(titlePane, -1, '%s %s' % (appTitle, get_version()))
-        title_lbl.SetFont(title_lbl.GetFont().Bold())
-        wx.StaticText(titlePane, -1, configurationDialogGID % parent.GID)
+        wx.StaticText(pane, -1, configurationDialogGID % parent.GID)
         self.maxisFolder = parent.maxisFolder
         self.rootFolder = parent.rootFolder
         self.listFolder = []
