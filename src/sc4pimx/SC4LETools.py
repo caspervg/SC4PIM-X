@@ -1936,6 +1936,8 @@ class LEAssetBrowserPanel(wx.Panel):
         }
         self.active_group = ''
         self.all_items = []
+        self._items_by_kind = {}
+        self._filtered_items = []
         self._selected_item = None
         # (fingerprint, items) for the last library-scope build; see _build_items.
         self._library_cache = None
@@ -2197,6 +2199,23 @@ class LEAssetBrowserPanel(wx.Panel):
         else:
             key = lambda item: item.sort_label
         self.all_items.sort(key=key, reverse=not self.sort_ascending)
+        buckets = {k: [] for k in self.KIND_FILTERS}
+        buckets['all'] = self.all_items
+        kind_to_bucket = {
+            'base texture': 'base_textures',
+            'overlay texture': 'overlay_textures',
+            'prop': 'props',
+            'effect': 'effects',
+            'flora': 'flora',
+            'family': 'families',
+        }
+        for item in self.all_items:
+            bucket = kind_to_bucket.get(item.kind)
+            if bucket is not None:
+                buckets[bucket].append(item)
+                if bucket in ('base_textures', 'overlay_textures'):
+                    buckets['textures'].append(item)
+        self._items_by_kind = buckets
 
     @staticmethod
     def _sort_hex_value(hex_id):
@@ -2273,6 +2292,10 @@ class LEAssetBrowserPanel(wx.Panel):
         self.grid.Show(not compact)
         self.list.Show(compact)
         self.thumb_slider.Show(not compact)
+        if compact:
+            self.list.SetItems(self._filtered_items)
+        else:
+            self.grid.SetItems(self._filtered_items)
         self.Layout()
 
     def OnPlopToggle(self, event):
@@ -2478,28 +2501,17 @@ class LEAssetBrowserPanel(wx.Panel):
         if self._destroyed:
             return
         text = self.search.GetValue().strip().lower()
-        filtered = []
-        for item in self.all_items:
-            if self.kind_filter == 'textures' and item.kind not in ('base texture', 'overlay texture'):
-                continue
-            if self.kind_filter == 'base_textures' and item.kind != 'base texture':
-                continue
-            if self.kind_filter == 'overlay_textures' and item.kind != 'overlay texture':
-                continue
-            if self.kind_filter == 'props' and item.kind != 'prop':
-                continue
-            if self.kind_filter == 'effects' and item.kind != 'effect':
-                continue
-            if self.kind_filter == 'flora' and item.kind != 'flora':
-                continue
-            if self.kind_filter == 'families' and item.kind != 'family':
-                continue
-            if text and text not in item.search_text:
-                continue
-            filtered.append(item)
+        pool = self._items_by_kind.get(self.kind_filter, self.all_items)
+        if text:
+            filtered = [item for item in pool if text in item.search_text]
+        else:
+            filtered = pool
+        self._filtered_items = filtered
         self.count_label.SetLabel('%d' % len(filtered))
-        self.grid.SetItems(filtered)
-        self.list.SetItems(filtered)
+        if self.presentation.GetValue():
+            self.list.SetItems(filtered)
+        else:
+            self.grid.SetItems(filtered)
 
 
 class LETreeCtrl(wx.TreeCtrl):
