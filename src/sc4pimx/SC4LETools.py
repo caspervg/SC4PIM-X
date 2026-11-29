@@ -1871,6 +1871,16 @@ class LEAssetList(wx.ListCtrl):
 class LEAssetBrowserPanel(wx.Panel):
 
     THUMB_STEPS = [56, 72, 96, 120]
+    KIND_FILTERS = (
+        'all',
+        'textures',
+        'base_textures',
+        'overlay_textures',
+        'props',
+        'effects',
+        'flora',
+        'families',
+    )
     KIND_ORDER = {
         'base texture': 0,
         'overlay texture': 1,
@@ -2069,8 +2079,14 @@ class LEAssetBrowserPanel(wx.Panel):
         event.Skip()
 
     def OnFilter(self, event):
-        labels = ['all', 'textures', 'base_textures', 'overlay_textures', 'props', 'effects', 'flora', 'families']
-        self.kind_filter = labels[self.filter_choice.GetSelection()]
+        self.kind_filter = self.KIND_FILTERS[self.filter_choice.GetSelection()]
+        self.ApplyFilters()
+
+    def SetKindFilter(self, kind):
+        if kind not in self.KIND_FILTERS or self.kind_filter == kind:
+            return
+        self.kind_filter = kind
+        self.filter_choice.SetSelection(self.KIND_FILTERS.index(kind))
         self.ApplyFilters()
 
     def OnSort(self, event):

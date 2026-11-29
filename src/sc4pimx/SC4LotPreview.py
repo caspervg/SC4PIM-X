@@ -2422,6 +2422,18 @@ class LotEditorWin(wx.Frame):
             return
         self.PlaceAsset(proxy, self.lotSizeX / 2.0, self.lotSizeY / 2.0)
 
+    _MODE_TO_CATALOG_KIND = {
+        MODE_EDIT_PROP: "props",
+        MODE_EDIT_BASETEX: "base_textures",
+        MODE_EDIT_OVERTEX: "overlay_textures",
+        MODE_EDIT_FLORA: "flora",
+    }
+
+    def _sync_catalog_filter_to_mode(self):
+        kind = self._MODE_TO_CATALOG_KIND.get(self.modeEdit)
+        if kind and hasattr(self, "assetBrowser") and self.assetBrowser is not None:
+            self.assetBrowser.SetKindFilter(kind)
+
     def _sync_mode_buttons(self):
         if hasattr(self, "modeButtons"):
             for mode, btn in self.modeButtons.items():
@@ -2461,6 +2473,7 @@ class LotEditorWin(wx.Frame):
         self.SetCursor(wx.Cursor(wx.CURSOR_ARROW))
         self.sb.SetStatusText(LEXProps, 3)
         self._sync_mode_buttons()
+        self._sync_catalog_filter_to_mode()
 
     def OnModeBuilding(self, event):
         if self.modeEdit != MODE_EDIT_BUILDING:
@@ -2482,6 +2495,7 @@ class LotEditorWin(wx.Frame):
         self.SetCursor(wx.Cursor(wx.CURSOR_ARROW))
         self.sb.SetStatusText(LEXBaseTexture, 3)
         self._sync_mode_buttons()
+        self._sync_catalog_filter_to_mode()
 
     def OnModeOverTex(self, event):
         if self.modeEdit != MODE_EDIT_OVERTEX:
@@ -2493,6 +2507,7 @@ class LotEditorWin(wx.Frame):
         self.SetCursor(wx.Cursor(wx.CURSOR_ARROW))
         self.sb.SetStatusText(LEXOverlayTexture, 3)
         self._sync_mode_buttons()
+        self._sync_catalog_filter_to_mode()
 
     def OnModeFlora(self, event):
         if self.modeEdit != MODE_EDIT_FLORA:
@@ -2504,6 +2519,7 @@ class LotEditorWin(wx.Frame):
         self.SetCursor(wx.Cursor(wx.CURSOR_ARROW))
         self.sb.SetStatusText(LEXFlora, 3)
         self._sync_mode_buttons()
+        self._sync_catalog_filter_to_mode()
 
     def OnModeTransit(self, event):
         if self.modeEdit != MODE_EDIT_TRANSIT:
