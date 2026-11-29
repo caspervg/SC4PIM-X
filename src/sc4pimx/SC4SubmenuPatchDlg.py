@@ -91,6 +91,9 @@ class SubmenuAssignmentDialog(wx.Dialog):
         self._checked = set()  # tgis
         self._order = []
         self._loaded_parent_id = None
+        self._last_parent_id = object()
+        self._auto_loaded_tgis = set()
+        self._writable_cache = {}
 
         search_row = wx.BoxSizer(wx.HORIZONTAL)
         self.searchCtrl = wx.SearchCtrl(self, -1, style=wx.TE_PROCESS_ENTER)
@@ -178,10 +181,27 @@ class SubmenuAssignmentDialog(wx.Dialog):
             sources.setdefault(member.tgi, set()).add(member.via)
         return sources
 
+    def _is_writable(self, path):
+        if not path:
+            return False
+        cached = self._writable_cache.get(path)
+        if cached is not None:
+            return cached
+        writable = os.path.isfile(path) and os.access(path, os.W_OK)
+        self._writable_cache[path] = writable
+        return writable
+
     def _load_existing_exemplar_members(self, parent_id):
-        if self.mode != MODE_EXEMPLAR or parent_id is None or parent_id == self._loaded_parent_id:
+        if self.mode != MODE_EXEMPLAR or parent_id == self._loaded_parent_id:
             return
+        for tgi in self._auto_loaded_tgis:
+            self._targets.pop(tgi, None)
+            self._checked.discard(tgi)
+        self._auto_loaded_tgis.clear()
         self._loaded_parent_id = parent_id
+        if parent_id is None:
+            return
+        loaded = 0
         for member in menu_members(self.virtual_dat).get(parent_id, ()):
             if member.via != "exemplar" or member.kind != "building":
                 continue
@@ -192,10 +212,20 @@ class SubmenuAssignmentDialog(wx.Dialog):
             target = PatchTarget(member.kind, exemplar, member.name)
             if target.tgi not in self._targets:
                 self._add_target(target, checked=True)
+                self._auto_loaded_tgis.add(target.tgi)
+                loaded += 1
+                if loaded >= _SEARCH_LIMIT:
+                    break
 
     def _on_parent_changed(self, event):
         parent_id = self.parentCombo.GetMenuId()
+        if parent_id == self._last_parent_id:
+            if event is not None:
+                event.Skip()
+            return
+        self._last_parent_id = parent_id
         if parent_id is None:
+            self._load_existing_exemplar_members(None)
             self.parentInfo.SetLabel(LEXNewSubmenuInvalidParent)
         else:
             self._load_existing_exemplar_members(parent_id)
@@ -258,8 +288,7 @@ class SubmenuAssignmentDialog(wx.Dialog):
                 else:
                     status = ""
                 if self.mode == MODE_EXEMPLAR:
-                    path = target.exemplar.entry.fileName
-                    if not path or not os.path.isfile(path) or not os.access(path, os.W_OK):
+                    if not self._is_writable(target.exemplar.entry.fileName):
                         status = LEXSubmenuStatusCannotModify
                 self.list.SetStringItem(idx, 4, status)
                 item = ULC.CreateListItem(idx, 0)
@@ -273,7 +302,14 @@ class SubmenuAssignmentDialog(wx.Dialog):
             self._checked.update(t.tgi for t in self._order)
         else:
             self._checked.clear()
-        self._refresh()
+        self.list.Freeze()
+        try:
+            for idx, target in enumerate(self._order):
+                item = ULC.CreateListItem(idx, 0)
+                item = self.list._mainWin.GetItem(item, 0)
+                self.list._mainWin.CheckItem(item, target.tgi in self._checked)
+        finally:
+            self.list.Thaw()
 
     def _on_item_checked(self, event):
         idx = event.GetIndex()
