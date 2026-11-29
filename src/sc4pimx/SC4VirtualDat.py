@@ -118,6 +118,50 @@ class VirtualDat(object):
         for desc in possibles:
             return desc
 
+    def _building_by_iid_index(self):
+        cat = self.categories.get(210746197)
+        descs = cat.descriptors if cat is not None else ()
+        key = (id(cat), len(descs))
+        cached = getattr(self, '_building_iid_cache', None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        index = {}
+        for desc in descs:
+            iid = desc.exemplar.entry.tgi[2]
+            if iid not in index:
+                index[iid] = desc
+        self._building_iid_cache = (key, index)
+        return index
+
+    def _lots_by_building_iid_index(self):
+        cat = self.categories.get(210091300)
+        descs = cat.descriptors if cat is not None else ()
+        key = (id(cat), len(descs))
+        cached = getattr(self, '_lot_building_iid_cache', None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        index = {}
+        for desc in descs:
+            seen_iids = set()
+            for lcp in range(2297284864, 2297286143):
+                values = desc.exemplar.GetProp(lcp)
+                if values is None:
+                    break
+                if values[0] == 0 and len(values) > 12:
+                    iid = values[12]
+                    if iid not in seen_iids:
+                        seen_iids.add(iid)
+                        index.setdefault(iid, []).append(desc)
+        self._lot_building_iid_cache = (key, index)
+        return index
+
+    @staticmethod
+    def _building_possible_iids(buildingExamplar):
+        families = buildingExamplar.GetProp(662775920)
+        if families is not None:
+            return list(families) + [buildingExamplar.entry.tgi[2]]
+        return [buildingExamplar.entry.tgi[2]]
+
     def FindBuildingFromLot(self, lotExamplar):
         buildingID = None
         for lcp in range(2297284864, 2297286144):
@@ -130,48 +174,33 @@ class VirtualDat(object):
 
         if buildingID is None:
             return
-        return self.FindBuildingFromID(buildingID)
+        if buildingID in self.categories:
+            return self.FindBuildingFromID(buildingID)
+        return self._building_by_iid_index().get(buildingID)
+
+    def HasLotForBuilding(self, buildingExamplar):
+        index = self._lots_by_building_iid_index()
+        return any(iid in index for iid in self._building_possible_iids(buildingExamplar))
 
     def FindLotFromBuilding(self, buildingExamplar):
-        if buildingExamplar.GetProp(662775920) is not None:
-            possibles = list(buildingExamplar.GetProp(662775920)) + [buildingExamplar.entry.tgi[2]]
-        else:
-            possibles = [
-                buildingExamplar.entry.tgi[2]]
-
-        def UseThisIID(desc):
-            for lcp in range(2297284864, 2297286143):
-                values = desc.exemplar.GetProp(lcp)
-                if values is None:
-                    return False
-                if values[0] == 0 and values[12] in possibles:
-                    return True
-
-            return False
-
-        descs = list(filter(UseThisIID, self.categories[210091300].descriptors))
-        if len(descs) > 0:
-            return descs[0]
+        index = self._lots_by_building_iid_index()
+        for iid in self._building_possible_iids(buildingExamplar):
+            lots = index.get(iid)
+            if lots:
+                return lots[0]
         return
 
     def FindAllLotsFromBuilding(self, buildingExamplar):
-        if buildingExamplar.GetProp(662775920) is not None:
-            possibles = list(buildingExamplar.GetProp(662775920)) + [buildingExamplar.entry.tgi[2]]
-        else:
-            possibles = [
-                buildingExamplar.entry.tgi[2]]
-
-        def UseThisIID(desc):
-            for lcp in range(2297284864, 2297286143):
-                values = desc.exemplar.GetProp(lcp)
-                if values is None:
-                    return False
-                if values[0] == 0 and values[12] in possibles:
-                    return True
-
-            return False
-
-        return list(filter(UseThisIID, self.categories[210091300].descriptors))
+        index = self._lots_by_building_iid_index()
+        result = []
+        seen = set()
+        for iid in self._building_possible_iids(buildingExamplar):
+            for desc in index.get(iid, ()):
+                desc_id = id(desc)
+                if desc_id not in seen:
+                    seen.add(desc_id)
+                    result.append(desc)
+        return result
 
     def FindPropFromID(self, propID):
         if propID in self.categories:

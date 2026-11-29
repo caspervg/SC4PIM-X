@@ -3899,7 +3899,7 @@ class NoteBookPanel(wx.Panel):
             # main Submenus menu instead.
             menu.Append(self.popupID40, LEXBuildingSubmenuMenuItem)
             menu.Append(self.popupID43, LEXSubmenuPatchMenuItem)
-            if self.virtual_dat.FindAllLotsFromBuilding(self.exemplar):
+            if self.virtual_dat.HasLotForBuilding(self.exemplar):
                 menu.Append(self.popupID41, popupPropertyMenuItem41)
             if _can_create_growable_lot(
                     lambda category_id: IsFromCategory(self.virtual_dat.categories[category_id], self.exemplar),
