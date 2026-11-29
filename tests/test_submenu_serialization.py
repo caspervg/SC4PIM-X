@@ -142,3 +142,64 @@ def test_direct_batch_plan_skips_existing_and_non_building_targets(tmp_path):
         ("Building", "present"),
         ("Flora", "unsupported"),
     ]
+
+
+def test_direct_batch_removal_removes_submenu_and_clears_empty_property(tmp_path):
+    submenu = _property(0xAA1DD399, "Building Submenus", 1)
+    virtual_dat = SimpleNamespace(properties={submenu.ID: submenu})
+    package = tmp_path / "buildings.SC4Desc"
+    entry = _new_populated_exemplar_entry(
+        (0x6534284A, 0x11111111, 0x22222222),
+        str(package),
+        virtual_dat,
+        [CreateAProp(submenu, (0xAAAA0001,))],
+    )
+    _write_entries_atomic(str(package), [entry])
+    virtual_dat.GetAllEntriesFromFile = lambda path: [entry] if path == str(package) else []
+    target = PatchTarget("building", entry.exemplar, "Test building")
+
+    packages, skipped = _plan_exemplar_submenu_updates([], 0xAAAA0001, removals=[target])
+    updated, failures, _backups = _execute_exemplar_submenu_updates(
+        virtual_dat, packages, 0xAAAA0001, create_backups=False, remove_tgis={target.tgi},
+    )
+
+    assert skipped == []
+    assert updated == [target]
+    assert failures == []
+    assert entry.exemplar.GetProp(submenu.ID) is None
+
+
+def test_patch_cohort_member_removal_updates_and_unlinks_empty_file(tmp_path):
+    from sc4pimx.SC4PIMApp import _new_exemplar_patch_entry, _remove_patch_submenu_member
+
+    targets_prop = _property(0x0062E78A, "Exemplar Patch Targets", 1)
+    submenu_prop = _property(0xAA1DD399, "Building Submenus", 1)
+    virtual_dat = SimpleNamespace(
+        properties={targets_prop.ID: targets_prop, submenu_prop.ID: submenu_prop},
+    )
+    package = tmp_path / "SubmenuPatch_0xAAAA0001.SC4Desc"
+    cohort = _new_exemplar_patch_entry(
+        0x55550001,
+        str(package),
+        virtual_dat,
+        [
+            CreateAProp(targets_prop, (0x11111111, 0x22222222, 0x33333333, 0x44444444)),
+            CreateAProp(submenu_prop, (0xAAAA0001,)),
+        ],
+    )
+    _write_entries_atomic(str(package), [cohort])
+    virtual_dat.cohorts = [cohort]
+    virtual_dat.allEntries = [cohort]
+    virtual_dat.GetAllEntriesFromFile = lambda path: [cohort] if path == str(package) else []
+
+    assert _remove_patch_submenu_member(
+        virtual_dat, 0xAAAA0001, (0x6534284A, 0x11111111, 0x22222222),
+    ) == 1
+    assert cohort.exemplar.GetProp(targets_prop.ID) == [0x33333333, 0x44444444]
+    assert package.is_file()
+
+    assert _remove_patch_submenu_member(
+        virtual_dat, 0xAAAA0001, (0x6534284A, 0x33333333, 0x44444444),
+    ) == 1
+    assert not package.exists()
+    assert virtual_dat.cohorts == []

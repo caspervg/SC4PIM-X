@@ -48,6 +48,7 @@ class SubmenuTreeActions:
         open_descriptor: typing.Optional[typing.Callable[[object], None]] = None,
         open_menu: typing.Optional[typing.Callable[[tuple], None]] = None,
         change_icon: typing.Optional[typing.Callable[[object], bool]] = None,
+        remove_member: typing.Optional[typing.Callable[[int, object], bool]] = None,
     ):
         self.new_submenu = new_submenu
         self.edit_exemplars = edit_exemplars
@@ -55,6 +56,7 @@ class SubmenuTreeActions:
         self.open_descriptor = open_descriptor
         self.open_menu = open_menu
         self.change_icon = change_icon
+        self.remove_member = remove_member
 
 
 class SubmenuTreeDialog(wx.Dialog):
@@ -110,10 +112,13 @@ class SubmenuTreeDialog(wx.Dialog):
         set_button_icon(self.iconButton, "photo")
         self.openButton = wx.Button(self, -1, LEXSubmenuTreeOpenItem)
         set_button_icon(self.openButton, "folder-open")
+        self.removeButton = wx.Button(self, -1, LEXSubmenuTreeRemoveItem)
+        set_button_icon(self.removeButton, "trash")
         self.copyButton = wx.Button(self, -1, LEXSubmenuTreeCopyId)
         set_button_icon(self.copyButton, "copy")
         for button in (self.newButton, self.exemplarButton, self.patchButton,
-                       self.iconButton, self.openButton, self.copyButton):
+                       self.iconButton, self.openButton, self.removeButton,
+                       self.copyButton):
             actions_row.Add(button, 0, wx.RIGHT, 6)
         actions_row.AddStretchSpacer(1)
         closeButton = wx.Button(self, wx.ID_CLOSE, LEXSubmenuTreeClose)
@@ -142,6 +147,7 @@ class SubmenuTreeDialog(wx.Dialog):
         self.patchButton.Bind(wx.EVT_BUTTON, self._on_create_patch)
         self.iconButton.Bind(wx.EVT_BUTTON, self._on_change_icon)
         self.openButton.Bind(wx.EVT_BUTTON, self._on_open_item)
+        self.removeButton.Bind(wx.EVT_BUTTON, self._on_remove_member)
         self.copyButton.Bind(wx.EVT_BUTTON, self._on_copy_id)
         closeButton.Bind(wx.EVT_BUTTON, lambda _evt: self.Close())
         self.Bind(wx.EVT_CLOSE, self._on_close)
@@ -388,7 +394,17 @@ class SubmenuTreeDialog(wx.Dialog):
         self.patchButton.Enable(self.actions.create_patch is not None and menu_id is not None)
         self.iconButton.Enable(self._icon_editable() is not None)
         self.openButton.Enable(self._openable() is not None)
+        self.removeButton.Enable(self._removable_member() is not None)
         self.copyButton.Enable(has_menu)
+
+    def _removable_member(self):
+        if self.actions.remove_member is None:
+            return None
+        kind, payload = self._selected_data()
+        menu_id = self._selected_menu_id()
+        if kind == "member" and menu_id is not None:
+            return (menu_id, payload)
+        return None
 
     def _icon_editable(self):
         """The selected menu, if its icon lives in an editable plugin file."""
@@ -457,6 +473,7 @@ class SubmenuTreeDialog(wx.Dialog):
              self.actions.create_patch is not None and self._selected_menu_id() is not None),
             (LEXSubmenuIconMenuItem, self._on_change_icon, self._icon_editable() is not None),
             (LEXSubmenuTreeOpenItem, self._on_open_item, self.openButton.IsEnabled()),
+            (LEXSubmenuTreeRemoveItem, self._on_remove_member, self.removeButton.IsEnabled()),
             (LEXSubmenuTreeCopyId, self._on_copy_id, self.copyButton.IsEnabled()),
         ):
             item_id = wx.NewIdRef()
@@ -505,6 +522,15 @@ class SubmenuTreeDialog(wx.Dialog):
                 self.actions.open_descriptor(payload.descriptor)
             else:
                 self.actions.open_menu(payload.tgi)
+        if hasattr(event, "Skip"):
+            event.Skip()
+
+    def _on_remove_member(self, event):
+        target = self._removable_member()
+        if target is not None:
+            menu_id, member = target
+            if self.actions.remove_member(menu_id, member):
+                self.Reload(force=True)
         if hasattr(event, "Skip"):
             event.Skip()
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from typing import Optional
 
@@ -43,6 +43,7 @@ class SubmenuAssignmentResult:
     parent_id: int
     mode: str
     create_backups: bool = False
+    removals: list = field(default_factory=list)
 
 
 # Compatibility for callers/tests that imported the old result name.
@@ -87,6 +88,7 @@ class SubmenuAssignmentDialog(wx.Dialog):
         self._targets = {}  # tgi -> PatchTarget
         self._checked = set()  # tgis
         self._order = []
+        self._loaded_parent_id = None
 
         search_row = wx.BoxSizer(wx.HORIZONTAL)
         self.searchCtrl = wx.SearchCtrl(self, -1, style=wx.TE_PROCESS_ENTER)
@@ -173,11 +175,27 @@ class SubmenuAssignmentDialog(wx.Dialog):
             sources.setdefault(member.tgi, set()).add(member.via)
         return sources
 
+    def _load_existing_exemplar_members(self, parent_id):
+        if self.mode != MODE_EXEMPLAR or parent_id is None or parent_id == self._loaded_parent_id:
+            return
+        self._loaded_parent_id = parent_id
+        for member in menu_members(self.virtual_dat).get(parent_id, ()):
+            if member.via != "exemplar" or member.kind != "building":
+                continue
+            descriptor = getattr(member, "descriptor", None)
+            exemplar = getattr(descriptor, "exemplar", None)
+            if exemplar is None:
+                continue
+            target = PatchTarget(member.kind, exemplar, member.name)
+            if target.tgi not in self._targets:
+                self._add_target(target, checked=True)
+
     def _on_parent_changed(self, event):
         parent_id = self.parentCombo.GetMenuId()
         if parent_id is None:
             self.parentInfo.SetLabel(LEXNewSubmenuInvalidParent)
         else:
+            self._load_existing_exemplar_members(parent_id)
             entries = menu_entries(self.virtual_dat)
             count = len(menu_members(self.virtual_dat).get(parent_id, ()))
             self.parentInfo.SetLabel(LEXSubmenuPatchParentInfo % (
@@ -197,8 +215,13 @@ class SubmenuAssignmentDialog(wx.Dialog):
     def _on_search(self, event):
         query = self.searchCtrl.GetValue().strip()
         found = _search_candidates(self.virtual_dat, query, mode=self.mode)
+        existing = self._current_member_sources() if self.mode == MODE_EXEMPLAR else {}
         for target in found:
-            self._add_target(target)
+            if target.tgi not in self._targets:
+                already_direct = (
+                    self.mode == MODE_EXEMPLAR and "exemplar" in existing.get(target.tgi, ())
+                )
+                self._add_target(target, checked=already_direct)
         self._refresh()
         if query and not found:
             self.parentInfo.SetLabel(LEXSubmenuPatchNoMatches % query)
@@ -270,8 +293,28 @@ class SubmenuAssignmentDialog(wx.Dialog):
         selected = [t for t in self._targets.values() if t.tgi in self._checked]
         if self.mode == MODE_EXEMPLAR:
             pending = [t for t in selected if "exemplar" not in existing.get(t.tgi, ())]
-        else:
-            pending = [t for t in selected if t.tgi not in existing]
+            removals = [
+                t for t in self._targets.values()
+                if t.tgi not in self._checked and "exemplar" in existing.get(t.tgi, ())
+            ]
+            if not pending and not removals:
+                wx.MessageBox(
+                    LEXSubmenuExemplarNothingToUpdate if self._targets else LEXSubmenuPatchNoTargets,
+                    LEXSubmenuExemplarBatchDialogTitle,
+                    wx.OK | wx.ICON_INFORMATION,
+                    self,
+                )
+                return
+            self._result = SubmenuAssignmentResult(
+                targets=pending,
+                parent_id=parent_id,
+                mode=self.mode,
+                create_backups=bool(self.backupCheck and self.backupCheck.GetValue()),
+                removals=removals,
+            )
+            self.EndModal(wx.ID_OK)
+            return
+        pending = [t for t in selected if t.tgi not in existing]
         if not selected:
             wx.MessageBox(LEXSubmenuPatchNoTargets, LEXSubmenuPatchDialogTitle, wx.OK | wx.ICON_ERROR, self)
             return

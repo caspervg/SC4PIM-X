@@ -529,8 +529,8 @@ def _next_backup_path(file_name):
     return candidate
 
 
-def _plan_exemplar_submenu_updates(targets, submenu_id):
-    """Group direct building-exemplar membership updates by source package."""
+def _plan_exemplar_submenu_updates(targets, submenu_id, removals=()):
+    """Group direct building-exemplar membership additions and removals by package."""
     packages = {}
     skipped = []
     for target in targets:
@@ -546,6 +546,19 @@ def _plan_exemplar_submenu_updates(targets, submenu_id):
             skipped.append((target, 'unwritable'))
             continue
         packages.setdefault(file_name, []).append(target)
+    for target in removals:
+        if target.kind != 'building':
+            skipped.append((target, 'unsupported'))
+            continue
+        current = set(target.exemplar.GetProp(0xAA1DD399) or ())
+        if submenu_id not in current:
+            skipped.append((target, 'absent'))
+            continue
+        file_name = target.exemplar.entry.fileName
+        if not file_name or not os.path.isfile(file_name) or not os.access(file_name, os.W_OK):
+            skipped.append((target, 'unwritable'))
+            continue
+        packages.setdefault(file_name, []).append(target)
     return packages, skipped
 
 
@@ -555,11 +568,21 @@ def _set_exemplar_submenu_membership(virtual_dat, exemplar, submenu_id):
     exemplar.Maj()
 
 
-def _execute_exemplar_submenu_updates(virtual_dat, packages, submenu_id, create_backups=True):
+def _remove_exemplar_submenu_membership(virtual_dat, exemplar, submenu_id):
+    values = sorted(set(exemplar.GetProp(0xAA1DD399) or ()) - {submenu_id})
+    if values:
+        exemplar.AddTextProp(CreateAProp(virtual_dat.properties[0xAA1DD399], tuple(values)))
+    else:
+        exemplar.RemoveProp(0xAA1DD399)
+    exemplar.Maj()
+
+
+def _execute_exemplar_submenu_updates(virtual_dat, packages, submenu_id, create_backups=True, remove_tgis=()):
     """Apply a prepared direct-membership plan, writing each package once."""
     updated = []
     failures = []
     backups = []
+    remove_set = set(remove_tgis)
     for file_name, targets in packages.items():
         originals = {
             target.tgi: tuple(target.exemplar.GetProp(0xAA1DD399) or ())
@@ -567,7 +590,10 @@ def _execute_exemplar_submenu_updates(virtual_dat, packages, submenu_id, create_
         }
         try:
             for target in targets:
-                _set_exemplar_submenu_membership(virtual_dat, target.exemplar, submenu_id)
+                if target.tgi in remove_set:
+                    _remove_exemplar_submenu_membership(virtual_dat, target.exemplar, submenu_id)
+                else:
+                    _set_exemplar_submenu_membership(virtual_dat, target.exemplar, submenu_id)
             entries = list(virtual_dat.GetAllEntriesFromFile(file_name))
             if not entries:
                 raise ValueError('Package has no indexed entries')
@@ -884,7 +910,10 @@ def exemplar_into_submenu_flow(window, virtual_dat, seed=None, parent_id=None):
     )
     if result is None:
         return None
-    packages, skipped = _plan_exemplar_submenu_updates(result.targets, result.parent_id)
+    removals = list(getattr(result, 'removals', ()))
+    packages, skipped = _plan_exemplar_submenu_updates(
+        result.targets, result.parent_id, removals=removals,
+    )
     update_count = sum(len(targets) for targets in packages.values())
     if not update_count:
         wx.MessageBox(LEXSubmenuExemplarNothingToUpdate, LEXSubmenuExemplarBatchDialogTitle,
@@ -899,7 +928,9 @@ def exemplar_into_submenu_flow(window, virtual_dat, seed=None, parent_id=None):
     if answer != wx.YES:
         return None
     updated, failures, backups = _execute_exemplar_submenu_updates(
-        virtual_dat, packages, result.parent_id, create_backups=result.create_backups,
+        virtual_dat, packages, result.parent_id,
+        create_backups=result.create_backups,
+        remove_tgis={t.tgi for t in removals},
     )
     if failures:
         details = '\n'.join('%s: %s' % (os.path.basename(path), error)
@@ -1056,6 +1087,125 @@ def _open_submenu_button_page(frame, virtual_dat, tgi):
     frame.FillPropList(BuildingDesc(entry), False)
 
 
+def _remove_patch_submenu_member(virtual_dat, menu_id, target_tgi):
+    """Remove *target_tgi* from any writable patch cohort assigning it to *menu_id*."""
+    target_pair = (int(target_tgi[1]) & 0xFFFFFFFF, int(target_tgi[2]) & 0xFFFFFFFF)
+    touched = 0
+    cohorts = list(getattr(virtual_dat, 'cohorts', ()) or ())
+    for entry in cohorts:
+        tgi = tuple(getattr(entry, 'tgi', ()) or ())
+        if len(tgi) < 2 or (int(tgi[1]) & 0xFFFFFFFF) != EXEMPLAR_PATCH_GROUP:
+            continue
+        exemplar = getattr(entry, 'exemplar', None)
+        if exemplar is None:
+            continue
+        values = exemplar.GetProp(0xAA1DD399) or exemplar.GetProp(0x8A2602CA) or ()
+        if menu_id not in {int(v) & 0xFFFFFFFF for v in values}:
+            continue
+        targets = exemplar.GetProp(0x0062E78A) or ()
+        pairs = [
+            (int(targets[i]) & 0xFFFFFFFF, int(targets[i + 1]) & 0xFFFFFFFF)
+            for i in range(0, len(targets) - 1, 2)
+        ]
+        if target_pair not in pairs:
+            continue
+        file_name = entry.fileName
+        if not file_name or not os.path.isfile(file_name) or not os.access(file_name, os.W_OK):
+            continue
+        remaining = [pair for pair in pairs if pair != target_pair]
+        entries = list(virtual_dat.GetAllEntriesFromFile(file_name))
+        if remaining:
+            flat = tuple(v for pair in remaining for v in pair)
+            exemplar.AddTextProp(CreateAProp(virtual_dat.properties[0x0062E78A], flat))
+            exemplar.Maj()
+            _write_entries_atomic(file_name, entries, bRecompress=False)
+        else:
+            remaining_entries = [e for e in entries if e is not entry]
+            if remaining_entries:
+                _write_entries_atomic(file_name, remaining_entries, bRecompress=False)
+            else:
+                os.unlink(file_name)
+            if hasattr(virtual_dat, 'cohorts') and entry in virtual_dat.cohorts:
+                virtual_dat.cohorts.remove(entry)
+            if hasattr(virtual_dat, 'allEntries') and entry in virtual_dat.allEntries:
+                virtual_dat.allEntries.remove(entry)
+        touched += 1
+    if touched:
+        invalidate_menu_cache(virtual_dat)
+    return touched
+
+
+def remove_member_from_submenu_flow(window, virtual_dat, menu_id, member):
+    """Remove a single building or flora member from *menu_id* (exemplar or patch)."""
+    from .SC4MenuScanner import VIA_PATCH
+
+    answer = wx.MessageBox(
+        LEXSubmenuTreeRemoveConfirm % member.name,
+        LEXSubmenuTreeRemoveConfirmTitle,
+        wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+        window,
+    )
+    if answer != wx.YES:
+        return False
+
+    try:
+        if member.via == VIA_PATCH:
+            touched = _remove_patch_submenu_member(virtual_dat, menu_id, member.tgi)
+            if not touched:
+                wx.MessageBox(
+                    LEXSubmenuTreeRemoveNotWritable % member.name,
+                    LEXSubmenuTreeRemoveConfirmTitle,
+                    wx.OK | wx.ICON_WARNING,
+                    window,
+                )
+                return False
+            wx.MessageBox(
+                LEXSubmenuTreeRemoveSuccess % member.name,
+                LEXSubmenuTreeRemoveConfirmTitle,
+                wx.OK | wx.ICON_INFORMATION,
+                window,
+            )
+            return True
+
+        descriptor = getattr(member, 'descriptor', None)
+        exemplar = getattr(descriptor, 'exemplar', None)
+        file_name = getattr(getattr(exemplar, 'entry', None), 'fileName', None)
+        if exemplar is None or not file_name or not os.path.isfile(file_name) or not os.access(file_name, os.W_OK):
+            wx.MessageBox(
+                LEXSubmenuTreeRemoveNotWritable % member.name,
+                LEXSubmenuTreeRemoveConfirmTitle,
+                wx.OK | wx.ICON_WARNING,
+                window,
+            )
+            return False
+
+        if member.kind == 'flora':
+            exemplar.RemoveProp(0x8A2602CA)
+            exemplar.RemoveProp(0x8A2602CC)
+            exemplar.Maj()
+        else:
+            _remove_exemplar_submenu_membership(virtual_dat, exemplar, menu_id)
+        entries = list(virtual_dat.GetAllEntriesFromFile(file_name))
+        _write_entries_atomic(file_name, entries, bRecompress=False)
+        invalidate_menu_cache(virtual_dat)
+        wx.MessageBox(
+            LEXSubmenuTreeRemoveSuccess % member.name,
+            LEXSubmenuTreeRemoveConfirmTitle,
+            wx.OK | wx.ICON_INFORMATION,
+            window,
+        )
+        return True
+    except Exception as exc:
+        logger.exception('Could not remove %s from submenu 0x%08X', member.name, menu_id)
+        wx.MessageBox(
+            LEXSubmenuTreeRemoveFailed % (member.name, exc),
+            LEXSubmenuTreeRemoveConfirmTitle,
+            wx.OK | wx.ICON_ERROR,
+            window,
+        )
+        return False
+
+
 def open_submenu_tree_view(frame, virtual_dat):
     """Show the tree viewer wired to the frame's create/patch/open actions."""
     from .SC4SubmenuTreeDlg import SubmenuTreeActions, open_submenu_tree
@@ -1069,6 +1219,8 @@ def open_submenu_tree_view(frame, virtual_dat):
         open_descriptor=lambda descriptor: frame.FillPropList(descriptor, False),
         open_menu=lambda tgi: _open_submenu_button_page(frame, virtual_dat, tgi),
         change_icon=lambda menu_entry: change_submenu_icon_flow(frame, virtual_dat, menu_entry),
+        remove_member=lambda menu_id, member: remove_member_from_submenu_flow(
+            frame, virtual_dat, menu_id, member),
     )
     return open_submenu_tree(frame, virtual_dat, actions=actions)
 
