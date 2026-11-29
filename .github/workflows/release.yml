@@ -54,6 +54,10 @@ jobs:
       - validate-tag
       - test
     continue-on-error: ${{ matrix.platform.experimental }}
+    permissions:
+      contents: read
+      id-token: write       # for attestation
+      attestations: write   # for attestation
     strategy:
       fail-fast: false
       matrix:
@@ -120,6 +124,13 @@ jobs:
         if: runner.os == 'macOS'
         run: ditto -c -k --sequesterRsrc --keepParent dist/SC4PIMX.app "${{ matrix.platform.archive }}"
 
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-path: |
+            ${{ matrix.platform.archive }}
+            ${{ matrix.platform.sbom }}
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
@@ -148,6 +159,14 @@ jobs:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           cat > release-notes.md << 'EOF'
+          ## Verify
+
+          Check a download against its build attestation with the GitHub CLI:
+
+          ```sh
+          gh attestation verify SC4PIMX-windows-x64.zip --repo ${{ github.repository }}
+          ```
+
           ## Windows
 
           Unzip the whole `SC4PIMX` folder and run `SC4PIMX.exe` from inside it.
