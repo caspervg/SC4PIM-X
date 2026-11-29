@@ -497,6 +497,7 @@ class LEInspectorPanel(wx.Panel):
         self._last_family_id = None
         self._last_member_tgis = ()
         self._family_buttons = {}
+        self._last_family_grid_width = -1
         surface = wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOW)
         self.SetBackgroundColour(surface)
         sizer = wx.BoxSizer(wx.VERTICAL)
@@ -540,8 +541,9 @@ class LEInspectorPanel(wx.Panel):
         self.familyGrid = wx.ScrolledWindow(self, -1, style=wx.BORDER_NONE | wx.VSCROLL)
         self.familyGrid.SetBackgroundColour(surface)
         self.familyGrid.SetScrollRate(0, 12)
-        self.familySizer = wx.WrapSizer(wx.HORIZONTAL)
+        self.familySizer = wx.WrapSizer(wx.HORIZONTAL, wx.REMOVE_LEADING_SPACES)
         self.familyGrid.SetSizer(self.familySizer)
+        self.familyGrid.Bind(wx.EVT_SIZE, self._on_family_grid_size)
         family_fields.Add(self.familyGrid, 1, wx.EXPAND | wx.ALL, 4)
         sizer.Add(self.text, 0, wx.EXPAND | wx.ALL, 6)
         sizer.Add(fields, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
@@ -618,6 +620,14 @@ class LEInspectorPanel(wx.Panel):
         self.Layout()
         self._last_family_id = family_id
         self._last_member_tgis = member_tgis
+
+    def _on_family_grid_size(self, event):
+        event.Skip()
+        width = self.familyGrid.GetClientSize().width
+        if width != self._last_family_grid_width:
+            self._last_family_grid_width = width
+            self.familyGrid.Layout()
+            self.familyGrid.FitInside()
 
     def HideFamilyVariations(self):
         self._family_members = []
