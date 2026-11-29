@@ -17,6 +17,7 @@ import typing
 import wx
 from PIL import Image
 
+from . import UITheme
 from .SC4MenuScanner import (
     KIND_MENU,
     KIND_ORPHAN,
@@ -66,6 +67,7 @@ class SubmenuTreeDialog(wx.Dialog):
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
         self.virtual_dat = virtual_dat
+        UITheme.apply_app_icon(self)
         self.actions = actions or SubmenuTreeActions()
         self._entries = {}
         self._members = {}

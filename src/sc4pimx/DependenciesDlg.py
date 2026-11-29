@@ -12,7 +12,7 @@ import wx.html
 import wx.lib.sized_controls as sc
 from wx.lib.agw import ultimatelistctrl as ULC
 
-from . import catalog_db, config
+from . import UITheme, catalog_db, config
 from .DependencyCatalog import CatalogLookupResult, DependencyCatalogClient
 from .SC4Data import *
 from .SC4DatTools import *
@@ -735,6 +735,7 @@ class DependenciesDlg(sc.SizedDialog):
 
     def __init__(self, parent, exemplar):
         sc.SizedDialog.__init__(self, parent, -1, title=DependenciesDlgTitleMsg, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        UITheme.apply_app_icon(self)
         pane = self.GetContentsPane()
         pane.SetSizerType('vertical')
         self.exemplar = exemplar

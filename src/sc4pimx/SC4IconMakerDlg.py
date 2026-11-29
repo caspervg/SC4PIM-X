@@ -8,6 +8,7 @@ import wx.lib.filebrowsebutton as filebrowse
 from PIL import Image, ImageColor, ImageDraw, ImageOps
 from PIL.Image import Resampling
 
+from . import UITheme
 from .paths import asset_path
 from .TablerIcons import dialog_button, dialog_button_sizer, set_button_icon
 from .translation import *  # noqa: F401,F403
@@ -555,6 +556,7 @@ class TemplateIconDialog(wx.Dialog):
             self, parent, -1, LEXTemplateIconDialogTitle,
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
+        UITheme.apply_app_icon(self)
         settings = settings or TemplateIconSettings(colour=tuple(initial_colour))
         self._names = list_tabler_icon_names()
         self._layers = list(settings.layers)
@@ -1050,6 +1052,7 @@ class IconDlg(wx.Dialog):
 
     def __init__(self, parent, img):
         wx.Dialog.__init__(self, parent, -1, IconDlgTitle, size=wx.Size(456, 157), style=wx.CAPTION)
+        UITheme.apply_app_icon(self)
         box_sizer1 = wx.BoxSizer(wx.VERTICAL)
         file_browse = filebrowse.FileBrowseButton(self, -1, changeCallback=self.fbb_callback, labelText=IconDlgPicture,
                                                   buttonText=IconDlgBrowse)

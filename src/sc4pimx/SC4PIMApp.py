@@ -5746,10 +5746,23 @@ class ConfigureDialog(sc.SizedDialog):
     def __init__(self, parent):
         sc.SizedDialog.__init__(self, parent, -1, configurationDialogTitle,
                                 style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        UITheme.apply_app_icon(self)
         self.ReadConfig()
         pane = self.GetContentsPane()
         pane.SetSizerType('vertical')
-        wx.StaticText(pane, -1, configurationDialogGID % parent.GID)
+        headerPane = sc.SizedPanel(pane, -1)
+        headerPane.SetSizerType('horizontal')
+        headerPane.SetSizerProp('expand', True)
+        app_bmp = UITheme.app_icon_bitmap(36)
+        if app_bmp is not None:
+            icon_ctrl = wx.StaticBitmap(headerPane, -1, app_bmp)
+            icon_ctrl.SetSizerProp('valign', 'center')
+        titlePane = sc.SizedPanel(headerPane, -1)
+        titlePane.SetSizerType('vertical')
+        titlePane.SetSizerProp('valign', 'center')
+        title_lbl = wx.StaticText(titlePane, -1, '%s %s' % (appTitle, get_version()))
+        title_lbl.SetFont(title_lbl.GetFont().Bold())
+        wx.StaticText(titlePane, -1, configurationDialogGID % parent.GID)
         self.maxisFolder = parent.maxisFolder
         self.rootFolder = parent.rootFolder
         self.listFolder = []
@@ -5997,9 +6010,13 @@ class MainFrame(wx.Frame):
         submenuMenu.AppendSeparator()
         self.submenuTreeMenuItem = submenuMenu.Append(wx.ID_ANY, LEXSubmenuTreeMenuItem)
         menuBar.Append(submenuMenu, LEXSubmenuMenuTitle)
+        helpMenu = wx.Menu()
+        self.aboutMenuItem = helpMenu.Append(wx.ID_ABOUT, aboutMenuItem)
+        menuBar.Append(helpMenu, helpMenuTitle)
         self.SetMenuBar(menuBar)
         self.Bind(wx.EVT_MENU, self.OnQuit, id=104)
         self.Bind(wx.EVT_MENU, self.OnConfigure, id=201)
+        self.Bind(wx.EVT_MENU, self.OnAbout, self.aboutMenuItem)
         self.Bind(wx.EVT_MENU, self.OnShowSubmenuTree, self.submenuTreeMenuItem)
         self.Bind(wx.EVT_MENU, self.OnNewSubmenu, self.newSubmenuMenuItem)
         self.Bind(wx.EVT_MENU, self.OnBatchEditSubmenuExemplars, self.exemplarBatchMenuItem)
@@ -6221,6 +6238,18 @@ class MainFrame(wx.Frame):
             config.save_main_window(settings)
         except Exception:
             logger.exception('Failed to save main window state')
+
+    def OnAbout(self, event):
+        import wx.adv
+
+        info = wx.adv.AboutDialogInfo()
+        info.SetName(appTitle)
+        info.SetVersion(get_version())
+        info.SetDescription(aboutDescription)
+        bundle = UITheme.app_icon_bundle()
+        if bundle is not None:
+            info.SetIcon(bundle.GetIcon(wx.Size(64, 64)))
+        wx.adv.AboutBox(info, self)
 
     def OnConfigure(self, event):
         global _preload_config_result

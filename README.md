@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="assets/icons/SC4PIMX.png" alt="SC4PIM-X" width="72" />
+</p>
+
 # SC4PIM-X
 
 SC4PIM-X — also known as PIM-X, X-PIM or X-Tool — is a plugin manager and lot

@@ -64,6 +64,7 @@ def icon_colour() -> str:
 
 
 _app_icon_bundle_cache: wx.IconBundle | None = None
+_app_icon_bitmap_cache: dict[int, wx.Bitmap] = {}
 
 
 def app_icon_bundle() -> wx.IconBundle | None:
@@ -82,6 +83,23 @@ def app_icon_bundle() -> wx.IconBundle | None:
                 _app_icon_bundle_cache = bundle
                 return bundle
     return None
+
+
+def app_icon_bitmap(size: int = 36) -> wx.Bitmap | None:
+    """Return a crisp alpha-blended bitmap of the application icon at *size* px."""
+    cached = _app_icon_bitmap_cache.get(size)
+    if cached is not None:
+        return cached
+    icon_file = paths.asset_path("icons/SC4PIMX.png")
+    if not icon_file.is_file():
+        return None
+    from PIL import Image
+
+    with Image.open(icon_file) as img:
+        resized = img.convert("RGBA").resize((size, size), Image.LANCZOS)
+        bmp = wx.Bitmap.FromBufferRGBA(size, size, resized.tobytes())
+    _app_icon_bitmap_cache[size] = bmp
+    return bmp
 
 
 def apply_app_icon(window: wx.TopLevelWindow) -> None:
