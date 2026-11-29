@@ -1332,6 +1332,7 @@ class LEAssetGrid(wx.ScrolledWindow):
         self.selected = -1
         self.hovered = -1
         self._hide_state_popup()
+        self.Scroll(0, 0)
         self._update_virtual_size()
         self.Refresh(False)
 
@@ -1799,8 +1800,15 @@ class LEAssetGrid(wx.ScrolledWindow):
             outer.Add(wx.StaticBitmap(panel, -1, strip), 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         panel.SetSizer(outer)
         outer.Fit(panel)
-        popup.SetSize(panel.GetBestSize())
+        popup_size = panel.GetBestSize()
+        popup.SetSize(popup_size)
         screen_pos = self.ClientToScreen((pos.x + 16, pos.y + 18))
+        disp_idx = wx.Display.GetFromPoint(screen_pos)
+        if disp_idx != wx.NOT_FOUND:
+            area = wx.Display(disp_idx).GetClientArea()
+            px = min(screen_pos.x, area.GetRight() - popup_size.width - 4)
+            py = min(screen_pos.y, area.GetBottom() - popup_size.height - 4)
+            screen_pos = wx.Point(max(area.GetLeft() + 4, px), max(area.GetTop() + 4, py))
         popup.Position(screen_pos, (0, 0))
         popup.Show()
         self.state_popup = popup
@@ -1933,28 +1941,29 @@ class LEAssetBrowserPanel(wx.Panel):
         root.Add(self.search, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
         scopes = wx.BoxSizer(wx.HORIZONTAL)
         self.scope_buttons = {}
-        for scope, label, icon in [
+        scope_specs = [
             ('lot', LEXAssetBrowserCurrentLot, 'building-community'),
             ('library', LEXAssetBrowserLibrary, 'library'),
             ('favorites', LEXAssetBrowserFavorites, 'star'),
-        ]:
+        ]
+        for idx, (scope, label, icon) in enumerate(scope_specs):
             btn = wx.ToggleButton(self, -1, label)
             set_button_icon(btn, icon)
             btn.Bind(wx.EVT_TOGGLEBUTTON, lambda evt, value=scope: self.SetScope(value))
             self.scope_buttons[scope] = btn
-            scopes.Add(btn, 1, wx.RIGHT, 4)
+            scopes.Add(btn, 1, wx.RIGHT if idx < len(scope_specs) - 1 else 0, 4)
         root.Add(scopes, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
         self.group_bar = wx.Panel(self, -1)
         group_row = wx.BoxSizer(wx.HORIZONTAL)
         self.group_choice = wx.Choice(self.group_bar, -1, choices=[LEXAssetBrowserAllFavorites])
         self.group_choice.SetSelection(0)
-        group_row.Add(self.group_choice, 1, wx.EXPAND | wx.RIGHT, 4)
+        group_row.Add(self.group_choice, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
         self.group_add_btn = icon_button(self.group_bar, 'plus', LEXAssetBrowserNewGroup)
-        group_row.Add(self.group_add_btn, 0, wx.RIGHT, 2)
+        group_row.Add(self.group_add_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
         self.group_del_btn = icon_button(self.group_bar, 'trash', LEXAssetBrowserDeleteGroup)
-        group_row.Add(self.group_del_btn, 0)
+        group_row.Add(self.group_del_btn, 0, wx.ALIGN_CENTER_VERTICAL)
         self.group_bar.SetSizer(group_row)
-        root.Add(self.group_bar, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        root.Add(self.group_bar, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
         self.group_choice.Bind(wx.EVT_CHOICE, self.OnGroupChoice)
         self.group_add_btn.Bind(wx.EVT_BUTTON, self.OnNewGroup)
         self.group_del_btn.Bind(wx.EVT_BUTTON, self.OnDeleteGroup)
@@ -1971,7 +1980,7 @@ class LEAssetBrowserPanel(wx.Panel):
             LEXAssetBrowserFamilies,
         ])
         self.filter_choice.SetSelection(['all', 'textures', 'base_textures', 'overlay_textures', 'props', 'effects', 'flora', 'families'].index(self.kind_filter))
-        filters.Add(self.filter_choice, 1, wx.EXPAND)
+        filters.Add(self.filter_choice, 1, wx.ALIGN_CENTER_VERTICAL)
         self.sort_choice = wx.Choice(self, -1, choices=[
             LEXAssetBrowserSortName,
             LEXAssetBrowserSortType,
@@ -1979,22 +1988,25 @@ class LEAssetBrowserPanel(wx.Panel):
         ])
         self.sort_choice.SetSelection(['name', 'type', 'id'].index(self.sort_key))
         self.sort_choice.SetToolTip(LEXAssetBrowserSortBy)
-        filters.Add(self.sort_choice, 0, wx.LEFT, 6)
+        filters.Add(self.sort_choice, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 6)
         self.sort_direction = icon_toggle_button(self, 'sort-ascending', LEXAssetBrowserSortDescending)
         self.sort_direction.SetValue(not self.sort_ascending)
-        filters.Add(self.sort_direction, 0, wx.LEFT, 6)
+        filters.Add(self.sort_direction, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 4)
+        root.Add(filters, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+        view_row = wx.BoxSizer(wx.HORIZONTAL)
         self.presentation = icon_toggle_button(self, 'list', LEXAssetBrowserCompact)
-        filters.Add(self.presentation, 0, wx.LEFT, 6)
+        view_row.Add(self.presentation, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
         self.plop_toggle = icon_toggle_button(self, 'plus', LEXAssetBrowserPlopMode)
-        filters.Add(self.plop_toggle, 0, wx.LEFT, 6)
+        self.plop_toggle.Enable(False)
+        view_row.Add(self.plop_toggle, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         thumb_size = int(settings.get('ThumbSize', 72))
         thumb_idx = min(range(len(self.THUMB_STEPS)),
                         key=lambda i: abs(self.THUMB_STEPS[i] - thumb_size))
         self.thumb_slider = wx.Slider(self, -1, thumb_idx, 0, len(self.THUMB_STEPS) - 1,
                                       size=(90, -1))
         self.thumb_slider.SetToolTip(LEXAssetBrowserThumbSize)
-        filters.Add(self.thumb_slider, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 6)
-        root.Add(filters, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+        view_row.Add(self.thumb_slider, 1, wx.ALIGN_CENTER_VERTICAL)
+        root.Add(view_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
         self.grid = LEAssetGrid(self, self.thumbnail_provider, self._on_grid_select,
                                 self._on_context, self._on_activate)
         self.list = LEAssetList(self, self._on_grid_select, self._on_context, self._on_activate)
@@ -2043,6 +2055,7 @@ class LEAssetBrowserPanel(wx.Panel):
 
         def start_plop(evt):
             self._selected_item = item
+            self.plop_toggle.Enable(True)
             self.plop_toggle.SetValue(True)
             if hasattr(self.editor, 'StartPlopMode'):
                 self.editor.StartPlopMode(item)
@@ -2244,6 +2257,7 @@ class LEAssetBrowserPanel(wx.Panel):
         self.presentation.SetToolTip(label)
         self.grid.Show(not compact)
         self.list.Show(compact)
+        self.thumb_slider.Show(not compact)
         self.Layout()
 
     def OnPlopToggle(self, event):
@@ -2261,6 +2275,8 @@ class LEAssetBrowserPanel(wx.Panel):
 
     def _on_grid_select(self, item):
         self._selected_item = item
+        if hasattr(self, 'plop_toggle'):
+            self.plop_toggle.Enable(item is not None)
         if hasattr(self.editor, 'UpdateAssetInspector'):
             self.editor.UpdateAssetInspector(item)
         if self.plop_toggle.GetValue() and item is not None and hasattr(self.editor, 'StartPlopMode'):

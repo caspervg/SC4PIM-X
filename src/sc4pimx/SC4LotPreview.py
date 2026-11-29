@@ -444,7 +444,7 @@ class CustomStatusBar(wx.StatusBar):
     def __init__(self, parent):
         wx.StatusBar.__init__(self, parent, -1)
         self.SetFieldsCount(6)
-        self.SetStatusWidths([-1, -1, -1, -1, -1, -4])
+        self.SetStatusWidths([95, 110, 80, -2, 95, -4])
         self.SetStatusText(LEXSBDisplayMode, 0)
         self.SetStatusText(LEXSBDisplayMode0, 1)
         self.SetStatusText(LEXSBEditMode, 2)
@@ -602,13 +602,14 @@ class LEInspectorPanel(wx.Panel):
             tgi = desc.exemplar.entry.tgi
             bmp = self._family_member_bitmap(desc)
             item = wx.Panel(self.familyGrid, -1)
+            item.SetBackgroundColour(self.familyGrid.GetBackgroundColour())
             item_sizer = wx.BoxSizer(wx.VERTICAL)
             btn = wx.BitmapToggleButton(item, -1, bmp, size=(58, 58))
             btn.SetValue(tgi == selected_tgi)
             btn.SetToolTip("%s\n%s" % (desc.name, hex2str(tgi[2])))
             btn.Bind(wx.EVT_TOGGLEBUTTON, lambda evt, i=idx: self.OnFamilyVariation(i))
             label = wx.StaticText(item, -1, hex2str(tgi[2]))
-            label.SetFont(wx.Font(6, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL))
+            label.SetFont(wx.Font(7, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL))
             item_sizer.Add(btn, 0, wx.ALIGN_CENTER)
             item_sizer.Add(label, 0, wx.ALIGN_CENTER | wx.TOP, 1)
             item.SetSizer(item_sizer)
@@ -884,8 +885,10 @@ class LotEditorWin(wx.Frame):
         self._layer_menu_ids = {}
         self._undo_limit = max(1, int(settings.get("UndoLimit", 40)))
         command_bar.SetBackgroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_BTNFACE))
+        command_outer = wx.BoxSizer(wx.VERTICAL)
         command_sizer = wx.BoxSizer(wx.HORIZONTAL)
-        self.lotContextLabel = wx.StaticText(command_bar, -1, LEXNoLotLoaded)
+        self.lotContextLabel = wx.StaticText(command_bar, -1, LEXNoLotLoaded, style=wx.ST_ELLIPSIZE_END)
+        self.lotContextLabel.SetMinSize((80, -1))
         self.lotContextLabel.SetFont(wx.Font(10, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD))
         command_sizer.Add(self.lotContextLabel, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 10)
 
@@ -950,10 +953,15 @@ class LotEditorWin(wx.Frame):
             command_sizer.Add(btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
 
         # Snap: plain click toggles the grid, Ctrl+click sets the grid size.
-        snap_btn = self._make_toolbar_button(
-            command_bar, "grid-dots", "%s\n%s" % (LEXToolbarSnap, LEXToolbarSnapHint), self.OnSnapButton, "S"
+        self.snapButton = wx.BitmapToggleButton(
+            command_bar,
+            -1,
+            icon_bundle("grid-dots", LE_TOOLBAR_ICON_SIZE),
+            size=LE_TOOLBAR_BUTTON_SIZE,
         )
-        command_sizer.Add(snap_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        self.snapButton.SetToolTip("%s\n%s  [S]" % (LEXToolbarSnap, LEXToolbarSnapHint))
+        self.snapButton.Bind(wx.EVT_TOGGLEBUTTON, self.OnSnapButton)
+        command_sizer.Add(self.snapButton, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
 
         # Alignment, rotation and mirror: compact buttons (also keyboard).
         # _update_edit_buttons disables these when they do not apply. Each
@@ -1053,7 +1061,8 @@ class LotEditorWin(wx.Frame):
         )
         command_sizer.Add(save_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
 
-        command_bar.SetSizer(command_sizer)
+        command_outer.Add(command_sizer, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, 4)
+        command_bar.SetSizer(command_outer)
         root.Add(command_bar, 0, wx.EXPAND)
 
         self.swap2D3D = bool(settings.get("Swap2D3D", False))
@@ -1069,6 +1078,7 @@ class LotEditorWin(wx.Frame):
         viewport_sizer = wx.BoxSizer(wx.VERTICAL)
         self.temporalBar = self._build_temporal_bar(viewport_panel)
         viewport_sizer.Add(self.temporalBar, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 6)
+        viewport_sizer.Add(wx.StaticLine(viewport_panel, -1, style=wx.LI_HORIZONTAL), 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 6)
         self.paneActionBar = self._build_pane_action_bar(viewport_panel)
         viewport_sizer.Add(self.paneActionBar, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 6)
         viewport_sizer.Add(self.glCanvas2D, 1, wx.EXPAND | wx.ALL, 6)
@@ -1200,9 +1210,9 @@ class LotEditorWin(wx.Frame):
             self.previewMinutes,
             0,
             1439,
-            size=(320, -1),
+            size=(100, -1),
         )
-        row.Add(self.previewTimeSlider, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        row.Add(self.previewTimeSlider, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         self.previewPlayButton = icon_button(
             bar,
             "player-play",
@@ -1229,7 +1239,9 @@ class LotEditorWin(wx.Frame):
         self.showInactiveCheck = wx.CheckBox(bar, -1, LEXTemporalShowInactive)
         self.showInactiveCheck.SetValue(self.showInactiveProps)
         row.Add(self.showInactiveCheck, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
-        bar.SetSizer(row)
+        bar_outer = wx.BoxSizer(wx.VERTICAL)
+        bar_outer.Add(row, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, 4)
+        bar.SetSizer(bar_outer)
 
         self._updatingTemporalControls = False
         self.previewMonthCtrl.Bind(wx.EVT_CHOICE, self.OnTemporalChange)
@@ -1430,14 +1442,19 @@ class LotEditorWin(wx.Frame):
             self._paneCenterPanel, "flip-horizontal", LEXPaneSwap2D3D, self.OnSwap2D3D
         )
         self.catalogSideBtn = self._make_toolbar_button(
-            self._paneCenterPanel, "layout-align-right", LEXPaneCatalogSide, self.OnToggleCatalogSide
+            self._paneCenterPanel,
+            "layout-align-left" if self.catalogOnRight else "layout-align-right",
+            LEXPaneCatalogSide,
+            self.OnToggleCatalogSide,
         )
         center_row.Add(self.swapPanesBtn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
         center_row.Add(self.catalogSideBtn, 0, wx.ALIGN_CENTER_VERTICAL)
         self._paneCenterPanel.SetSizer(center_row)
 
         self._paneBarSizer = row
-        bar.SetSizer(row)
+        bar_outer = wx.BoxSizer(wx.VERTICAL)
+        bar_outer.Add(row, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, 4)
+        bar.SetSizer(bar_outer)
         return bar
 
     def OnSwap2D3D(self, event=None):
@@ -1448,6 +1465,9 @@ class LotEditorWin(wx.Frame):
 
     def OnToggleCatalogSide(self, event=None):
         self.catalogOnRight = not self.catalogOnRight
+        if getattr(self, "catalogSideBtn", None) is not None:
+            icon = "layout-align-left" if self.catalogOnRight else "layout-align-right"
+            self.catalogSideBtn.SetBitmap(icon_bundle(icon, LE_TOOLBAR_ICON_SIZE))
         self._apply_workbench_layout()
         self._pane_cache_key = None
         self.glCanvas2D.Refresh(False)
@@ -1489,7 +1509,7 @@ class LotEditorWin(wx.Frame):
             % (
                 style_label,
                 (
-                    ("%s â†’ %s" % (LEXContextAutomatic, levels.get(effective_density, LEXContextMedium)))
+                    ("%s → %s" % (LEXContextAutomatic, levels.get(effective_density, LEXContextMedium)))
                     if self.contextDensity == "auto"
                     else levels.get(effective_density, LEXContextMedium)
                 ),
@@ -2016,6 +2036,8 @@ class LotEditorWin(wx.Frame):
             pass
         self.inspector.SetText("\n".join(lines))
         self.inspector.HideFields()
+        self.inspector.HideTransit()
+        self.inspector.HideFamilyVariations()
 
     def _temporal_state_for_exemplar(self, exemplar):
         # Memoized: evaluating a prop's timer rules costs several linear
@@ -2511,7 +2533,18 @@ class LotEditorWin(wx.Frame):
         self.SetCursor(wx.Cursor(wx.CURSOR_HAND if self.modeEdit == MODE_EDIT_PAN else wx.CURSOR_ARROW))
         if hasattr(self, "assetBrowser") and self.assetBrowser is not None:
             self.assetBrowser.SetPlopActive(False)
-        self.sb.SetStatusText("", 3)
+        mode_labels = {
+            MODE_EDIT_PAN: LEXPAN,
+            MODE_EDIT_PROP: LEXProps,
+            MODE_EDIT_BUILDING: LEXBuilding,
+            MODE_EDIT_BASETEX: LEXBaseTexture,
+            MODE_EDIT_OVERTEX: LEXOverlayTexture,
+            MODE_EDIT_FLORA: LEXFlora,
+            MODE_EDIT_TRANSIT: LEXTransit,
+            MODE_EDIT_CONSTRAINT: LEXConstraintWater,
+            MODE_EDIT_CONSTRAINT_LAND: LEXConstraintLand,
+        }
+        self.sb.SetStatusText(mode_labels.get(self.modeEdit, ""), 3)
         self._update_edit_buttons()
         self.glCanvas2D.Refresh(False)
 
@@ -4239,6 +4272,8 @@ class LotEditorWin(wx.Frame):
 
         self.nbSnapLines = len(snapGrids)
         self.snapGrids = numpy.asarray(snapGrids, dtype=numpy.float32)
+        if hasattr(self, "snapButton"):
+            self.snapButton.SetValue(self.snapSize > 0)
 
     def OnSnapButton(self, event):
         """Toolbar Snap button: click toggles, Ctrl+click sets the grid size."""
