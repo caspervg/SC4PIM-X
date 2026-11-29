@@ -1,0 +1,51 @@
+import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
+
+const sidebars: SidebarsConfig = {
+  manualSidebar: [
+    'intro',
+    {
+      type: 'category',
+      label: 'Getting Started',
+      collapsed: false,
+      items: [
+        'getting-started/startup-configuration',
+        'getting-started/main-window',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Creating & Modding Lots',
+      collapsed: false,
+      items: [
+        'lots/growable-lots',
+        'lots/ploppable-lots',
+        'lots/editing-properties',
+        'lots/props-and-families',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Lot Editor (LE-X)',
+      collapsed: false,
+      items: [
+        'lot-editor/overview',
+        'lot-editor/catalog-and-plopping',
+        'lot-editor/lot-properties-and-transit',
+        'lot-editor/preview-and-context',
+        'lot-editor/shortcuts',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Advanced Tools',
+      collapsed: false,
+      items: [
+        'tools/submenus',
+        'tools/dependencies',
+        'tools/icon-maker',
+      ],
+    },
+  ],
+};
+
+export default sidebars;

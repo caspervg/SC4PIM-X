@@ -58,6 +58,11 @@ dmypy.json
 # Temporary files
 *.tmp
 *.bak
+
+# Documentation website (Docusaurus)
+website/node_modules/
+website/build/
+website/.docusaurus/
 *.log
 ImageDB
 ImageDBLarge
