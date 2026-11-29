@@ -696,6 +696,7 @@ class LotEditorWin(wx.Frame):
 
     def __init__(self, parent, ID, title, size):
         wx.Frame.__init__(self, parent, ID, title, size=size, style=wx.DEFAULT_FRAME_STYLE)
+        UITheme.apply_app_icon(self)
         self.descPage = parent
         self.dragQuad = None
         self.dragSelect = False

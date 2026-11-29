@@ -5930,6 +5930,7 @@ class MainFrame(wx.Frame):
             appTitle, get_version(),
             ' [new_properties.xml: %s]' % override if override else '',
         ), size=size)
+        UITheme.apply_app_icon(self)
         pos_x = int(self._mw_settings['X'])
         pos_y = int(self._mw_settings['Y'])
         if pos_x >= 0 and pos_y >= 0:

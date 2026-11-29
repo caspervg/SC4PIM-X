@@ -120,6 +120,7 @@ exe = EXE(
     entitlements_file=None,
     version=_win_ver_file,
     manifest=_win_manifest,
+    icon='assets/icons/SC4PIMX.ico',
 )
 coll = COLLECT(
     exe,
@@ -134,6 +135,7 @@ if _sys.platform == 'darwin':
     app = BUNDLE(
         coll,
         name='SC4PIMX.app',
+        icon='assets/icons/SC4PIMX.ico',
         bundle_identifier='com.caspervg.sc4pimx',
         info_plist={
             'NSHighResolutionCapable': True,

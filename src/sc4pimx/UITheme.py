@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import wx
 
-from . import config
+from . import config, paths
 
 APPEARANCE_MODES = ("system", "light", "dark")
 _appearance_mode_cache: str | None = None
@@ -61,6 +61,34 @@ def as_html(colour: wx.Colour) -> str:
 def icon_colour() -> str:
     """Return the current native button-text colour for monochrome UI icons."""
     return as_html(wx.SystemSettings.GetColour(wx.SYS_COLOUR_BTNTEXT))
+
+
+_app_icon_bundle_cache: wx.IconBundle | None = None
+
+
+def app_icon_bundle() -> wx.IconBundle | None:
+    """Load and cache the application window icon bundle from bundled assets."""
+    global _app_icon_bundle_cache
+    if _app_icon_bundle_cache is not None:
+        return _app_icon_bundle_cache
+    for rel_path, bitmap_type in (
+        ("icons/SC4PIMX.ico", wx.BITMAP_TYPE_ICO),
+        ("icons/SC4PIMX.png", wx.BITMAP_TYPE_PNG),
+    ):
+        icon_file = paths.asset_path(rel_path)
+        if icon_file.is_file():
+            bundle = wx.IconBundle(str(icon_file), bitmap_type)
+            if not bundle.IsEmpty():
+                _app_icon_bundle_cache = bundle
+                return bundle
+    return None
+
+
+def apply_app_icon(window: wx.TopLevelWindow) -> None:
+    """Apply the SC4PIM-X application icon to a top-level frame or dialog."""
+    bundle = app_icon_bundle()
+    if bundle is not None:
+        window.SetIcons(bundle)
 
 
 def asset_card_colours(selected: bool) -> tuple[wx.Colour, wx.Colour, wx.Colour]:
