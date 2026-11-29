@@ -1962,6 +1962,7 @@ class RecomputePreviewDialog(wx.Dialog):
     def __init__(self, parent, category, filling_degree):
         wx.Dialog.__init__(self, parent, -1, "%s - %s" % (recomputePreviewTitle, category.Name),
                            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        UITheme.apply_app_icon(self)
         self.page = parent
         self.category = category
         self.rows = []
@@ -1990,9 +1991,15 @@ class RecomputePreviewDialog(wx.Dialog):
         self.list.InsertColumn(5, recomputePreviewColRecomputed, width=260)
         self._trend_images = wx.ImageList(16, 16, True)
         self._trend_icon_indices = {
-            1: self._trend_images.Add(icon_bitmap("arrow-up", 16, "#147337")),
-            -1: self._trend_images.Add(icon_bitmap("arrow-down", 16, "#AA2323")),
-            0: self._trend_images.Add(icon_bitmap("minus", 16, "#5F6469")),
+            1: self._trend_images.Add(
+                icon_bitmap("arrow-up", 16, UITheme.as_html(UITheme.select((20, 115, 55), (74, 222, 128))))
+            ),
+            -1: self._trend_images.Add(
+                icon_bitmap("arrow-down", 16, UITheme.as_html(UITheme.select((170, 35, 35), (248, 113, 113))))
+            ),
+            0: self._trend_images.Add(
+                icon_bitmap("minus", 16, UITheme.as_html(UITheme.select((95, 100, 105), (156, 163, 175))))
+            ),
         }
         self.list.SetImageList(self._trend_images, wx.IMAGE_LIST_SMALL)
         root.Add(self.list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
@@ -2036,25 +2043,26 @@ class RecomputePreviewDialog(wx.Dialog):
         self.Bind(wx.EVT_BUTTON, self.OnApplyAll, self.applyAll)
         self.RefreshPreview()
         self.Layout()
+        self.CentreOnParent()
 
     def _status_tag(self, status):
         return "[%s]" % status
 
     def _status_colour(self, status):
         if status == recomputePreviewStatusAdd:
-            return wx.Colour(20, 115, 55)
+            return UITheme.select((20, 115, 55), (74, 222, 128))
         if status == recomputePreviewStatusUpdate:
-            return wx.Colour(150, 95, 0)
+            return UITheme.select((150, 95, 0), (251, 191, 36))
         if status == recomputePreviewStatusRemove:
-            return wx.Colour(170, 35, 35)
-        return wx.Colour(95, 100, 105)
+            return UITheme.select((170, 35, 35), (248, 113, 113))
+        return UITheme.select((95, 100, 105), (156, 163, 175))
 
     def _trend_colour(self, delta):
         if delta == 1:
-            return wx.Colour(20, 115, 55)
+            return UITheme.select((20, 115, 55), (74, 222, 128))
         if delta == -1:
-            return wx.Colour(170, 35, 35)
-        return wx.Colour(95, 100, 105)
+            return UITheme.select((170, 35, 35), (248, 113, 113))
+        return UITheme.select((95, 100, 105), (156, 163, 175))
 
     def _group_specs(self, show_unchanged):
         specs = [
@@ -2114,7 +2122,7 @@ class RecomputePreviewDialog(wx.Dialog):
                 if not group:
                     continue
                 header = self.list.InsertHeaderItem(self.list.GetItemCount(), "%s (%d)" % (label, len(group)))
-                self.list.SetRowTextColour(header, wx.Colour(78, 86, 94))
+                self.list.SetRowTextColour(header, UITheme.select((78, 86, 94), (186, 194, 204)))
                 for idx, row in group:
                     item = self.list.InsertItem(self.list.GetItemCount(), "")
                     self._visible_row_indices.append((item, idx))
@@ -2127,9 +2135,9 @@ class RecomputePreviewDialog(wx.Dialog):
                     self.list.SetItem(item, 5, row["recomputed"])
                     self.list.SetCellTextColour(item, 1, self._status_colour(row["status"]))
                     if row["delta"] == 1:
-                        self.list.SetCellTextColour(item, 5, wx.Colour(20, 115, 55))
+                        self.list.SetCellTextColour(item, 5, UITheme.select((20, 115, 55), (74, 222, 128)))
                     elif row["delta"] == -1:
-                        self.list.SetCellTextColour(item, 5, wx.Colour(170, 35, 35))
+                        self.list.SetCellTextColour(item, 5, UITheme.select((170, 35, 35), (248, 113, 113)))
                     self.list.CheckItem(item, bool(row["selected"]))
                     shown += 1
             if shown == 0:
@@ -3037,10 +3045,10 @@ class NoteBookPanel(wx.Panel):
         box = wx.BoxSizer(wx.VERTICAL)
         box.Add(self.listProperties, 1, wx.ALL | wx.GROW, 0)
         horiz = wx.BoxSizer(wx.HORIZONTAL)
-        horiz.Add(self.bSave, 0, wx.ALIGN_CENTRE | wx.ALL, 5)
-        horiz.Add(self.bClose, 0, wx.ALIGN_CENTRE | wx.ALL, 5)
-        horiz.Add(self.cbCompressOnSave, 0, wx.ALIGN_CENTER_VERTICAL | wx.ALL, 5)
-        box.Add(horiz, 0, wx.ALIGN_CENTRE | wx.ALL, 5)
+        horiz.Add(self.bSave, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        horiz.Add(self.bClose, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        horiz.Add(self.cbCompressOnSave, 0, wx.ALIGN_CENTER_VERTICAL)
+        box.Add(horiz, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.ALL, 6)
         self.SetSizer(box)
         self.listProperties.Bind(wx.EVT_RIGHT_DOWN, self.OnRightClick)
 
@@ -5768,12 +5776,16 @@ class ConfigureDialog(sc.SizedDialog):
         self.listFolder = []
         rootPane = sc.SizedPanel(pane, -1)
         rootPane.SetSizerType('horizontal')
-        wx.StaticText(rootPane, -1, configurationDialogPluginsRoot)
+        rootPane.SetSizerProp('expand', True)
+        root_lbl = wx.StaticText(rootPane, -1, configurationDialogPluginsRoot)
+        root_lbl.SetSizerProp('valign', 'center')
         self.rootFolderCtrl = wx.TextCtrl(rootPane, -1, self.rootFolder, size=Size(520, -1))
         self.rootFolderCtrl.SetSizerProp('expand', True)
         self.rootFolderCtrl.SetSizerProp('proportion', 1)
+        self.rootFolderCtrl.SetSizerProp('valign', 'center')
         self.bBrowseRoot = wx.Button(rootPane, -1, configurationDialogBrowse)
         set_button_icon(self.bBrowseRoot, "folder-open")
+        self.bBrowseRoot.SetSizerProp('valign', 'center')
         self.bBrowseRoot.Bind(wx.EVT_BUTTON, self.OnBrowseRoot)
         self.game_folders = _existing_unique_paths([parent.maxisFolder] + getattr(parent, 'gameFolders', []))
         self._checked_paths = set()
@@ -5788,7 +5800,7 @@ class ConfigureDialog(sc.SizedDialog):
         self.folderSearch.SetSizerProp('expand', True)
         self.folderSearch.Bind(wx.EVT_TEXT, self.OnFilterFolders)
         self.folderSearch.Bind(wx.EVT_SEARCHCTRL_CANCEL_BTN, self.OnClearFolderFilter)
-        self.lb1 = wx.CheckListBox(pane, -1, choices=[], style=wx.LB_SINGLE | wx.LB_HSCROLL, size=Size(700, -1))
+        self.lb1 = wx.CheckListBox(pane, -1, choices=[], style=wx.LB_SINGLE | wx.LB_HSCROLL, size=Size(700, 260))
         self.lb1.SetSizerProp('expand', True)
         self.lb1.SetSizerProp('proportion', 1)
         self.lb1.Bind(wx.EVT_CHECKLISTBOX, self.OnToggleFolder)
@@ -5797,10 +5809,10 @@ class ConfigureDialog(sc.SizedDialog):
             pane, -1, configurationDialogShowAtStartup
         )
         self.showAtStartup.SetValue(self.showFileConfigurationAtStartup)
-        buttonPane = sc.SizedPanel(pane, -1)
         self.SetButtonSizer(dialog_button_sizer(self))
         self.Fit()
         self.SetMinSize(self.GetSize())
+        self.CentreOnParent()
         self.Bind(wx.EVT_BUTTON, self.OnOK, id=wx.ID_OK)
         self.Bind(wx.EVT_BUTTON, self.OnCancel, id=wx.ID_CANCEL)
 
@@ -6098,7 +6110,7 @@ class MainFrame(wx.Frame):
         self.cbStateChoice = wx.ComboBox(leftPanel, -1, viewerModel, style=wx.CB_READONLY)
         self.Bind(wx.EVT_COMBOBOX, self.EvtComboBoxState, self.cbStateChoice)
         self.SetModelStateChoices([])
-        self.staticFileName = wx.StaticText(leftPanel, -1, '??')
+        self.staticFileName = wx.StaticText(leftPanel, -1, '', style=wx.ST_ELLIPSIZE_MIDDLE)
         self.listSearch = wx.SearchCtrl(rightUpPanel, -1, style=wx.TE_PROCESS_ENTER)
         self.listSearch.SetDescriptiveText(listSearchHint)
         self.listSearch.ShowCancelButton(True)
@@ -6126,11 +6138,11 @@ class MainFrame(wx.Frame):
         boxLeft.Add(self.startupPreview, 0, wx.ALL | wx.CENTRE, 5)
         boxLeft.Add(self.glCanvas, 0, wx.ALL | wx.CENTRE, 5)
         hsizer = wx.BoxSizer(wx.HORIZONTAL)
-        hsizer.Add(self.cbZoom, 0, wx.ALL, 5)
-        hsizer.Add(self.cbRotation, 0, wx.ALL, 5)
-        hsizer.Add(self.cbStateChoice, 0, wx.ALL, 5)
-        boxLeft.Add(hsizer, 0, wx.ALL | wx.EXPAND, 5)
-        boxLeft.Add(self.staticFileName, 0, wx.ALL, 5)
+        hsizer.Add(self.cbZoom, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        hsizer.Add(self.cbRotation, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        hsizer.Add(self.cbStateChoice, 1, wx.ALIGN_CENTER_VERTICAL)
+        boxLeft.Add(hsizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
+        boxLeft.Add(self.staticFileName, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
         leftPanel.SetSizer(boxLeft)
         boxRight = wx.BoxSizer(wx.VERTICAL)
         listBar = wx.BoxSizer(wx.HORIZONTAL)
@@ -6271,7 +6283,7 @@ class MainFrame(wx.Frame):
         if code == current:
             return
         config.save_language(code)
-        dlg = wx.MessageDialog(self, languageRestartMessage, languageMenuLabel,
+        dlg = wx.MessageDialog(self, languageRestartMessage, languageMenuLabel.replace('&', ''),
                                wx.OK | wx.ICON_INFORMATION)
         dlg.ShowModal()
         dlg.Destroy()
@@ -6284,7 +6296,7 @@ class MainFrame(wx.Frame):
         if mode == current:
             return
         config.save_appearance(mode)
-        dlg = wx.MessageDialog(self, appearanceRestartMessage, appearanceMenuLabel,
+        dlg = wx.MessageDialog(self, appearanceRestartMessage, appearanceMenuLabel.replace('&', ''),
                                wx.OK | wx.ICON_INFORMATION)
         dlg.ShowModal()
         dlg.Destroy()
