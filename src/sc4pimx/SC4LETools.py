@@ -1906,6 +1906,7 @@ class LEAssetBrowserPanel(wx.Panel):
         self.sort_ascending = bool(settings.get('AssetSortAscending', True))
         self.favorites = set(str(k) for k in (settings.get('Favorites') or []))
         self.all_items = []
+        self._selected_item = None
         # (fingerprint, items) for the last library-scope build; see _build_items.
         self._library_cache = None
         self.thumbnail_provider = LEAssetThumbnailProvider()
@@ -1962,6 +1963,8 @@ class LEAssetBrowserPanel(wx.Panel):
         filters.Add(self.sort_direction, 0, wx.LEFT, 6)
         self.presentation = icon_toggle_button(self, 'list', LEXAssetBrowserCompact)
         filters.Add(self.presentation, 0, wx.LEFT, 6)
+        self.plop_toggle = icon_toggle_button(self, 'plus', LEXAssetBrowserPlopMode)
+        filters.Add(self.plop_toggle, 0, wx.LEFT, 6)
         thumb_size = int(settings.get('ThumbSize', 72))
         thumb_idx = min(range(len(self.THUMB_STEPS)),
                         key=lambda i: abs(self.THUMB_STEPS[i] - thumb_size))
@@ -1982,6 +1985,7 @@ class LEAssetBrowserPanel(wx.Panel):
         self.sort_choice.Bind(wx.EVT_CHOICE, self.OnSort)
         self.sort_direction.Bind(wx.EVT_TOGGLEBUTTON, self.OnSortDirection)
         self.presentation.Bind(wx.EVT_TOGGLEBUTTON, self.OnPresentation)
+        self.plop_toggle.Bind(wx.EVT_TOGGLEBUTTON, self.OnPlopToggle)
         self.thumb_slider.Bind(wx.EVT_SLIDER, self.OnThumbSize)
         self._debounce = None
         self._destroyed = False
@@ -2012,6 +2016,16 @@ class LEAssetBrowserPanel(wx.Panel):
     def _on_context(self, item):
         is_fav = item.fav_key in self.favorites
         menu = wx.Menu()
+        plop_entry = menu.Append(-1, LEXAssetBrowserPlopItem)
+
+        def start_plop(evt):
+            self._selected_item = item
+            self.plop_toggle.SetValue(True)
+            if hasattr(self.editor, 'StartPlopMode'):
+                self.editor.StartPlopMode(item)
+
+        menu.Bind(wx.EVT_MENU, start_plop, plop_entry)
+        menu.AppendSeparator()
         entry = menu.Append(-1, LEXAssetRemoveFavorite if is_fav else LEXAssetAddFavorite)
 
         def toggle(evt):
@@ -2114,9 +2128,25 @@ class LEAssetBrowserPanel(wx.Panel):
         self.list.Show(compact)
         self.Layout()
 
+    def OnPlopToggle(self, event):
+        if self.plop_toggle.GetValue():
+            if self._selected_item is not None and hasattr(self.editor, 'StartPlopMode'):
+                self.editor.StartPlopMode(self._selected_item)
+            else:
+                self.plop_toggle.SetValue(False)
+        elif hasattr(self.editor, 'CancelPlopMode'):
+            self.editor.CancelPlopMode()
+
+    def SetPlopActive(self, active):
+        if hasattr(self, 'plop_toggle'):
+            self.plop_toggle.SetValue(bool(active))
+
     def _on_grid_select(self, item):
+        self._selected_item = item
         if hasattr(self.editor, 'UpdateAssetInspector'):
             self.editor.UpdateAssetInspector(item)
+        if self.plop_toggle.GetValue() and item is not None and hasattr(self.editor, 'StartPlopMode'):
+            self.editor.StartPlopMode(item)
 
     def _on_activate(self, item):
         """Double-click / Enter: drop the asset at the centre of the lot."""

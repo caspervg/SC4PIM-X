@@ -704,6 +704,9 @@ class LotEditorWin(wx.Frame):
         self.newIds = []
         self.selected = []
         self.quadSelected = []
+        self._plop_asset = None
+        self._plop_orientation = 2
+        self._plop_mirror = False
         self.sb = CustomStatusBar(self)
         self.SetStatusBar(self.sb)
         panel = wx.Panel(self, -1)
@@ -2488,7 +2491,41 @@ class LotEditorWin(wx.Frame):
         self.UpdateSelectionInspector()
         self.on_draw()
 
-    def PlaceAsset(self, data, posX, posY):
+    def StartPlopMode(self, item):
+        """Enter click-to-plop mode for *item* in the 2D editor view."""
+        if item is None or getattr(item, "proxy", None) is None:
+            return
+        self._plop_asset = item
+        self.selected = []
+        self.quadSelected = []
+        self.SetCursor(wx.Cursor(wx.CURSOR_CROSS))
+        self._update_plop_status()
+        self._update_edit_buttons()
+        self.glCanvas2D.Refresh(False)
+
+    def CancelPlopMode(self):
+        """Exit click-to-plop mode and restore normal cursor/status."""
+        if self._plop_asset is None:
+            return
+        self._plop_asset = None
+        self.SetCursor(wx.Cursor(wx.CURSOR_HAND if self.modeEdit == MODE_EDIT_PAN else wx.CURSOR_ARROW))
+        if hasattr(self, "assetBrowser") and self.assetBrowser is not None:
+            self.assetBrowser.SetPlopActive(False)
+        self.sb.SetStatusText("", 3)
+        self._update_edit_buttons()
+        self.glCanvas2D.Refresh(False)
+
+    def _update_plop_status(self):
+        if self._plop_asset is None:
+            return
+        facing = {0: LEXFacingSouth, 1: LEXFacingWest, 2: LEXFacingNorth, 3: LEXFacingEast}.get(
+            self._plop_orientation & 3, LEXFacingNorth
+        )
+        if self._plop_mirror:
+            facing = "%s · M" % facing
+        self.sb.SetStatusText(LEXPlopStatus % (self._plop_asset.label, facing), 3)
+
+    def PlaceAsset(self, data, posX, posY, orientation=2, mirror=False):
         """Add an asset proxy to the lot at tile-space (posX, posY)."""
         currentID = 0
         lastIDProp = LOT_CONFIG_PROPERTY_FIRST - 1
@@ -2555,6 +2592,10 @@ class LotEditorWin(wx.Frame):
         if not bOk:
             return
         self._push_undo()
+        rot = int(orientation) & 3
+        if vType in (1, 4) and rot in (1, 3):
+            width, depth = depth, width
+        flag = rot | (0x80000000 if (mirror and vType == 2) else 0)
         xmin = posX - width / 2.0
         ymin = posY - depth / 2.0
         xmax = posX + width / 2.0
@@ -2565,7 +2606,7 @@ class LotEditorWin(wx.Frame):
         ymin = ToUnsigned(ymin * 1048576)
         xmax = ToUnsigned(xmax * 1048576)
         ymax = ToUnsigned(ymax * 1048576)
-        v = [vType, 0, 2, posX, 0, posY, xmin, ymin, xmax, ymax, 0, currentID, v12]
+        v = [vType, 0, flag, posX, 0, posY, xmin, ymin, xmax, ymax, 0, currentID, v12]
         # Cache first: an asset that fails to load must not be left in the lot.
         self.PreCacheObject(v[:])
         self.exemplar.AddTextProp(CreateAProp(self.virtualDAT.properties[lastIDProp], v[:]))
@@ -2615,6 +2656,7 @@ class LotEditorWin(wx.Frame):
             self.mirrorButton.Enable(has_sel and self.modeEdit in (MODE_EDIT_BASETEX, MODE_EDIT_OVERTEX))
 
     def OnModePan(self, event):
+        self.CancelPlopMode()
         self.modeEdit = MODE_EDIT_PAN
         self.SetCursor(wx.Cursor(wx.CURSOR_HAND))
         self.sb.SetStatusText(LEXPAN, 3)
@@ -3059,6 +3101,10 @@ class LotEditorWin(wx.Frame):
             self._rotate_pane("3d", 1)
 
     def OnRotateRight(self, event):
+        if self._plop_asset is not None and not self.selected:
+            self._plop_orientation = [3, 0, 1, 2][self._plop_orientation & 3]
+            self._update_plop_status()
+            return
         if self.selected:
             self._push_undo()
         if hasattr(event, "ShiftDown") and event.ShiftDown():
@@ -3079,6 +3125,10 @@ class LotEditorWin(wx.Frame):
             self._rotate_pane("3d", -1)
 
     def OnRotateLeft(self, event):
+        if self._plop_asset is not None and not self.selected:
+            self._plop_orientation = [1, 2, 3, 0][self._plop_orientation & 3]
+            self._update_plop_status()
+            return
         if self.selected:
             self._push_undo()
         if hasattr(event, "ShiftDown") and event.ShiftDown():
@@ -3092,6 +3142,10 @@ class LotEditorWin(wx.Frame):
         self.UpdateSelectionInspector()
 
     def OnMirror(self, event):
+        if self._plop_asset is not None and not self.selected:
+            self._plop_mirror = not self._plop_mirror
+            self._update_plop_status()
+            return
         if self.modeEdit == MODE_EDIT_BASETEX or self.modeEdit == MODE_EDIT_OVERTEX:
             if self.selected:
                 self._push_undo()
@@ -3478,6 +3532,9 @@ class LotEditorWin(wx.Frame):
         return True
 
     def _HandleShortcut(self, event):
+        if event.GetKeyCode() == wx.WXK_ESCAPE and self._plop_asset is not None:
+            self.CancelPlopMode()
+            return True
         # Shift+B toggles the 3D city context; handled before the numeric
         # keymap so it isn't confused with plain 'b' (building mode).
         if event.ShiftDown() and not event.ControlDown() and event.GetKeyCode() in (ord("B"), ord("b")):
@@ -6748,6 +6805,22 @@ class LotEditorWin(wx.Frame):
         px, py, pz = self.UnProject(Xclic, Yclick)
         px += self.lotSizeXOffset
         py += self.lotSizeYOffset
+        if self._plop_asset is not None and self._pane_at_x(Xclic, self.glCanvas2D.GetClientSize()[0]) == "2d":
+            tile_x = px / 16.0
+            tile_y = py / 16.0
+            if getattr(self, "bGrid", False) and getattr(self, "gridSize", 0) > 0:
+                step = self.gridSize / 16.0
+                if step > 0:
+                    tile_x = round(tile_x / step) * step
+                    tile_y = round(tile_y / step) * step
+            self.PlaceAsset(
+                self._plop_asset.proxy,
+                tile_x,
+                tile_y,
+                orientation=self._plop_orientation,
+                mirror=self._plop_mirror,
+            )
+            return
         if self.modeEdit == MODE_EDIT_TRANSIT and self.highlighted == []:
             tile_x = int(math.floor(px / 16.0))
             tile_y = int(math.floor(py / 16.0))
