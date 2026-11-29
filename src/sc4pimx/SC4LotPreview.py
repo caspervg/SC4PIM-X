@@ -1053,6 +1053,8 @@ class LotEditorWin(wx.Frame):
         command_bar.SetSizer(command_sizer)
         root.Add(command_bar, 0, wx.EXPAND)
 
+        self.swap2D3D = bool(settings.get("Swap2D3D", False))
+        self.catalogOnRight = bool(settings.get("CatalogOnRight", False))
         self.mainSplitter = wx.SplitterWindow(panel, -1, style=wx.CLIP_CHILDREN | wx.SP_LIVE_UPDATE | wx.SP_3D)
         self.rightSplitter = wx.SplitterWindow(
             self.mainSplitter, -1, style=wx.CLIP_CHILDREN | wx.SP_LIVE_UPDATE | wx.SP_3D
@@ -1069,13 +1071,11 @@ class LotEditorWin(wx.Frame):
         viewport_sizer.Add(self.glCanvas2D, 1, wx.EXPAND | wx.ALL, 6)
         viewport_panel.SetSizer(viewport_sizer)
         self.inspector = LEInspectorPanel(self.rightSplitter, self)
-        inspector_width = int(settings.get("InspectorWidth", 280))
-        self.rightSplitter.SplitVertically(viewport_panel, self.inspector, -inspector_width)
         self.rightSplitter.SetMinimumPaneSize(220)
-        self.rightSplitter.SetSashGravity(1.0)
-        browser_width = int(settings.get("BrowserWidth", 330))
-        self.mainSplitter.SplitVertically(self.assetBrowser, self.rightSplitter, browser_width)
         self.mainSplitter.SetMinimumPaneSize(260)
+        inspector_width = int(settings.get("InspectorWidth", 280))
+        browser_width = int(settings.get("BrowserWidth", 330))
+        self._apply_workbench_layout(browser_width=browser_width, inspector_width=inspector_width)
         root.Add(self.mainSplitter, 1, wx.EXPAND)
         panel.SetSizer(root)
         self._sync_mode_buttons()
@@ -1083,6 +1083,72 @@ class LotEditorWin(wx.Frame):
         # The constructor size is only the "restore" size; the lot editor is
         # cramped at 800x600, so open it maximized.
         self.Maximize(True)
+
+    def _apply_workbench_layout(self, browser_width=None, inspector_width=None):
+        """Arrange [Catalog | Viewport | Inspector] or [Inspector | Viewport | Catalog]."""
+        if browser_width is None:
+            if self.mainSplitter.IsSplit():
+                total = self.mainSplitter.GetClientSize()[0]
+                sash = self.mainSplitter.GetSashPosition()
+                browser_width = max(260, (total - sash) if not self.catalogOnRight else sash)
+            else:
+                browser_width = 330
+        if inspector_width is None:
+            if self.rightSplitter.IsSplit():
+                total = self.rightSplitter.GetClientSize()[0]
+                sash = self.rightSplitter.GetSashPosition()
+                inspector_width = max(220, sash if not self.catalogOnRight else (total - sash))
+            else:
+                inspector_width = 280
+        if self.mainSplitter.IsSplit():
+            self.mainSplitter.Unsplit()
+        if self.rightSplitter.IsSplit():
+            self.rightSplitter.Unsplit()
+        if self.catalogOnRight:
+            self.rightSplitter.SplitVertically(self.inspector, self.viewportPanel, inspector_width)
+            self.rightSplitter.SetSashGravity(0.0)
+            self.mainSplitter.SplitVertically(self.rightSplitter, self.assetBrowser, -browser_width)
+            self.mainSplitter.SetSashGravity(1.0)
+        else:
+            self.rightSplitter.SplitVertically(self.viewportPanel, self.inspector, -inspector_width)
+            self.rightSplitter.SetSashGravity(1.0)
+            self.mainSplitter.SplitVertically(self.assetBrowser, self.rightSplitter, browser_width)
+            self.mainSplitter.SetSashGravity(0.0)
+        self.assetBrowser.Show(True)
+        self.viewportPanel.Show(True)
+        self.inspector.Show(True)
+        self.rightSplitter.Show(True)
+        self.mainSplitter.Layout()
+
+    def _pane_rect(self, pane, total_width):
+        """Return (x_offset, width) in client pixels for '2d' or '3d', or None if hidden."""
+        swapped = bool(getattr(self, "swap2D3D", False))
+        if pane == "2d":
+            if self.panel == 3:
+                w = total_width // 2
+                return (0, w) if swapped else (w, w)
+            if self.panel == 2:
+                return (0, total_width)
+            return None
+        if pane == "3d":
+            if self.panel == 3:
+                w = total_width // 2
+                return (w, w) if swapped else (0, w)
+            if self.panel == 1:
+                return (0, total_width)
+            return None
+        return None
+
+    def _pane_at_x(self, x, total_width):
+        """Return '2d' or '3d' for client x coordinate."""
+        if self.panel == 1:
+            return "3d"
+        if self.panel == 2:
+            return "2d"
+        in_left = x < total_width // 2
+        if getattr(self, "swap2D3D", False):
+            return "2d" if in_left else "3d"
+        return "3d" if in_left else "2d"
 
     def _build_temporal_bar(self, parent):
         bar = wx.Panel(parent, -1)
@@ -1327,12 +1393,16 @@ class LotEditorWin(wx.Frame):
         bar.SetBackgroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_BTNFACE))
         row = wx.BoxSizer(wx.HORIZONTAL)
 
+        self._paneClusterPanels = {}
         self._paneClusterItems = {"3d": [], "2d": []}
 
-        def add_cluster(pane, label):
+        def make_cluster(pane, label):
+            cluster = wx.Panel(bar, -1)
+            cluster.SetBackgroundColour(bar.GetBackgroundColour())
+            c_row = wx.BoxSizer(wx.HORIZONTAL)
             items = self._paneClusterItems[pane]
-            text = wx.StaticText(bar, -1, label)
-            row.Add(text, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 6)
+            text = wx.StaticText(cluster, -1, label)
+            c_row.Add(text, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 6)
             items.append(text)
             for icon, tooltip, handler, hint in [
                 ("rotate-2", LEXPaneRotateLeft, lambda e, p=pane: self._rotate_pane(p, -1), "Shift+PgDn"),
@@ -1341,16 +1411,43 @@ class LotEditorWin(wx.Frame):
                 ("zoom-in", LEXPaneZoomIn, lambda e, p=pane: self._zoom_pane(p, 1), "Shift++"),
                 ("focus-centered", LEXPaneFitView, lambda e, p=pane: self._fit_pane(p), "Shift+C"),
             ]:
-                btn = self._make_toolbar_button(bar, icon, tooltip, handler, hint)
-                row.Add(btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
+                btn = self._make_toolbar_button(cluster, icon, tooltip, handler, hint)
+                c_row.Add(btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
                 items.append(btn)
+            cluster.SetSizer(c_row)
+            self._paneClusterPanels[pane] = cluster
+            return cluster
 
-        add_cluster("3d", LEXPaneCluster3D)
-        row.AddStretchSpacer(1)
-        add_cluster("2d", LEXPaneCluster2D)
+        make_cluster("3d", LEXPaneCluster3D)
+        make_cluster("2d", LEXPaneCluster2D)
+        self._paneCenterPanel = wx.Panel(bar, -1)
+        self._paneCenterPanel.SetBackgroundColour(bar.GetBackgroundColour())
+        center_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.swapPanesBtn = self._make_toolbar_button(
+            self._paneCenterPanel, "flip-horizontal", LEXPaneSwap2D3D, self.OnSwap2D3D
+        )
+        self.catalogSideBtn = self._make_toolbar_button(
+            self._paneCenterPanel, "layout-align-right", LEXPaneCatalogSide, self.OnToggleCatalogSide
+        )
+        center_row.Add(self.swapPanesBtn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
+        center_row.Add(self.catalogSideBtn, 0, wx.ALIGN_CENTER_VERTICAL)
+        self._paneCenterPanel.SetSizer(center_row)
 
+        self._paneBarSizer = row
         bar.SetSizer(row)
         return bar
+
+    def OnSwap2D3D(self, event=None):
+        self.swap2D3D = not self.swap2D3D
+        self._pane_cache_key = None
+        self._sync_pane_action_bar()
+        self.glCanvas2D.Refresh(False)
+
+    def OnToggleCatalogSide(self, event=None):
+        self.catalogOnRight = not self.catalogOnRight
+        self._apply_workbench_layout()
+        self._pane_cache_key = None
+        self.glCanvas2D.Refresh(False)
 
     def _make_context_button(self, parent, icon, tooltip, handler):
         holder = wx.Panel(parent, -1)
@@ -1403,9 +1500,19 @@ class LotEditorWin(wx.Frame):
     def _sync_pane_action_bar(self):
         """Show only the cluster(s) for panes currently visible in self.panel."""
         visible = {1: {"3d"}, 2: {"2d"}, 3: {"3d", "2d"}}.get(self.panel, {"3d", "2d"})
-        for pane, items in self._paneClusterItems.items():
-            for item in items:
-                item.Show(pane in visible)
+        order = ("2d", "3d") if self.swap2D3D else ("3d", "2d")
+        row = self._paneBarSizer
+        row.Clear(False)
+        left_panel = self._paneClusterPanels[order[0]]
+        right_panel = self._paneClusterPanels[order[1]]
+        left_panel.Show(order[0] in visible)
+        right_panel.Show(order[1] in visible)
+        self.swapPanesBtn.Enable(self.panel == 3)
+        row.Add(left_panel, 0, wx.ALIGN_CENTER_VERTICAL)
+        row.AddStretchSpacer(1)
+        row.Add(self._paneCenterPanel, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 4)
+        row.AddStretchSpacer(1)
+        row.Add(right_panel, 0, wx.ALIGN_CENTER_VERTICAL)
         self.paneActionBar.Layout()
 
     def OnTemporalChange(self, event=None):
@@ -1485,11 +1592,15 @@ class LotEditorWin(wx.Frame):
         if hasattr(self, "assetBrowser"):
             state.update(self.assetBrowser.GetState())
         if hasattr(self, "mainSplitter"):
-            state["BrowserWidth"] = int(self.mainSplitter.GetSashPosition())
+            width = self.mainSplitter.GetClientSize()[0]
+            sash = self.mainSplitter.GetSashPosition()
+            state["BrowserWidth"] = max(260, int((width - sash) if self.catalogOnRight else sash))
         if hasattr(self, "rightSplitter"):
             width = self.rightSplitter.GetClientSize()[0]
             sash = self.rightSplitter.GetSashPosition()
-            state["InspectorWidth"] = max(220, int(width - sash))
+            state["InspectorWidth"] = max(220, int(sash if self.catalogOnRight else (width - sash)))
+        state["Swap2D3D"] = bool(getattr(self, "swap2D3D", False))
+        state["CatalogOnRight"] = bool(getattr(self, "catalogOnRight", False))
         state["VisibleLayers2D"] = dict(getattr(self, "visibleLayers2D", self._default_visible_layers()))
         state["VisibleLayers3D"] = dict(getattr(self, "visibleLayers3D", self._default_visible_layers()))
         state["PreviewMonth"] = int(self.previewDate.month)
@@ -1736,10 +1847,12 @@ class LotEditorWin(wx.Frame):
         width, height = canvas.GetClientSize()
         mouse_x = float(getattr(canvas, "mouseX", -1))
         mouse_y = float(getattr(canvas, "mouseY", -1))
-        if self.panel == 3:
-            in_3d = 0.0 <= mouse_x < width // 2 and 0.0 <= mouse_y < height
-        else:
-            in_3d = self.panel == 1 and 0.0 <= mouse_x < width and 0.0 <= mouse_y < height
+        rect_3d = LotEditorWin._pane_rect(self, "3d", width)
+        in_3d = (
+            rect_3d is not None
+            and rect_3d[0] <= mouse_x < rect_3d[0] + rect_3d[1]
+            and 0.0 <= mouse_y < height
+        )
         if not in_3d:
             return None
 
@@ -2631,8 +2744,7 @@ class LotEditorWin(wx.Frame):
         if self.panel != 3:
             self._activePane = "3d" if self.panel == 1 else "2d"
             return
-        half = self.glCanvas2D.GetClientSize()[0] // 2
-        self._activePane = "3d" if self.glCanvas2D.mouseX < half else "2d"
+        self._activePane = self._pane_at_x(self.glCanvas2D.mouseX, self.glCanvas2D.GetClientSize()[0])
 
     @staticmethod
     def _event_shift_scoped(event):
@@ -4720,7 +4832,7 @@ class LotEditorWin(wx.Frame):
             )
         if self.modeEdit == MODE_EDIT_PAN:
             if self.panel == 3:
-                if self.glCanvas2D.click_x > self.glCanvas2D.GetClientSize()[0] // 2:
+                if self._pane_at_x(self.glCanvas2D.click_x, self.glCanvas2D.GetClientSize()[0]) == "2d":
                     self.posx -= self.glCanvas2D.dx * 0.25
                     self.posy -= self.glCanvas2D.dy * 0.25
                 else:
@@ -4741,7 +4853,7 @@ class LotEditorWin(wx.Frame):
         # placement edits made stale snapshots visibly flash between frames.
         pan_drag_pane = None
         if self.panel == 3 and self.modeEdit == MODE_EDIT_PAN and canvas.HasCapture():
-            pan_drag_pane = "2d" if canvas.click_x > canvas.GetClientSize()[0] // 2 else "3d"
+            pan_drag_pane = self._pane_at_x(canvas.click_x, canvas.GetClientSize()[0])
         if pan_drag_pane == "2d":
             self._draw_pane_cached("3d", self.Draw3D)
             self.Draw2D()
@@ -4856,11 +4968,11 @@ class LotEditorWin(wx.Frame):
             self._pane_cache_pane = pane
             self._pane_cache_key = key
         scale = canvas.GetContentScaleFactor()
-        half = int((self.size[0] // 2) * scale)
-        if pane == "3d":
-            x0, x1 = 0, half
-        else:
-            x0, x1 = half, min(width, half * 2)
+        rect = self._pane_rect(pane, self.size[0])
+        if rect is None:
+            return
+        x0 = int(rect[0] * scale)
+        x1 = min(width, int((rect[0] + rect[1]) * scale))
         if x1 <= x0:
             return
         glViewport(x0, 0, x1 - x0, height)
@@ -5167,14 +5279,10 @@ class LotEditorWin(wx.Frame):
         glDisable(GL_BLEND)
         self.size = self.glCanvas2D.GetClientSize()
         scale = self.glCanvas2D.GetContentScaleFactor()
-        if self.panel == 3:
-            w = self.size[0] // 2
-            s = w
-        elif self.panel == 2:
-            w = self.size[0]
-            s = 0
-        else:
+        rect = self._pane_rect("2d", self.size[0])
+        if rect is None:
             return
+        s, w = rect
         h = self.size[1]
         valW = w * 20.0 / 400.0
         valH = h * 20.0 / 400.0
@@ -6002,12 +6110,10 @@ class LotEditorWin(wx.Frame):
         self.size = self.glCanvas2D.GetClientSize()
         scale = self.glCanvas2D.GetContentScaleFactor()
         full_w = self.size[0]
-        if self.panel == 3:
-            w = self.size[0] // 2
-        elif self.panel == 1:
-            w = self.size[0]
-        else:
+        rect = self._pane_rect("3d", full_w)
+        if rect is None:
             return
+        s, w = rect
         h = self.size[1]
         # Frame the 3D view by the FULL canvas width so a split panel shows the
         # same world span as the single-pane view -- it's just rendered into
@@ -6018,7 +6124,7 @@ class LotEditorWin(wx.Frame):
         # pane view full_w == w, so this is identical to the old formula.
         valW = full_w * 2.0 / 60.0
         valH = valW * h / w
-        viewport = (0, 0, int(w * scale), int(h * scale))
+        viewport = (int(s * scale), 0, int(w * scale), int(h * scale))
         glViewport(*viewport)
         projection = SC4Matrix.ortho(-valW, valW, -valH, valH, 40000, -40000)
         self._render_context = TransformStack(projection)
@@ -6231,8 +6337,9 @@ class LotEditorWin(wx.Frame):
                 with target.bound():
                     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
                     self.Draw3D()
-                    w, h = pw // 2 if self.panel == 3 else pw, ph
-                    data = target.read_rgb(0, 0, w, h)
+                    vp = getattr(self, "_render_viewport", (0, 0, pw // 2 if self.panel == 3 else pw, ph))
+                    x0, _y0, w, h = vp
+                    data = target.read_rgb(x0, 0, w, h)
             finally:
                 target.release_gl()
         finally:
@@ -6245,14 +6352,10 @@ class LotEditorWin(wx.Frame):
     def SetMatForUnproj(self):
         self.size = self.glCanvas2D.GetClientSize()
         scale = self.glCanvas2D.GetContentScaleFactor()
-        if self.panel == 3:
-            w = self.size[0] // 2
-            s = w
-        elif self.panel == 2:
-            w = self.size[0]
-            s = 0
-        else:
+        rect = self._pane_rect("2d", self.size[0])
+        if rect is None:
             return None
+        s, w = rect
         h = self.size[1]
         valW = w * 20.0 / 400.0
         valH = h * 20.0 / 400.0

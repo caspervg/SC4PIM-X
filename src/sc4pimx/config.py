@@ -23,6 +23,8 @@ CONFIG_FILENAME = "config.toml"
 DEFAULT_LOT_EDITOR = {
     "BrowserWidth": 330,
     "InspectorWidth": 280,
+    "Swap2D3D": False,
+    "CatalogOnRight": False,
     "AssetScope": "lot",
     "AssetFilter": "all",
     "AssetSort": "name",
