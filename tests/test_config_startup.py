@@ -95,3 +95,21 @@ def test_saved_opt_out_skips_dialog(monkeypatch):
     )
 
     assert not config.should_show_file_configuration()
+
+
+def test_configure_dialog_filters_folder_paths_case_insensitively():
+    from sc4pimx.SC4PIMApp import ConfigureDialog
+
+    folders = [
+        r"C:\Plugins",
+        r"C:\Plugins\NAM",
+        r"C:\Plugins\BSC_Props",
+        r"C:\Plugins\MyLots",
+    ]
+    assert ConfigureDialog._filter_folder_paths(folders, "") == folders
+    assert ConfigureDialog._filter_folder_paths(folders, "bsc") == [
+        r"C:\Plugins\BSC_Props",
+    ]
+    assert ConfigureDialog._filter_folder_paths(folders, "  nam ") == [
+        r"C:\Plugins\NAM",
+    ]

@@ -5611,13 +5611,23 @@ class ConfigureDialog(sc.SizedDialog):
         set_button_icon(self.bBrowseRoot, "folder-open")
         self.bBrowseRoot.Bind(wx.EVT_BUTTON, self.OnBrowseRoot)
         self.game_folders = _existing_unique_paths([parent.maxisFolder] + getattr(parent, 'gameFolders', []))
+        self._checked_paths = set()
+        self._visible_folders = []
         self._build_folder_choices()
-        self.lb1 = wx.CheckListBox(pane, -1, choices=self.listFolder, style=wx.LB_SINGLE | wx.LB_HSCROLL, size=Size(700, -1))
-        self.lb1.SetSelection(0)
+        self._checked_paths = {
+            self._normalise_path(self.listFolder[i]) for i in self.to_check
+        }
+        self.folderSearch = wx.SearchCtrl(pane, -1)
+        self.folderSearch.SetDescriptiveText(configurationDialogSearchHint)
+        self.folderSearch.ShowCancelButton(True)
+        self.folderSearch.SetSizerProp('expand', True)
+        self.folderSearch.Bind(wx.EVT_TEXT, self.OnFilterFolders)
+        self.folderSearch.Bind(wx.EVT_SEARCHCTRL_CANCEL_BTN, self.OnClearFolderFilter)
+        self.lb1 = wx.CheckListBox(pane, -1, choices=[], style=wx.LB_SINGLE | wx.LB_HSCROLL, size=Size(700, -1))
         self.lb1.SetSizerProp('expand', True)
         self.lb1.SetSizerProp('proportion', 1)
-        for checked in self.to_check:
-            self.lb1.Check(checked)
+        self.lb1.Bind(wx.EVT_CHECKLISTBOX, self.OnToggleFolder)
+        self._apply_folder_filter()
         self.showAtStartup = wx.CheckBox(
             pane, -1, configurationDialogShowAtStartup
         )
@@ -5663,19 +5673,47 @@ class ConfigureDialog(sc.SizedDialog):
                 break
 
     def _refresh_folder_list(self):
-        previous_checked = set()
-        if hasattr(self, 'lb1'):
-            for i, path in enumerate(self.listFolder):
-                if self.lb1.IsChecked(i):
-                    previous_checked.add(self._normalise_path(path))
+        previous_checked = set(self._checked_paths)
         self._build_folder_choices()
-        self.lb1.Set(self.listFolder)
-        for i, path in enumerate(self.listFolder):
-            normalised = self._normalise_path(path)
-            if normalised in previous_checked or i in self.to_check:
+        self._checked_paths = {
+            self._normalise_path(path)
+            for i, path in enumerate(self.listFolder)
+            if self._normalise_path(path) in previous_checked or i in self.to_check
+        }
+        self._apply_folder_filter()
+
+    @staticmethod
+    def _filter_folder_paths(folders, query):
+        needle = (query or '').strip().lower()
+        if not needle:
+            return list(folders)
+        return [path for path in folders if needle in path.lower()]
+
+    def _apply_folder_filter(self):
+        query = self.folderSearch.GetValue() if hasattr(self, 'folderSearch') else ''
+        self._visible_folders = self._filter_folder_paths(self.listFolder, query)
+        self.lb1.Set(self._visible_folders)
+        for i, path in enumerate(self._visible_folders):
+            if self._normalise_path(path) in self._checked_paths:
                 self.lb1.Check(i)
-        if self.listFolder:
+        if self._visible_folders:
             self.lb1.SetSelection(0)
+
+    def OnFilterFolders(self, event):
+        self._apply_folder_filter()
+
+    def OnClearFolderFilter(self, event):
+        self.folderSearch.SetValue('')
+        self._apply_folder_filter()
+
+    def OnToggleFolder(self, event):
+        index = event.GetInt()
+        if 0 <= index < len(self._visible_folders):
+            normalised = self._normalise_path(self._visible_folders[index])
+            if self.lb1.IsChecked(index):
+                self._checked_paths.add(normalised)
+            else:
+                self._checked_paths.discard(normalised)
 
     def OnBrowseRoot(self, event):
         dlg = wx.DirDialog(self, chooseFolderMsg, defaultPath=self.rootFolder, style=wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST)
@@ -5719,8 +5757,8 @@ class ConfigureDialog(sc.SizedDialog):
         folders = []
         maxis_root = self._normalise_path(self.maxisFolder) if self.maxisFolder else ''
         plugins_root = self._normalise_path(self.rootFolder) if self.rootFolder else ''
-        for i, path in enumerate(self.listFolder):
-            if path and self.lb1.IsChecked(i):
+        for path in self.listFolder:
+            if path and self._normalise_path(path) in self._checked_paths:
                 normalised = self._normalise_path(path)
                 recurse = normalised not in (maxis_root, plugins_root)
                 folders.append((path, recurse))
