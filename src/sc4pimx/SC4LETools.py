@@ -42,7 +42,7 @@ from .config import load_lot_editor
 from .paths import asset_path, ensure_user_data_dir, image_db_path, user_data_path
 from .SC4Data import *
 from .SC4OpenGL import *
-from .TablerIcons import icon_bundle, icon_toggle_button, set_button_icon
+from .TablerIcons import icon_bundle, icon_button, icon_toggle_button, set_button_icon
 from .UITheme import asset_card_colours, select
 from .translation import *
 from .util import basic_cmp

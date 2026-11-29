@@ -1,15 +1,16 @@
 from types import SimpleNamespace
 
 from sc4pimx.SC4DatTools import CreateAProp
+from sc4pimx.SC4MenuScanner import EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP
 from sc4pimx.SC4PIMApp import (
     _execute_exemplar_submenu_updates,
     _new_exemplar_patch_entry,
     _new_populated_exemplar_entry,
     _new_submenu_button_entry,
     _plan_exemplar_submenu_updates,
+    _remove_patch_submenu_member,
     _write_entries_atomic,
 )
-from sc4pimx.SC4MenuScanner import EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP
 from sc4pimx.SC4SubmenuPatchDlg import PatchTarget
 
 
@@ -170,8 +171,6 @@ def test_direct_batch_removal_removes_submenu_and_clears_empty_property(tmp_path
 
 
 def test_patch_cohort_member_removal_updates_and_unlinks_empty_file(tmp_path):
-    from sc4pimx.SC4PIMApp import _new_exemplar_patch_entry, _remove_patch_submenu_member
-
     targets_prop = _property(0x0062E78A, "Exemplar Patch Targets", 1)
     submenu_prop = _property(0xAA1DD399, "Building Submenus", 1)
     virtual_dat = SimpleNamespace(
