@@ -652,9 +652,9 @@ class LEInspectorPanel(wx.Panel):
         except Exception:
             bmp = wx.Bitmap(52, 52)
             dc = wx.MemoryDC(bmp)
-            dc.SetBackground(wx.Brush(wx.Colour(232, 235, 238)))
+            dc.SetBackground(wx.Brush(UITheme.select((232, 235, 238), (48, 52, 56))))
             dc.Clear()
-            dc.SetTextForeground(wx.Colour(98, 108, 118))
+            dc.SetTextForeground(UITheme.select((98, 108, 118), (170, 178, 186)))
             dc.DrawLabel("!", wx.Rect(0, 0, 52, 52), wx.ALIGN_CENTER)
             dc.SelectObject(wx.NullBitmap)
             return bmp

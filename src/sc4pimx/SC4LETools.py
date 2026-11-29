@@ -43,7 +43,7 @@ from .paths import asset_path, ensure_user_data_dir, image_db_path, user_data_pa
 from .SC4Data import *
 from .SC4OpenGL import *
 from .TablerIcons import icon_bundle, icon_button, icon_toggle_button, set_button_icon
-from .UITheme import asset_card_colours, select
+from .UITheme import asset_card_colours, is_dark, select
 from .translation import *
 from .util import basic_cmp
 
@@ -918,12 +918,12 @@ class LEAssetThumbnailProvider(object):
         inner = size - 2 * margin
         bmp = wx.Bitmap(size, size)
         dc = wx.MemoryDC(bmp)
-        dc.SetBackground(wx.Brush(wx.Colour(232, 235, 238)))
+        dc.SetBackground(wx.Brush(select((232, 235, 238), (48, 52, 56))))
         dc.Clear()
-        dc.SetPen(wx.Pen(wx.Colour(180, 187, 194)))
-        dc.SetBrush(wx.Brush(wx.Colour(245, 247, 249)))
+        dc.SetPen(wx.Pen(select((180, 187, 194), (82, 88, 94))))
+        dc.SetBrush(wx.Brush(select((245, 247, 249), (58, 62, 68))))
         dc.DrawRoundedRectangle(margin, margin, inner, inner, 6)
-        dc.SetTextForeground(wx.Colour(98, 108, 118))
+        dc.SetTextForeground(select((98, 108, 118), (170, 178, 186)))
         dc.DrawLabel(label, wx.Rect(0, 0, size, size), wx.ALIGN_CENTER)
         dc.SelectObject(wx.NullBitmap)
         return bmp
@@ -1087,16 +1087,27 @@ class LEAssetThumbnailProvider(object):
         except Exception:
             return self._build_placeholder('F')
 
+    @staticmethod
+    def _strip_palette():
+        try:
+            dark = is_dark()
+        except Exception:
+            dark = False
+        if dark:
+            return (45, 48, 52), (80, 86, 92)
+        return (255, 255, 255), (190, 195, 200)
+
     def _prop_state_images(self, item):
         key = self._cache_key(item)
         if key not in self.state_strips:
             images = BuildImagesForPropStates(item.source.exemplar, 96)
             self.state_counts[key] = len(images)
-            full = Image.new('RGB', (96 * len(images), 96), 0xffffff)
+            bg, border = self._strip_palette()
+            full = Image.new('RGB', (96 * len(images), 96), bg)
             draw = ImageDraw.Draw(full)
             for idx, img in enumerate(images):
                 full.paste(img.convert('RGB'), (96 * idx, 0))
-                draw.rectangle((96 * idx, 0, 96 * idx + 95, 95), outline=(190, 195, 200))
+                draw.rectangle((96 * idx, 0, 96 * idx + 95, 95), outline=border)
             self.state_strips[key] = BitmapFromPIL(full)
         return self.state_strips[key]
 
@@ -1107,13 +1118,14 @@ class LEAssetThumbnailProvider(object):
             self.state_counts[key] = len(images)
             cols = min(6, max(1, len(images)))
             rows = (len(images) + cols - 1) // cols
-            full = Image.new('RGB', (80 * cols, 80 * rows), 0xffffff)
+            bg, border = self._strip_palette()
+            full = Image.new('RGB', (80 * cols, 80 * rows), bg)
             draw = ImageDraw.Draw(full)
             for idx, img in enumerate(images):
                 x = idx % cols * 80
                 y = idx // cols * 80
                 full.paste(img.convert('RGB'), (x, y))
-                draw.rectangle((x, y, x + 79, y + 79), outline=(190, 195, 200))
+                draw.rectangle((x, y, x + 79, y + 79), outline=border)
             self.state_strips[key] = BitmapFromPIL(full)
         return self.state_strips[key]
 
@@ -1150,7 +1162,8 @@ class LEAssetThumbnailProvider(object):
         if layer_count <= 1:
             return None
         tile = TEXTURE_STRIP_TILE_SIZE
-        full = Image.new('RGB', (tile * layer_count, tile), 0xFFFFFF)
+        bg, border = self._strip_palette()
+        full = Image.new('RGB', (tile * layer_count, tile), bg)
         draw = ImageDraw.Draw(full)
         for idx, image in enumerate(images):
             thumb = image.copy()
@@ -1158,7 +1171,7 @@ class LEAssetThumbnailProvider(object):
             x = idx * tile + (tile - thumb.width) // 2
             y = (tile - thumb.height) // 2
             full.paste(thumb, (x, y))
-            draw.rectangle((idx * tile, 0, idx * tile + tile - 1, tile - 1), outline=(190, 195, 200))
+            draw.rectangle((idx * tile, 0, idx * tile + tile - 1, tile - 1), outline=border)
         self.state_strips[key] = BitmapFromPIL(full)
         return self.state_strips[key]
 
@@ -1537,8 +1550,9 @@ class LEAssetGrid(wx.ScrolledWindow):
         if state_count > 1:
             state_label = str(state_count)
             indicator = wx.Rect(tx + self.THUMB - 22, ty + self.THUMB - 20, 20, 18)
-            dc.SetBrush(wx.Brush(wx.Colour(45, 92, 150)))
-            dc.SetPen(wx.Pen(wx.Colour(45, 92, 150)))
+            pill = select((45, 92, 150), (65, 122, 196))
+            dc.SetBrush(wx.Brush(pill))
+            dc.SetPen(wx.Pen(pill))
             dc.DrawRoundedRectangle(indicator.x, indicator.y, indicator.width, indicator.height, 6)
             dc.SetTextForeground(wx.Colour(255, 255, 255))
             dc.SetFont(wx.Font(8, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD))
@@ -1551,17 +1565,18 @@ class LEAssetGrid(wx.ScrolledWindow):
                          wx.Rect(rect.x + 5, rect.y + 19 + self.THUMB, rect.width - 10, 16),
                          wx.ALIGN_CENTER)
             return bool(frames)
+        muted_text = text if selected else wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT)
         badge_rect = wx.Rect(rect.x + 10, rect.y + 19 + self.THUMB, rect.width - 20, 18)
         dc.SetBrush(wx.Brush(select((238, 241, 244), (55, 59, 64))))
         dc.SetPen(wx.Pen(select((220, 224, 228), (78, 84, 90))))
         dc.DrawRoundedRectangle(badge_rect.x, badge_rect.y, badge_rect.width, badge_rect.height, 5)
-        dc.SetTextForeground(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
+        dc.SetTextForeground(wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOWTEXT) if selected else muted_text)
         dc.SetFont(wx.Font(8, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL))
         dc.DrawLabel(self._shorten(dc, item.badge, badge_rect.width - 8), badge_rect.Deflate(4, 0), wx.ALIGN_CENTER)
         dc.SetTextForeground(text)
         dc.SetFont(wx.Font(9, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_BOLD))
         dc.DrawLabel(self._shorten(dc, item.label, rect.width - 18), wx.Rect(rect.x + 9, rect.y + 44 + self.THUMB, rect.width - 18, 18), wx.ALIGN_CENTER)
-        dc.SetTextForeground(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
+        dc.SetTextForeground(muted_text)
         dc.SetFont(wx.Font(8, wx.FONTFAMILY_DEFAULT, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL))
         dc.DrawLabel(self._shorten(dc, item.sublabel, rect.width - 18), wx.Rect(rect.x + 9, rect.y + 65 + self.THUMB, rect.width - 18, 18), wx.ALIGN_CENTER)
         return bool(frames)
