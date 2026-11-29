@@ -59,10 +59,10 @@ dmypy.json
 *.tmp
 *.bak
 
-# Documentation website (Docusaurus)
-website/node_modules/
-website/build/
-website/.docusaurus/
+# User Guide site (Docusaurus)
+guide/node_modules/
+guide/build/
+guide/.docusaurus/
 *.log
 ImageDB
 ImageDBLarge

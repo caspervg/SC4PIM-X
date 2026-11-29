@@ -1,52 +1,112 @@
-"""Capture real wxPython screenshots of SC4PIM-X dialogs for the Docusaurus manual.
+"""Capture real wxPython + OpenGL screenshots of SC4PIM-X for the Docusaurus manual.
 
-Runs against lightweight synthetic fixtures (no SimCity 4 installation or Plugins
-folder required) and writes crisp PNGs to ``website/static/img/manual/``.
+Loads ONLY the Maxis default SimCity 4 game folder (never personal Plugins) in
+an isolated temporary APPDATA directory so user config is never modified.
+Writes crisp PNGs to ``guide/static/img/manual/``.
 
 Usage::
 
-    uv run python scripts/capture_manual_screenshots.py
+    uv run python scripts/capture_manual_screenshots.py [--maxis-dir PATH]
 """
 
 from __future__ import annotations
 
+import argparse
 import ctypes
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
-# Ensure src/ is importable when invoked directly.
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-OUT_DIR = REPO_ROOT / "website" / "static" / "img" / "manual"
+OUT_DIR = REPO_ROOT / "guide" / "static" / "img" / "manual"
+
+DEFAULT_MAXIS_CANDIDATES = (
+    r"C:\Program Files (x86)\GOG Galaxy\Games\SimCity 4 Deluxe Edition",
+    r"C:\Program Files (x86)\Steam\steamapps\common\SimCity 4 Deluxe",
+    r"C:\Program Files (x86)\Maxis\SimCity 4 Deluxe",
+    r"C:\Program Files\Maxis\SimCity 4 Deluxe",
+)
 
 
-def _pump(app: "wx.App", ms: int = 120) -> None:
-    import time
+def _find_maxis_dir(explicit: str | None) -> Path | None:
+    if explicit and Path(explicit).is_dir():
+        return Path(explicit)
+    for cand in DEFAULT_MAXIS_CANDIDATES:
+        if Path(cand).is_dir():
+            return Path(cand)
+    return None
 
+
+def _pump(app: "wx.App", ms: int = 180) -> None:
     end = time.perf_counter() + ms / 1000.0
     while time.perf_counter() < end:
         app.Yield(True)
         time.sleep(0.01)
 
 
-def _capture_window(win: "wx.TopLevelWindow", dest: Path, app: "wx.App") -> None:
-    """Capture *win* (including native titlebar & icon on Windows) to *dest*."""
+def _iter_gl_canvases(win: "wx.Window"):
+    """Yield visible wx.glcanvas.GLCanvas descendants of *win*."""
+    import wx.glcanvas
+
+    if not win.IsShownOnScreen():
+        return
+    if isinstance(win, wx.glcanvas.GLCanvas):
+        yield win
+        return
+    for child in win.GetChildren():
+        yield from _iter_gl_canvases(child)
+
+
+def _composite_gl_canvases(win: "wx.TopLevelWindow", pil_img: "Image.Image") -> None:
+    """Composite any visible OpenGL canvas framebuffers onto *pil_img* via glReadPixels."""
+    from OpenGL.GL import GL_RGB, GL_UNSIGNED_BYTE, glReadPixels
+    from PIL import Image, ImageOps
+
+    win_rect = win.GetScreenRect()
+    for canvas in _iter_gl_canvases(win):
+        ctx = getattr(canvas, "context", None) or getattr(canvas, "_context", None)
+        if ctx is None:
+            continue
+        crect = canvas.GetScreenRect()
+        cw, ch = crect.width, crect.height
+        if cw <= 1 or ch <= 1:
+            continue
+        try:
+            canvas.SetCurrent(ctx)
+            # Trigger a fresh draw if the canvas has an on_draw/OnDraw method
+            for draw_fn in ("on_draw", "OnDraw"):
+                fn = getattr(canvas, draw_fn, None)
+                if callable(fn):
+                    fn()
+                    break
+            raw = glReadPixels(0, 0, cw, ch, GL_RGB, GL_UNSIGNED_BYTE)
+            gl_img = ImageOps.flip(Image.frombytes("RGB", (cw, ch), raw))
+            ox = crect.x - win_rect.x
+            oy = crect.y - win_rect.y
+            pil_img.paste(gl_img, (ox, oy))
+        except Exception:
+            pass
+
+
+def _grab_window_pil(win: "wx.TopLevelWindow", app: "wx.App") -> "Image.Image":
+    """Capture *win* cleanly via PrintWindow + OpenGL glReadPixels compositing."""
     import wx
     from PIL import Image
 
-    win.SetPosition((80, 80))
     win.Show()
     win.Raise()
     win.Refresh()
     win.Update()
-    _pump(app, 300)
+    _pump(app, 350)
 
+    pil_img = None
     for attempt in range(3):
         rect = win.GetScreenRect()
         w, h = max(1, rect.width), max(1, rect.height)
@@ -68,333 +128,462 @@ def _capture_window(win: "wx.TopLevelWindow", dest: Path, app: "wx.App") -> None
             screen_dc = wx.ScreenDC()
             mem_dc.Blit(0, 0, w, h, screen_dc, rect.x, rect.y)
         mem_dc.SelectObject(wx.NullBitmap)
-
         wx_img = bmp.ConvertToImage()
-        rgb = bytes(wx_img.GetData())
-        pil_img = Image.frombytes("RGB", (wx_img.GetWidth(), wx_img.GetHeight()), rgb)
-        if pil_img.convert("L").getextrema()[1] > 16:
+        pil_img = Image.frombytes("RGB", (wx_img.GetWidth(), wx_img.GetHeight()), bytes(wx_img.GetData()))
+
+        if pil_img is not None and pil_img.convert("L").getextrema()[1] > 16:
             break
         _pump(app, 300)
-    # Trim the 7px Windows 10/11 DWM invisible frame border on left/right/bottom.
+
+    if pil_img is not None and pil_img.convert("L").getextrema()[1] <= 16:
+        # PrintWindow gave a black frame (some sized dialogs): fall back to a screen grab.
+        from PIL import ImageGrab
+
+        for _ in range(3):
+            win.Raise()
+            _pump(app, 400)
+            rect = win.GetScreenRect()
+            try:
+                grabbed = ImageGrab.grab(bbox=(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height))
+            except OSError:
+                continue
+            if grabbed.convert("L").getextrema()[1] > 16:
+                pil_img = grabbed
+                break
+
+    _composite_gl_canvases(win, pil_img)
+    return pil_img
+
+
+def _capture_widget(widget: "wx.Window", dest: Path, app: "wx.App") -> None:
+    """Capture a specific child panel/toolbar *widget* by cropping its top-level window."""
+    import wx
+
+    top = wx.GetTopLevelParent(widget)
+    if top is None:
+        return
+    pil_img = None
+    for _ in range(4):
+        widget.Refresh()
+        widget.Update()
+        _pump(app, 180)
+        trect = top.GetScreenRect()
+        wrect = widget.GetScreenRect()
+        if wrect.width <= 1 or wrect.height <= 1:
+            return
+        full_img = _grab_window_pil(top, app)
+        x0 = max(0, wrect.x - trect.x)
+        y0 = max(0, wrect.y - trect.y)
+        x1 = min(full_img.width, x0 + wrect.width)
+        y1 = min(full_img.height, y0 + wrect.height)
+        if x1 <= x0 or y1 <= y0:
+            return
+        pil_img = full_img.crop((x0, y0, x1, y1))
+        if pil_img.convert("L").getextrema()[1] > 16:
+            break
+        _pump(app, 250)
+    if pil_img is None:
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    pil_img.save(dest, "PNG", optimize=True)
+    print(f"Captured {dest.relative_to(REPO_ROOT)} ({pil_img.width}x{pil_img.height})", flush=True)
+
+
+def _capture_window(win: "wx.TopLevelWindow", dest: Path, app: "wx.App", use_screen_grab: bool = False) -> None:
+    """Capture *win* (including native titlebar & OpenGL canvases) to *dest*."""
+    pil_img = _grab_window_pil(win, app)
+    for _ in range(4):
+        if pil_img.convert("L").getextrema()[1] > 16:
+            break
+        # Still black: force a repaint, wait, and grab again.
+        win.Show()
+        win.Raise()
+        win.Refresh()
+        win.Update()
+        _pump(app, 700)
+        pil_img = _grab_window_pil(win, app)
+    else:
+        print(f"WARNING: {dest.name} is still black after retries", flush=True)
     if sys.platform == "win32" and pil_img.width > 30 and pil_img.height > 30:
         pil_img = pil_img.crop((7, 0, pil_img.width - 7, pil_img.height - 7))
     dest.parent.mkdir(parents=True, exist_ok=True)
     pil_img.save(dest, "PNG", optimize=True)
-    print(f"Captured {dest.relative_to(REPO_ROOT)} ({pil_img.width}x{pil_img.height})")
+    print(f"Captured {dest.relative_to(REPO_ROOT)} ({pil_img.width}x{pil_img.height})", flush=True)
 
 
-def _make_fake_exemplar(tgi, props, file_name="Example_Pack.SC4Desc"):
-    prop_map = dict(props)
-
-    class FakeExemplar:
-        def __init__(self):
-            self.entry = SimpleNamespace(tgi=tgi, fileName=file_name)
-
-        def GetProp(self, prop_id):
-            return prop_map.get(prop_id)
-
-        def GetAllProps(self):
-            return list(prop_map.items())
-
-    return FakeExemplar()
-
-
-def _build_fake_submenu_vdat(tmp_dir: Path):
-    from sc4pimx.SC4MenuScanner import (
-        BUILDING_EXEMPLAR_TYPE,
-        CATEGORY_BUILDING,
-        CATEGORY_FLORA,
-        COHORT_TYPE,
-        EXEMPLAR_PATCH_GROUP,
-        PROP_BUILDING_SUBMENUS,
-        PROP_EXEMPLAR_NAME,
-        PROP_EXEMPLAR_PATCH_TARGETS,
-        PROP_EXEMPLAR_TYPE,
-        PROP_ITEM_BUTTON_ID,
-        PROP_ITEM_ORDER,
-        PROP_ITEM_SUBMENU_PARENT_ID,
-        SUBMENU_BUTTON_GROUP,
-        SUBMENU_BUTTON_KIND,
-    )
-
-    sample_file = str(tmp_dir / "European_Plazas.SC4Desc")
-    Path(sample_file).write_bytes(b"DBPF")
-    patch_file = str(tmp_dir / "SubmenuPatch_0xA1B2C301.SC4Desc")
-    Path(patch_file).write_bytes(b"DBPF")
-
-    custom_menu_id = 0xA1B2C301
-    parks_root_id = 0x9F1A0001
-
-    submenu_entries = [
-        SimpleNamespace(
-            tgi=(BUILDING_EXEMPLAR_TYPE, SUBMENU_BUTTON_GROUP, 0x00001001),
-            fileName=sample_file,
-            exemplar=_make_fake_exemplar(
-                (BUILDING_EXEMPLAR_TYPE, SUBMENU_BUTTON_GROUP, 0x00001001),
-                {
-                    PROP_EXEMPLAR_TYPE: [SUBMENU_BUTTON_KIND],
-                    PROP_EXEMPLAR_NAME: ["Parks & Plazas"],
-                    PROP_ITEM_BUTTON_ID: [parks_root_id],
-                    PROP_ITEM_SUBMENU_PARENT_ID: [0x142A03F7],
-                    PROP_ITEM_ORDER: [10],
-                },
-                sample_file,
-            ),
-        ),
-        SimpleNamespace(
-            tgi=(BUILDING_EXEMPLAR_TYPE, SUBMENU_BUTTON_GROUP, 0x00001002),
-            fileName=sample_file,
-            exemplar=_make_fake_exemplar(
-                (BUILDING_EXEMPLAR_TYPE, SUBMENU_BUTTON_GROUP, 0x00001002),
-                {
-                    PROP_EXEMPLAR_TYPE: [SUBMENU_BUTTON_KIND],
-                    PROP_EXEMPLAR_NAME: ["European Plazas"],
-                    PROP_ITEM_BUTTON_ID: [custom_menu_id],
-                    PROP_ITEM_SUBMENU_PARENT_ID: [parks_root_id],
-                    PROP_ITEM_ORDER: [20],
-                },
-                sample_file,
-            ),
-        ),
-    ]
-
-    b1 = _make_fake_exemplar(
-        (BUILDING_EXEMPLAR_TYPE, 0x11110001, 0x22220001),
-        {
-            PROP_EXEMPLAR_NAME: ["Grand Market Square 3x3"],
-            PROP_BUILDING_SUBMENUS: [custom_menu_id],
-        },
-        sample_file,
-    )
-    b2 = _make_fake_exemplar(
-        (BUILDING_EXEMPLAR_TYPE, 0x11110001, 0x22220002),
-        {
-            PROP_EXEMPLAR_NAME: ["Corner Fountain Plaza 1x1"],
-            PROP_BUILDING_SUBMENUS: [custom_menu_id],
-        },
-        sample_file,
-    )
-    b3 = _make_fake_exemplar(
-        (BUILDING_EXEMPLAR_TYPE, 0x11110001, 0x22220003),
-        {PROP_EXEMPLAR_NAME: ["Old Town Clocktower 2x2"]},
-        sample_file,
-    )
-    b4 = _make_fake_exemplar(
-        (BUILDING_EXEMPLAR_TYPE, 0x11110001, 0x22220004),
-        {PROP_EXEMPLAR_NAME: ["Cobblestone Pedestrian Mall 1x2"]},
-        sample_file,
-    )
-
-    patch_cohort = SimpleNamespace(
-        tgi=(COHORT_TYPE, EXEMPLAR_PATCH_GROUP, 0x55550001),
-        fileName=patch_file,
-        exemplar=_make_fake_exemplar(
-            (COHORT_TYPE, EXEMPLAR_PATCH_GROUP, 0x55550001),
-            {
-                PROP_EXEMPLAR_PATCH_TARGETS: [0x11110001, 0x22220003],
-                PROP_BUILDING_SUBMENUS: [custom_menu_id],
-            },
-            patch_file,
-        ),
-    )
-
-    b_descs = [
-        SimpleNamespace(name="Grand Market Square 3x3", exemplar=b1),
-        SimpleNamespace(name="Corner Fountain Plaza 1x1", exemplar=b2),
-        SimpleNamespace(name="Old Town Clocktower 2x2", exemplar=b3),
-        SimpleNamespace(name="Cobblestone Pedestrian Mall 1x2", exemplar=b4),
-    ]
-
-    vdat = SimpleNamespace(
-        properties={},
-        allEntries=submenu_entries,
-        cohorts=[patch_cohort],
-        getEntry=lambda *_args: None,
-        categories={
-            CATEGORY_BUILDING: SimpleNamespace(descriptors=b_descs),
-            CATEGORY_FLORA: SimpleNamespace(descriptors=[]),
-        },
-    )
-    return vdat, custom_menu_id
+def _pick_sample_lot_and_building(vdat):
+    """Pick a recognizable Maxis lot (2x2..4x4 with props) and its building."""
+    lots_cat = vdat.categories.get(210091300)
+    best_lot = None
+    best_score = -1
+    if lots_cat is not None:
+        for desc in lots_cat.descriptors:
+            ex = desc.exemplar
+            size = ex.GetProp(0x88EDC790)
+            if not size or len(size) < 2:
+                continue
+            w, d = int(size[0]), int(size[1])
+            if not (2 <= w <= 4 and 2 <= d <= 4):
+                continue
+            bldg = vdat.FindBuildingFromLot(ex)
+            if bldg is None:
+                continue
+            # Count lot objects so we pick a visually interesting lot
+            obj_count = 0
+            for lcp in range(0x88EDC900, 0x88EDC940):
+                if ex.GetProp(lcp) is None:
+                    break
+                obj_count += 1
+            if 10 <= obj_count <= 55:
+                name = str(desc.name or "")
+                score = obj_count + (30 if any(k in name.lower() for k in ("park", "plaza", "civic", "school", "library", "station")) else 0)
+                if score > best_score:
+                    best_score = score
+                    best_lot = (desc, bldg)
+    if best_lot is not None:
+        return best_lot
+    # Fallback: first lot with a building
+    if lots_cat is not None:
+        for desc in lots_cat.descriptors:
+            bldg = vdat.FindBuildingFromLot(desc.exemplar)
+            if bldg is not None:
+                return desc, bldg
+    return None, None
 
 
-def capture_all() -> None:
-    import wx
-
-    from sc4pimx.LotPropertiesDlg import LotPropertiesDialog
-    from sc4pimx.SC4IconMakerDlg import TemplateIconDialog
-    from sc4pimx.SC4NewSubmenuDlg import NewSubmenuDialog
-    from sc4pimx.SC4PIMApp import ConfigureDialog, RecomputePreviewDialog
-    from sc4pimx.SC4SubmenuPatchDlg import MODE_EXEMPLAR, SubmenuAssignmentDialog
-    from sc4pimx.SC4SubmenuTreeDlg import SubmenuTreeActions, SubmenuTreeDialog
-
-    app = wx.App(False)
-    host = wx.Frame(None, title="SC4PIM-X Manual Capture", size=(100, 100))
-
-    with tempfile.TemporaryDirectory(prefix="sc4pimx_manual_") as tmp:
+def capture_all(maxis_dir: Path | None) -> None:
+    with tempfile.TemporaryDirectory(prefix="sc4pimx_manual_env_") as tmp:
         tmp_path = Path(tmp)
-        plugins = tmp_path / "Plugins"
-        for sub in (
-            "000-Core-DLLs",
-            "100-BSC-Essentials",
-            "200-Residential-Packs",
-            "300-Commercial-Packs",
-            "500-Parks-and-Plazas",
-            "700-Network-Addon-Mod",
-            "900-My-Custom-Lots",
-        ):
-            (plugins / sub).mkdir(parents=True, exist_ok=True)
-        game = tmp_path / "SimCity 4 Deluxe"
-        (game / "Plugins").mkdir(parents=True, exist_ok=True)
+        appdata = tmp_path / "appdata"
+        cfg_dir = appdata / "sc4pimx"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        empty_plugins = tmp_path / "EmptyPlugins"
+        empty_plugins.mkdir(parents=True, exist_ok=True)
 
-        # 1. Startup Configuration Dialog
-        host.GID = 0x5A3E91C4
-        host.maxisFolder = str(game)
-        host.rootFolder = str(plugins)
-        host.gameFolders = [str(game)]
-        cfg_dlg = ConfigureDialog(host)
-        # Replace temp paths with clean generic example paths for the public manual.
-        sample_folders = [
-            r"C:\Program Files (x86)\Maxis\SimCity 4 Deluxe",
-            r"C:\Program Files (x86)\Maxis\SimCity 4 Deluxe\Plugins",
-            r"C:\Users\Player\Documents\SimCity 4\Plugins",
-            r"C:\Users\Player\Documents\SimCity 4\Plugins\000-Core-DLLs",
-            r"C:\Users\Player\Documents\SimCity 4\Plugins\100-BSC-Essentials",
-            r"C:\Users\Player\Documents\SimCity 4\Plugins\200-Residential-Packs",
-            r"C:\Users\Player\Documents\SimCity 4\Plugins\300-Commercial-Packs",
-            r"C:\Users\Player\Documents\SimCity 4\Plugins\500-Parks-and-Plazas",
-            r"C:\Users\Player\Documents\SimCity 4\Plugins\700-Network-Addon-Mod",
-            r"C:\Users\Player\Documents\SimCity 4\Plugins\900-My-Custom-Lots",
-        ]
-        cfg_dlg.rootFolderCtrl.SetValue(r"C:\Users\Player\Documents\SimCity 4\Plugins")
-        cfg_dlg.rootFolderCtrl.SetInsertionPointEnd()
-        cfg_dlg.listFolder = sample_folders
-        cfg_dlg._checked_paths = {
-            cfg_dlg._normalise_path(sample_folders[1]),
-            cfg_dlg._normalise_path(sample_folders[2]),
-            cfg_dlg._normalise_path(sample_folders[4]),
-            cfg_dlg._normalise_path(sample_folders[7]),
-        }
-        cfg_dlg._apply_folder_filter()
-        _capture_window(cfg_dlg, OUT_DIR / "startup-configuration.png", app)
-        cfg_dlg.Destroy()
+        # Isolate config.toml to load ONLY Maxis default game files.
+        folders_toml = ""
+        if maxis_dir is not None:
+            escaped = str(maxis_dir).replace("\\", "\\\\")
+            folders_toml = (
+                f'[[Folders]]\nPath = "{escaped}"\nRecurse = false\n\n'
+            )
+            maxis_plugins = maxis_dir / "Plugins"
+            if maxis_plugins.is_dir():
+                esc_p = str(maxis_plugins).replace("\\", "\\\\")
+                folders_toml += f'[[Folders]]\nPath = "{esc_p}"\nRecurse = true\n\n'
 
-        # 2. Submenu Tree Dialog
-        vdat, custom_menu_id = _build_fake_submenu_vdat(tmp_path)
-        actions = SubmenuTreeActions(
-            new_submenu=lambda _pid: None,
-            edit_exemplars=lambda _pid: None,
-            create_patch=lambda _pid: None,
-            open_descriptor=lambda _d: None,
-            open_menu=lambda _tgi: None,
-            change_icon=lambda _m: False,
-            remove_member=lambda _mid, _m: False,
+        esc_root = str(empty_plugins).replace("\\", "\\\\")
+        (cfg_dir / "config.toml").write_text(
+            f'Appearance = "light"\n'
+            f'[Startup]\nShowFileConfigurationAtStartup = false\n\n'
+            f'[Paths]\nUserPluginsRoot = "{esc_root}"\n\n'
+            f'{folders_toml}',
+            encoding="utf-8",
         )
-        tree_dlg = SubmenuTreeDialog(host, vdat, actions=actions)
-        tree_dlg.tree.ExpandAll()
-        _capture_window(tree_dlg, OUT_DIR / "submenu-tree.png", app)
-        tree_dlg.Destroy()
+        os.environ["APPDATA"] = str(appdata)
+        os.environ["LOCALAPPDATA"] = str(appdata)
+        os.environ["SC4PIM_SKIP_MISSING_PICS"] = "1"
 
-        # 3. Submenu Assignment Dialog (Edit Building Exemplars)
-        assign_dlg = SubmenuAssignmentDialog(
-            host, vdat, parent_id=custom_menu_id, mode=MODE_EXEMPLAR
+        import wx
+
+        from sc4pimx.DependenciesDlg import DependenciesDlg
+        from sc4pimx.LotPropertiesDlg import LotPropertiesDialog
+        from sc4pimx.SC4BuildingSubmenuPicker import BuildingSubmenuPickerDialog
+        from sc4pimx.SC4IconMakerDlg import IconLayer, TemplateIconDialog, TemplateIconSettings
+        from sc4pimx.SC4LotPreview import LotEditorWin
+        from sc4pimx.SC4NewSubmenuDlg import NewSubmenuDialog
+        from sc4pimx.SC4OccupantGroupPicker import OccupantGroupPickerDialog
+        from sc4pimx.SC4PIMApp import (
+            ConfigureDialog,
+            MainFrame,
+            RecomputePreviewDialog,
         )
-        _capture_window(assign_dlg, OUT_DIR / "submenu-assignment.png", app)
-        assign_dlg.Destroy()
+        from sc4pimx.SC4SubmenuPatchDlg import MODE_EXEMPLAR, SubmenuAssignmentDialog
+        from sc4pimx.SC4SubmenuTreeDlg import SubmenuTreeActions, SubmenuTreeDialog
 
-        # 4. New Submenu Dialog
-        new_sub_dlg = NewSubmenuDialog(
-            host,
-            vdat,
-            suggested_button_id=0xA1B2C399,
-            iid_provider=lambda: 0xA1B2C399,
-            parent_id=custom_menu_id,
-        )
-        new_sub_dlg.nameCtrl.SetValue("Historic Courtyards")
-        new_sub_dlg.descriptionCtrl.SetValue("Modular European courtyards and fountains")
-        _capture_window(new_sub_dlg, OUT_DIR / "new-submenu.png", app)
-        new_sub_dlg.Destroy()
+        app = wx.App(False)
 
-        # 5. Template Icon Maker Dialog
-        icon_dlg = TemplateIconDialog(host, initial_colour=(46, 118, 178))
-        _capture_window(icon_dlg, OUT_DIR / "icon-maker.png", app)
-        icon_dlg.Destroy()
+        # Prepare image db directories (normally created in main()).
+        from PIL import Image
+        from sc4pimx.paths import image_db_dir
 
-        # 6. Lot Properties Dialog
-        lot_ex = _make_fake_exemplar(
-            (0x6534284A, 0xA8FBD372, 0x10000001),
-            {
-                0x88EDC790: (3, 2),
-                0x4A4A88F0: (0x01,),
-                0x88EDC792: (15.0,),
-                0x88EDC793: (20.0,),
-                0x88EDC794: (0.0,),
-                0x27812837: (5,),
-            },
-        )
-        lot_vdat = SimpleNamespace(properties={}, allEntries=[], categories={})
-        lot_dlg = LotPropertiesDialog(host, lot_ex, lot_vdat)
-        _capture_window(lot_dlg, OUT_DIR / "lot-properties.png", app)
-        lot_dlg.Destroy()
+        for large, sz in ((False, 64), (True, 128)):
+            d = image_db_dir(large=large)
+            d.mkdir(parents=True, exist_ok=True)
+            blank = Image.new("RGB", (sz, sz), 8355711)
+            blank.save(d / "0xbadb57f1-0x00000000.jpg")
+            blank.save(d / "0x00000000-0x00000000.jpg")
 
-        # 7. Recompute Properties Preview Dialog
-        import sc4pimx.SC4PIMApp as pim_app
+        # Launch real MainFrame with ONLY Maxis game files loaded, driven by MainLoop().
+        frame = MainFrame()
+        frame.SetSize((1360, 820))
+        frame.SetPosition((40, 20))
+        frame.maxisFolder = str(maxis_dir)
+        frame.maxisPluginsFolder = str(maxis_dir / "Plugins")
+        frame.rootFolder = str(empty_plugins)
+        frame.gameFolders = [str(maxis_dir)]
+        frame.Show()
+        frame.Raise()
 
-        class FakePage(wx.Panel):
-            def __init__(self, parent):
-                super().__init__(parent)
-                self.fillingDegree = 0.65
-                self.virtual_dat = vdat
-                self.exemplar = lot_ex
-                self.parent = SimpleNamespace(parent=SimpleNamespace(GID=0x5A3E91C4))
+        capture_started = {"done": False}
 
-        orig_builder = pim_app.build_recompute_preview_rows
-        pim_app.build_recompute_preview_rows = lambda *_args, **_kwargs: [
-            {
-                "name": "Capacity Satisfied",
-                "status": pim_app.recomputePreviewStatusUpdate,
-                "delta": 1,
-                "current": "CS$$: 48",
-                "recomputed": "CS$$: 64",
-                "selected": True,
-            },
-            {
-                "name": "Pollution at center",
-                "status": pim_app.recomputePreviewStatusUpdate,
-                "delta": -1,
-                "current": "Air: 4, Water: 4, Garbage: 6",
-                "recomputed": "Air: 2, Water: 2, Garbage: 4",
-                "selected": True,
-            },
-            {
-                "name": "Power Consumed",
-                "status": pim_app.recomputePreviewStatusAdd,
-                "delta": 1,
-                "current": "—",
-                "recomputed": "12",
-                "selected": True,
-            },
-            {
-                "name": "Flammability",
-                "status": pim_app.recomputePreviewStatusSame,
-                "delta": 0,
-                "current": "35",
-                "recomputed": "35",
-                "selected": False,
-            },
-        ]
-        try:
-            fake_page = FakePage(host)
-            fake_cat = SimpleNamespace(Name="CS$$ - Commercial Services")
-            recomp_dlg = RecomputePreviewDialog(fake_page, fake_cat, 0.65)
-            _capture_window(recomp_dlg, OUT_DIR / "recompute-preview.png", app)
-            recomp_dlg.Destroy()
-        finally:
-            pim_app.build_recompute_preview_rows = orig_builder
+        def _start_captures():
+            if capture_started["done"]:
+                return
+            capture_started["done"] = True
+            try:
+                _run_captures()
+            except Exception:
+                import traceback
 
-    host.Destroy()
-    app.Destroy()
+                traceback.print_exc()
+            finally:
+                frame.Destroy()
+                app.ExitMainLoop()
+
+        orig_finish_startup = frame._finish_startup
+
+        def _on_finish_startup():
+            orig_finish_startup()
+            wx.CallLater(400, _start_captures)
+
+        frame._finish_startup = _on_finish_startup
+
+        print("Loading Maxis default game assets...", flush=True)
+        wx.CallAfter(frame.LoadDatas)
+
+        def _safety_timeout():
+            if not capture_started["done"]:
+                print("ERROR: Timed out waiting for LoadDatas() to finish.", flush=True)
+                frame.Destroy()
+                app.ExitMainLoop()
+
+        wx.CallLater(90000, _safety_timeout)
+
+        def _run_captures():
+            _pump(app, 600)
+            vdat = frame.virtualDAT
+            print(f"Loaded {len(vdat.allEntries)} Maxis entries.", flush=True)
+            lot_desc, bldg_desc = _pick_sample_lot_and_building(vdat)
+            if lot_desc is None or bldg_desc is None:
+                raise RuntimeError("Could not find a Maxis lot + building pair in loaded assets.")
+            print(f"Selected sample lot: {lot_desc.name} | building: {bldg_desc.name}", flush=True)
+
+            # 1. Main Window + subdivided left/right detail shots
+            bldg_cat = vdat.categories.get(210746197)
+            if bldg_cat is not None:
+                frame.FillItemsList(bldg_cat)
+                if frame.listItems.GetItemCount() > 0:
+                    frame.listItems.Select(0)
+                    frame.listItems.Focus(0)
+            frame.FillPropList(bldg_desc, False)
+            frame.FillPropList(lot_desc, False)
+            frame.nb.SetSelection(0)
+            _pump(app, 600)
+            _capture_window(frame, OUT_DIR / "main-window.png", app, use_screen_grab=True)
+            _capture_widget(frame.leftPanel, OUT_DIR / "main-tree-and-preview.png", app)
+            _capture_widget(frame.splitterHoriz, OUT_DIR / "main-property-page.png", app)
+
+            # 2. Startup Configuration Dialog (with clean generic example paths)
+            cfg_dlg = ConfigureDialog(frame)
+            sample_folders = [
+                r"C:\Program Files (x86)\Maxis\SimCity 4 Deluxe",
+                r"C:\Program Files (x86)\Maxis\SimCity 4 Deluxe\Plugins",
+                r"C:\Users\Player\Documents\SimCity 4\Plugins",
+                r"C:\Users\Player\Documents\SimCity 4\Plugins\000-Core-DLLs",
+                r"C:\Users\Player\Documents\SimCity 4\Plugins\100-BSC-Essentials",
+                r"C:\Users\Player\Documents\SimCity 4\Plugins\200-Residential-Packs",
+                r"C:\Users\Player\Documents\SimCity 4\Plugins\300-Commercial-Packs",
+                r"C:\Users\Player\Documents\SimCity 4\Plugins\500-Parks-and-Plazas",
+                r"C:\Users\Player\Documents\SimCity 4\Plugins\700-Network-Addon-Mod",
+                r"C:\Users\Player\Documents\SimCity 4\Plugins\900-My-Custom-Lots",
+            ]
+            cfg_dlg.rootFolderCtrl.SetValue(r"C:\Users\Player\Documents\SimCity 4\Plugins")
+            cfg_dlg.rootFolderCtrl.SetInsertionPointEnd()
+            cfg_dlg.listFolder = sample_folders
+            cfg_dlg._checked_paths = {
+                cfg_dlg._normalise_path(sample_folders[1]),
+                cfg_dlg._normalise_path(sample_folders[2]),
+                cfg_dlg._normalise_path(sample_folders[4]),
+                cfg_dlg._normalise_path(sample_folders[7]),
+            }
+            cfg_dlg._apply_folder_filter()
+            cfg_dlg.SetPosition((80, 80))
+            _capture_window(cfg_dlg, OUT_DIR / "startup-configuration.png", app)
+            cfg_dlg.Destroy()
+
+            # 3. OccupantGroups structured picker on real Maxis building
+            current_ogs = list(bldg_desc.exemplar.GetProp(0xAA1DD396) or ())
+            og_dlg = OccupantGroupPickerDialog(frame, vdat, current_ogs)
+            og_dlg.SetPosition((80, 80))
+            _capture_window(og_dlg, OUT_DIR / "occupant-groups.png", app)
+            og_dlg.Destroy()
+
+            # 4. Building Submenus structured picker
+            sub_dlg = BuildingSubmenuPickerDialog(frame, vdat, current_submenus=[0x1FDDE184, 0x217B6C35])
+            sub_dlg.SetPosition((80, 80))
+            _capture_window(sub_dlg, OUT_DIR / "building-submenus-picker.png", app)
+            sub_dlg.Destroy()
+
+            # 5. Recompute Preview Dialog on a real Maxis building
+            page = frame.nb.GetPage(0)
+            target_cat = vdat.categories.get(3431971885) or vdat.categories.get(210746197)
+            for cat in vdat.categories.values():
+                if len(getattr(cat, "evalProperties", ())) + len(getattr(cat, "factorProperties", ())) > 2:
+                    target_cat = cat
+                    break
+            if page is not None and target_cat is not None:
+                recomp_dlg = RecomputePreviewDialog(page, target_cat, 0.5)
+                recomp_dlg.SetPosition((80, 80))
+                _capture_window(recomp_dlg, OUT_DIR / "recompute-preview.png", app)
+                recomp_dlg.Destroy()
+
+            # 6. Dependencies Dialog on a real Maxis lot
+            dep_dlg = DependenciesDlg(frame, lot_desc.exemplar)
+            dep_dlg.SetSize((1160, 620))
+            dep_dlg.SetPosition((60, 60))
+            _capture_window(dep_dlg, OUT_DIR / "dependencies.png", app)
+            dep_dlg.Destroy()
+
+            # 7. Submenu Tree Dialog (bundled Submenus DLL hierarchy)
+            tree_actions = SubmenuTreeActions(
+                new_submenu=lambda _pid: None,
+                edit_exemplars=lambda _pid: None,
+                create_patch=lambda _pid: None,
+                open_descriptor=lambda _d: None,
+                open_menu=lambda _tgi: None,
+                change_icon=lambda _m: False,
+                remove_member=lambda _mid, _m: False,
+            )
+            tree_dlg = SubmenuTreeDialog(frame, vdat, actions=tree_actions)
+            tree_dlg.SetPosition((80, 60))
+            root_id = tree_dlg.tree.GetRootItem()
+            if root_id.IsOk():
+                child, _cookie = tree_dlg.tree.GetFirstChild(root_id)
+                if child.IsOk():
+                    tree_dlg.tree.Expand(child)
+            _capture_window(tree_dlg, OUT_DIR / "submenu-tree.png", app)
+            tree_dlg.Destroy()
+
+            # 8. Submenu Assignment Dialog (Edit Building Exemplars)
+            assign_dlg = SubmenuAssignmentDialog(frame, vdat, parent_id=0x142A03F7, mode=MODE_EXEMPLAR)
+            assign_dlg.searchCtrl.SetValue("Park")
+            assign_dlg._on_search(SimpleNamespace(Skip=lambda: None))
+            assign_dlg.SetPosition((80, 80))
+            _capture_window(assign_dlg, OUT_DIR / "submenu-assignment.png", app)
+            assign_dlg.Destroy()
+
+            # 9. New Submenu Dialog
+            new_sub_dlg = NewSubmenuDialog(
+                frame,
+                vdat,
+                suggested_button_id=0xA1B2C399,
+                iid_provider=lambda: 0xA1B2C399,
+                parent_id=0x142A03F7,
+            )
+            new_sub_dlg.nameCtrl.SetValue("Historic Courtyards")
+            new_sub_dlg.descriptionCtrl.SetValue("Modular European courtyards and fountains")
+            new_sub_dlg.SetPosition((80, 80))
+            _capture_window(new_sub_dlg, OUT_DIR / "new-submenu.png", app)
+            new_sub_dlg.Destroy()
+
+            # 10. Template Icon Maker Dialog (with an actual composed layer!)
+            preset_settings = TemplateIconSettings(
+                colour=(46, 118, 178),
+                layers=(
+                    IconLayer(kind="glyph", value="trees", colour=(255, 255, 255), x=0.5, y=0.54, scale=1.0),
+                ),
+            )
+            icon_dlg = TemplateIconDialog(frame, initial_colour=(46, 118, 178), settings=preset_settings)
+            icon_dlg.SetPosition((80, 60))
+            _capture_window(icon_dlg, OUT_DIR / "icon-maker.png", app)
+            icon_dlg.Destroy()
+
+            # 11. Lot Properties Dialog on real Maxis lot
+            lot_props_dlg = LotPropertiesDialog(frame, lot_desc.exemplar, vdat)
+            lot_props_dlg.SetPosition((80, 60))
+            _capture_window(lot_props_dlg, OUT_DIR / "lot-properties.png", app)
+            lot_props_dlg.Destroy()
+
+            # 12–17. Real Lot Editor (LE-X) + focused sub-panel detail shots!
+            lot_page = frame.nb.GetPage(1)
+            le = LotEditorWin(lot_page, -1, "Lot Editor", (1480, 860))
+            le.Maximize(False)
+            le.SetSize((1480, 860))
+            le.SetPosition((20, 20))
+            le.Show()
+            le.Raise()
+            _pump(app, 300)
+            le.Display(lot_desc.exemplar, vdat, False)
+            le.lotContextLabel.GetParent().Layout()
+            le.Layout()
+            _pump(app, 1000)
+            le.OnFitView(None)
+            le.on_draw()
+            _pump(app, 600)
+            _capture_window(le, OUT_DIR / "lot-editor-workbench.png", app, use_screen_grab=True)
+            _capture_widget(le.lotContextLabel.GetParent(), OUT_DIR / "le-toolbar.png", app)
+            _capture_widget(le.temporalBar, OUT_DIR / "le-temporal-bar.png", app)
+            _capture_widget(le.paneActionBar, OUT_DIR / "le-pane-bar.png", app)
+
+            # Select a lot prop so the Inspector shows real position and rotation fields
+            first_values = le.exemplar.GetProp(2297284864 + 5)
+            if first_values is not None:
+                le.selected = [first_values[11]]
+                le.UpdateSelectionInspector()
+                _pump(app, 400)
+            _capture_widget(le.inspector, OUT_DIR / "le-inspector.png", app)
+
+            # Asset Catalog in Library -> Base textures (instant real Maxis thumbnails!)
+            le.assetBrowser.SetScope("library")
+            le.assetBrowser.SetKindFilter("base_textures")
+            _pump(app, 600)
+            _capture_widget(le.assetBrowser, OUT_DIR / "le-catalog-props.png", app)
+
+            # Asset Catalog in Favorites -> Named Groups (populated with real Maxis textures)
+            tex_items = [
+                it for it in getattr(le.assetBrowser, "all_items", ())
+                if getattr(it, "kind", "") in ("base texture", "overlay texture")
+            ]
+            sample_keys = [it.fav_key for it in tex_items[:12] if getattr(it, "fav_key", None)]
+            le.assetBrowser.favorites.update(sample_keys)
+            le.assetBrowser.groups["Plazas & Paving"] = set(sample_keys[:6])
+            le.assetBrowser.groups["Grass & Parks"] = set(sample_keys[4:12])
+            le.assetBrowser.active_group = "Plazas & Paving"
+            le.assetBrowser.SetKindFilter("all")
+            le.assetBrowser._sync_group_choices()
+            le.assetBrowser.SetScope("favorites")
+            _pump(app, 600)
+            _capture_widget(le.assetBrowser, OUT_DIR / "le-catalog-groups.png", app)
+
+            # LE-X with City Context enabled + dusk/night lighting + swapped 2D/3D
+            le.assetBrowser.SetScope("current_lot")
+            le.OnSwap2D3D()
+            le.OnToggleCityContext(None)
+            le.previewTimeSlider.SetValue(21 * 60)
+            le.OnTemporalChange(None)
+            _pump(app, 800)
+            le.on_draw()
+            _pump(app, 500)
+            _capture_window(le, OUT_DIR / "lot-editor-context.png", app, use_screen_grab=True)
+
+            le.Close()
+            _pump(app, 200)
+
+        app.MainLoop()
+        app.Destroy()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Capture SC4PIM-X manual screenshots using Maxis assets.")
+    parser.add_argument("--maxis-dir", default=None, help="Path to SimCity 4 Deluxe installation directory.")
+    args = parser.parse_args()
+    maxis_dir = _find_maxis_dir(args.maxis_dir)
+    if maxis_dir is None:
+        raise SystemExit("Could not locate SimCity 4 installation folder. Pass --maxis-dir PATH.")
+    print(f"Using Maxis game directory: {maxis_dir}")
+    capture_all(maxis_dir)
 
 
 if __name__ == "__main__":
-    capture_all()
+    main()
