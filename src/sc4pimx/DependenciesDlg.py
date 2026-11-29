@@ -704,7 +704,14 @@ class DependencyResourcePanel(wx.html.HtmlWindow):
         buckets = dependency_package_buckets(self._rows)
         packages = sorted(buckets.values(), key=lambda b: b["title"].lower())
         esc = html_std.escape
-        out = ['<html><body style="margin:6px">']
+        bg_hex = UITheme.as_html(wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOW))
+        fg_hex = UITheme.as_html(wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOWTEXT))
+        link_hex = UITheme.as_html(UITheme.select((0, 90, 180), (110, 175, 255)))
+        err_hex = UITheme.as_html(UITheme.select((160, 0, 0), (248, 113, 113)))
+        out = [
+            '<html><body bgcolor="%s" text="%s" link="%s" style="margin:6px">'
+            % (bg_hex, fg_hex, link_hex)
+        ]
         out.extend(self._providers_html(esc))
         if self._files:
             out.append('<p style="margin:0 0 4px 0"><b>%s</b></p>' % esc(DepDlgFilesHeading))
@@ -714,7 +721,7 @@ class DependencyResourcePanel(wx.html.HtmlWindow):
             out.append('</ul>')
         if self.bMissing:
             out.append(
-                '<p style="margin:0 0 4px 0"><font color="#a00000">'
+                '<p style="margin:0 0 4px 0"><font color="%s">' % err_hex +
                 '%s</font></p>' % esc(DepDlgSomeMissing)
             )
         if not self._catalog_requested:
@@ -815,12 +822,18 @@ class DependenciesDlg(sc.SizedDialog):
             (DepDlgCatalogPackage, 0),
         )):
             self.list.InsertColumn(idx, label, width=width)
-        self.list.SetMinSize((1060, 400))
+        self.list.SetMinSize((520, 320))
         self._status_images = wx.ImageList(16, 16, True)
         self._status_icon_indices = {
-            "found": self._status_images.Add(icon_bitmap("circle-check", 16, "#006E00")),
-            "missing": self._status_images.Add(icon_bitmap("alert-triangle", 16, "#AA0000")),
-            "ignored": self._status_images.Add(icon_bitmap("info-circle", 16, "#787878")),
+            "found": self._status_images.Add(
+                icon_bitmap("circle-check", 16, UITheme.as_html(UITheme.select((0, 110, 0), (74, 222, 128))))
+            ),
+            "missing": self._status_images.Add(
+                icon_bitmap("alert-triangle", 16, UITheme.as_html(UITheme.select((170, 0, 0), (248, 113, 113))))
+            ),
+            "ignored": self._status_images.Add(
+                icon_bitmap("info-circle", 16, UITheme.as_html(UITheme.select((120, 120, 120), (160, 166, 174))))
+            ),
         }
         self.list.SetImageList(self._status_images, wx.IMAGE_LIST_SMALL)
         self.list.Bind(wx.EVT_LIST_ITEM_SELECTED, self.OnRowSelected)
@@ -847,7 +860,7 @@ class DependenciesDlg(sc.SizedDialog):
             self.splitter.SetSashGravity(0.75)
         except AttributeError:
             pass
-        self.splitter.SetMinSize((1440, 460))
+        self.splitter.SetMinSize((820, 400))
         try:
             self.splitter.SetSizerProps(expand=True, proportion=1)
         except AttributeError:
@@ -862,7 +875,9 @@ class DependenciesDlg(sc.SizedDialog):
         self.SetButtonSizer(dialog_button_sizer(self))
         self.Fit()
         screen = wx.GetClientDisplayRect()
-        self.SetMinSize((min(1480, screen.width), min(720, screen.height)))
+        self.SetMinSize((min(860, screen.width), min(520, screen.height)))
+        self.SetSize((min(1440, screen.width - 40), min(740, screen.height - 40)))
+        self.CentreOnParent()
 
     def AddRow(self, status, kind, name, key, source, referenced_by, parent_id=None,
                tgi=None, iid=None, catalog_category=None, catalog_status="not_applicable",
@@ -983,23 +998,27 @@ class DependenciesDlg(sc.SizedDialog):
 
     def RowStatusColour(self, row):
         if row.status == "found":
-            return wx.Colour(0, 110, 0)
+            return UITheme.select((0, 110, 0), (74, 222, 128))
         if row.status == "ignored":
-            return wx.Colour(120, 120, 120)
-        return wx.Colour(170, 0, 0)
+            return UITheme.select((120, 120, 120), (160, 166, 174))
+        return UITheme.select((170, 0, 0), (248, 113, 113))
 
     def RowCatalogColour(self, row):
         if row.catalog_matches:
-            return wx.Colour(160, 95, 0) if row.status == "missing" else wx.Colour(0, 100, 120)
+            return (
+                UITheme.select((160, 95, 0), (251, 191, 36))
+                if row.status == "missing"
+                else UITheme.select((0, 100, 120), (56, 189, 248))
+            )
         if row.catalog_status == "pending":
-            return wx.Colour(80, 80, 160)
+            return UITheme.select((80, 80, 160), (147, 165, 255))
         if row.catalog_status == "checked":
-            return wx.Colour(110, 110, 110)
+            return UITheme.select((110, 110, 110), (160, 166, 174))
         if row.catalog_status == "built_in":
-            return wx.Colour(80, 120, 80)
+            return UITheme.select((80, 120, 80), (134, 212, 152))
         if row.catalog_status in ("unavailable", "disabled"):
-            return wx.Colour(170, 0, 0)
-        return wx.Colour(90, 90, 90)
+            return UITheme.select((170, 0, 0), (248, 113, 113))
+        return UITheme.select((90, 90, 90), (150, 156, 164))
 
     def _SetCell(self, row_idx, col, text, font=None, colour=None, image=None):
         info = ULC.UltimateListItem()

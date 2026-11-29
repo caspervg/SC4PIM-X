@@ -1051,12 +1051,13 @@ def open_template_icon_dialog(parent, initial_colour=(66, 133, 199), settings=No
 class IconDlg(wx.Dialog):
 
     def __init__(self, parent, img):
-        wx.Dialog.__init__(self, parent, -1, IconDlgTitle, size=wx.Size(456, 157), style=wx.CAPTION)
+        wx.Dialog.__init__(self, parent, -1, IconDlgTitle, style=wx.DEFAULT_DIALOG_STYLE)
         UITheme.apply_app_icon(self)
         box_sizer1 = wx.BoxSizer(wx.VERTICAL)
         file_browse = filebrowse.FileBrowseButton(self, -1, changeCallback=self.fbb_callback, labelText=IconDlgPicture,
                                                   buttonText=IconDlgBrowse)
-        box_sizer1.Add(file_browse, 0, wx.EXPAND, 5)
+        file_browse.SetMinSize((420, -1))
+        box_sizer1.Add(file_browse, 0, wx.EXPAND | wx.ALL, 8)
         self.bitmap1 = wx.StaticBitmap(self, wx.ID_ANY,
                                        wx.BitmapBundle(wx.Bitmap(str(asset_path('templates', 'IconTpl.png')))))
         box_sizer1.Add(self.bitmap1, 0, wx.ALL | wx.ALIGN_CENTER_HORIZONTAL, 5)
@@ -1068,9 +1069,9 @@ class IconDlg(wx.Dialog):
         sdb_sizer1_cancel = dialog_button(self, wx.ID_CANCEL)
         sdb_sizer1.AddButton(sdb_sizer1_cancel)
         sdb_sizer1.Realize()
-        box_sizer1.Add(sdb_sizer1, 0, wx.EXPAND, 5)
-        self.SetSizer(box_sizer1)
-        self.Layout()
+        box_sizer1.Add(sdb_sizer1, 0, wx.EXPAND | wx.ALL, 8)
+        self.SetSizerAndFit(box_sizer1)
+        self.CentreOnParent()
         self.image = img
         if img is not None:
             self.replace_img(img)

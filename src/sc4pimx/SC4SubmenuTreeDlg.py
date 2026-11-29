@@ -86,12 +86,12 @@ class SubmenuTreeDialog(wx.Dialog):
         self.showItems.SetValue(True)
         top.Add(self.showItems, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         self.bExpand = icon_button(self, "fold-down", LEXSubmenuTreeExpandAll)
-        top.Add(self.bExpand, 0, wx.RIGHT, 2)
+        top.Add(self.bExpand, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
         self.bCollapse = icon_button(self, "fold-up", LEXSubmenuTreeCollapseAll)
-        top.Add(self.bCollapse, 0, wx.RIGHT, 6)
+        top.Add(self.bCollapse, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         self.refreshButton = wx.Button(self, -1, LEXSubmenuTreeRefresh)
         set_button_icon(self.refreshButton, "rotate-clockwise-2")
-        top.Add(self.refreshButton, 0)
+        top.Add(self.refreshButton, 0, wx.ALIGN_CENTER_VERTICAL)
 
         self.tree = wx.TreeCtrl(
             self, -1,
@@ -103,7 +103,7 @@ class SubmenuTreeDialog(wx.Dialog):
         self.details.SetFont(_monospace_font(self.details.GetFont()))
         self.countText = wx.StaticText(self, -1, "")
 
-        actions_row = wx.BoxSizer(wx.HORIZONTAL)
+        actions_row = wx.WrapSizer(wx.HORIZONTAL, wx.REMOVE_LEADING_SPACES)
         self.newButton = wx.Button(self, -1, LEXSubmenuTreeNewChild)
         set_button_icon(self.newButton, "plus")
         self.exemplarButton = wx.Button(self, -1, LEXSubmenuPostCreateExemplar)
@@ -121,19 +121,21 @@ class SubmenuTreeDialog(wx.Dialog):
         for button in (self.newButton, self.exemplarButton, self.patchButton,
                        self.iconButton, self.openButton, self.removeButton,
                        self.copyButton):
-            actions_row.Add(button, 0, wx.RIGHT, 6)
-        actions_row.AddStretchSpacer(1)
+            actions_row.Add(button, 0, wx.RIGHT | wx.BOTTOM, 6)
+        footer_row = wx.BoxSizer(wx.HORIZONTAL)
+        footer_row.AddStretchSpacer(1)
         closeButton = wx.Button(self, wx.ID_CLOSE, LEXSubmenuTreeClose)
-        actions_row.Add(closeButton, 0)
+        footer_row.Add(closeButton, 0)
 
         sizer = wx.BoxSizer(wx.VERTICAL)
         sizer.Add(top, 0, wx.EXPAND | wx.ALL, 8)
         sizer.Add(self.tree, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
         sizer.Add(self.countText, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 8)
         sizer.Add(self.details, 0, wx.EXPAND | wx.ALL, 8)
-        sizer.Add(actions_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        sizer.Add(actions_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        sizer.Add(footer_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
         self.SetSizerAndFit(sizer)
-        self.SetMinSize((640, 560))
+        self.SetMinSize((680, 560))
 
         self.search.Bind(wx.EVT_TEXT, self._on_filter)
         self.search.Bind(wx.EVT_SEARCHCTRL_CANCEL_BTN, self._on_search_cancel)

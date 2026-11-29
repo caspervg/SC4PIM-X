@@ -15,7 +15,7 @@ from .SC4LETools import BitmapFromPIL
 from .SC4StructuredPropertyEditors import _option_items, edit_structured_property
 from .TablerIcons import dialog_button_sizer, icon_toggle_button
 from .translation import *  # noqa: F401,F403
-from . import FSHConverter
+from . import FSHConverter, UITheme
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +174,7 @@ class LotPropertiesDialog(wx.Dialog):
 
     def __init__(self, parent, exemplar, virtual_dat):
         super().__init__(parent, title=lotPropertiesDialogTitle, style=wx.DEFAULT_DIALOG_STYLE)
+        UITheme.apply_app_icon(self)
         self._exemplar = exemplar
         self._virtual_dat = virtual_dat
         self._changed_props = {}
@@ -207,12 +208,12 @@ class LotPropertiesDialog(wx.Dialog):
         self._width_ctrl = wx.ComboBox(
             box.GetStaticBox(), value=str(w), style=wx.CB_DROPDOWN | wx.CB_READONLY, choices=choices,
         )
-        box.Add(self._width_ctrl, 0, wx.LEFT | wx.RIGHT, 6)
+        box.Add(self._width_ctrl, 0, wx.ALIGN_CENTER_VERTICAL | wx.ALL, 6)
         box.Add(wx.StaticText(box.GetStaticBox(), label=lotPropertiesDepthLabel), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 12)
         self._depth_ctrl = wx.ComboBox(
             box.GetStaticBox(), value=str(h), style=wx.CB_DROPDOWN | wx.CB_READONLY, choices=choices,
         )
-        box.Add(self._depth_ctrl, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+        box.Add(self._depth_ctrl, 0, wx.ALIGN_CENTER_VERTICAL | wx.ALL, 6)
         return box
 
     def _build_corners_box(self):
@@ -312,10 +313,10 @@ class LotPropertiesDialog(wx.Dialog):
         min_value = float(lot_min[0]) if lot_min else 0.0
         box.Add(wx.StaticText(parent, label=lotPropertiesLotMaxLabel), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
         self._lot_max_ctrl = wx.TextCtrl(parent, value="%.2f" % max_value)
-        box.Add(self._lot_max_ctrl, 0, wx.LEFT | wx.RIGHT, 6)
+        box.Add(self._lot_max_ctrl, 0, wx.ALIGN_CENTER_VERTICAL | wx.ALL, 6)
         box.Add(wx.StaticText(parent, label=lotPropertiesLotMinLabel), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 12)
         self._lot_min_ctrl = wx.TextCtrl(parent, value="%.2f" % min_value)
-        box.Add(self._lot_min_ctrl, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+        box.Add(self._lot_min_ctrl, 0, wx.ALIGN_CENTER_VERTICAL | wx.ALL, 6)
         return box
 
     def _build_growth_stage_row(self):

@@ -16,6 +16,7 @@ from typing import Callable, Optional
 import wx
 from PIL import Image
 
+from . import UITheme
 from .SC4IconMakerDlg import (
     SUBMENU_ICON_TEMPLATES,
     compose_lot_icon,
@@ -149,6 +150,7 @@ class NewSubmenuDialog(wx.Dialog):
             self, parent, -1, title or LEXNewSubmenuDialogTitle,
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
+        UITheme.apply_app_icon(self)
         self.virtual_dat = virtual_dat
         self.iid_provider = iid_provider
 
@@ -170,7 +172,7 @@ class NewSubmenuDialog(wx.Dialog):
         grid.Add(wx.StaticText(self, label=LEXNewSubmenuButtonIdLabel), 0, wx.ALIGN_CENTER_VERTICAL)
         id_row = wx.BoxSizer(wx.HORIZONTAL)
         self.buttonIdCtrl = wx.TextCtrl(self, -1, "0x%08X" % (int(suggested_button_id) & 0xFFFFFFFF))
-        id_row.Add(self.buttonIdCtrl, 1, wx.RIGHT, 6)
+        id_row.Add(self.buttonIdCtrl, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         self.randomizeButton = wx.Button(self, -1, LEXNewSubmenuRandomize)
         set_button_icon(self.randomizeButton, "wand")
         id_row.Add(self.randomizeButton, 0)
@@ -258,6 +260,7 @@ class SubmenuIconDialog(wx.Dialog):
     def __init__(self, parent, menu_label, current_image=None, title=None):
         wx.Dialog.__init__(self, parent, -1, title or LEXSubmenuIconDialogTitle,
                            style=wx.DEFAULT_DIALOG_STYLE)
+        UITheme.apply_app_icon(self)
         heading = wx.StaticText(self, -1, LEXSubmenuIconFor % menu_label)
         self.iconPanel = IconSourcePanel(
             self, source_icon=None, initial_image=current_image,

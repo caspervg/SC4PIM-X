@@ -9,6 +9,7 @@ from typing import Optional
 import wx
 import wx.lib.agw.ultimatelistctrl as ULC
 
+from . import UITheme
 from .SC4MenuScanner import (
     CATEGORY_BUILDING,
     CATEGORY_FLORA,
@@ -84,6 +85,7 @@ class SubmenuAssignmentDialog(wx.Dialog):
             self, parent, -1, title or default_title,
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
+        UITheme.apply_app_icon(self)
         self.virtual_dat = virtual_dat
         self._targets = {}  # tgi -> PatchTarget
         self._checked = set()  # tgis
@@ -93,7 +95,8 @@ class SubmenuAssignmentDialog(wx.Dialog):
         search_row = wx.BoxSizer(wx.HORIZONTAL)
         self.searchCtrl = wx.SearchCtrl(self, -1, style=wx.TE_PROCESS_ENTER)
         self.searchCtrl.SetDescriptiveText(LEXSubmenuPatchSearchHint)
-        search_row.Add(self.searchCtrl, 1, wx.RIGHT | wx.EXPAND, 6)
+        self.searchCtrl.ShowCancelButton(True)
+        search_row.Add(self.searchCtrl, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         self.searchButton = wx.Button(self, -1, LEXSubmenuPatchSearch)
         set_button_icon(self.searchButton, "zoom-in")
         search_row.Add(self.searchButton, 0)
@@ -287,7 +290,7 @@ class SubmenuAssignmentDialog(wx.Dialog):
     def _on_ok(self, event):
         parent_id = self.parentCombo.GetMenuId()
         if parent_id is None:
-            wx.MessageBox(LEXNewSubmenuInvalidParent, LEXSubmenuPatchDialogTitle, wx.OK | wx.ICON_ERROR, self)
+            wx.MessageBox(LEXNewSubmenuInvalidParent, self.GetTitle(), wx.OK | wx.ICON_ERROR, self)
             return
         existing = self._current_member_sources()
         selected = [t for t in self._targets.values() if t.tgi in self._checked]
