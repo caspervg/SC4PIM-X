@@ -51,6 +51,7 @@ const config: Config = {
     },
     navbar: {
       title: 'SC4PIM-X Manual',
+      style: 'dark',
       logo: {
         alt: 'SC4PIM-X Logo',
         src: 'img/logo.png',
