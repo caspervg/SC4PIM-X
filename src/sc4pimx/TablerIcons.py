@@ -79,10 +79,10 @@ def set_button_icon(button, name, size=16, colour=None, position=wx.LEFT):
 
 
 def icon_button(parent, name, tooltip="", icon_size=COMPACT_ICON_SIZE,
-                button_size=COMPACT_BUTTON_SIZE, window_id=wx.ID_ANY):
+                button_size=COMPACT_BUTTON_SIZE, window_id=wx.ID_ANY, colour=None):
     """Create a compact icon-only push button."""
     button = wx.BitmapButton(
-        parent, window_id, icon_bundle(name, icon_size), size=button_size,
+        parent, window_id, icon_bundle(name, icon_size, colour=colour), size=button_size,
     )
     if tooltip:
         button.SetToolTip(tooltip)
@@ -90,10 +90,10 @@ def icon_button(parent, name, tooltip="", icon_size=COMPACT_ICON_SIZE,
 
 
 def icon_toggle_button(parent, name, tooltip="", icon_size=COMPACT_ICON_SIZE,
-                       button_size=COMPACT_BUTTON_SIZE, window_id=wx.ID_ANY):
+                       button_size=COMPACT_BUTTON_SIZE, window_id=wx.ID_ANY, colour=None):
     """Create a compact icon-only toggle button."""
     button = wx.BitmapToggleButton(
-        parent, window_id, icon_bundle(name, icon_size), size=button_size,
+        parent, window_id, icon_bundle(name, icon_size, colour=colour), size=button_size,
     )
     if tooltip:
         button.SetToolTip(tooltip)

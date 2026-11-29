@@ -57,7 +57,7 @@ from OpenGL.GL import (
 )
 from PIL import Image
 
-from . import FSHConverter, SC4IconMakerDlg, SC4Matrix, treeDnD
+from . import FSHConverter, SC4IconMakerDlg, SC4Matrix, UITheme, treeDnD
 from .ATCReader import ATC
 from .config import load_lot_editor, save_lot_editor
 from .LotTextures import PREVIEW_ZOOM, load_lot_texture
@@ -788,11 +788,20 @@ class LotEditorWin(wx.Frame):
         self._pane_cache_key = None
         return
 
-    def _make_toolbar_button(self, parent, icon, tooltip, handler, hint=None, size=LE_TOOLBAR_BUTTON_SIZE):
+    def _make_toolbar_button(self, parent, icon, tooltip, handler, hint=None, size=LE_TOOLBAR_BUTTON_SIZE, colour=None):
         tip = tooltip if hint is None else "%s  [%s]" % (tooltip, hint)
-        btn = icon_button(parent, icon, tip, LE_TOOLBAR_ICON_SIZE, size)
+        btn = icon_button(parent, icon, tip, LE_TOOLBAR_ICON_SIZE, size, colour=colour)
         btn.Bind(wx.EVT_BUTTON, handler)
         return btn
+
+    @staticmethod
+    def _toolbar_icon_colour(light_hex, dark_hex):
+        return dark_hex if UITheme.is_dark() else light_hex
+
+    @staticmethod
+    def _add_toolbar_separator(parent, sizer):
+        sep = wx.StaticLine(parent, -1, style=wx.LI_VERTICAL, size=(-1, 22))
+        sizer.Add(sep, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 6)
 
     def _build_workbench(self, panel):
         root = wx.BoxSizer(wx.VERTICAL)
@@ -880,42 +889,60 @@ class LotEditorWin(wx.Frame):
         # always visible; _sync_mode_buttons keeps them in step with the
         # keyboard shortcuts (h/p/t/v/f/b).
         self.modeButtons = {}
-        for icon, label, mode, handler, hint in [
-            ("hand-move", LEXPAN, MODE_EDIT_PAN, self.OnModePan, "H"),
-            ("cube", LEXProps, MODE_EDIT_PROP, self.OnModeProp, "P"),
-            ("building-community", LEXBuilding, MODE_EDIT_BUILDING, self.OnModeBuilding, "B"),
-            ("texture", LEXBaseTexture, MODE_EDIT_BASETEX, self.OnModeBaseTex, "T"),
-            ("layers-intersect", LEXOverlayTexture, MODE_EDIT_OVERTEX, self.OnModeOverTex, "V"),
-            ("trees", LEXFlora, MODE_EDIT_FLORA, self.OnModeFlora, "F"),
-            ("route", LEXTransit, MODE_EDIT_TRANSIT, self.OnModeTransit, "E"),
-            ("droplet", LEXConstraintWater, MODE_EDIT_CONSTRAINT, self.OnModeConstraintWater, "W"),
-            ("mountain", LEXConstraintLand, MODE_EDIT_CONSTRAINT_LAND, self.OnModeConstraintLand, "L"),
-        ]:
+        c_prop = self._toolbar_icon_colour("#2563EB", "#60A5FA")
+        c_flora = self._toolbar_icon_colour("#16A34A", "#4ADE80")
+        c_basetex = self._toolbar_icon_colour("#D97706", "#FBBF24")
+        c_overtex = self._toolbar_icon_colour("#EA580C", "#FB923C")
+        c_transit = self._toolbar_icon_colour("#7C3AED", "#A78BFA")
+        c_water = self._toolbar_icon_colour("#0284C7", "#38BDF8")
+        c_land = self._toolbar_icon_colour("#92400E", "#D97706")
+        c_danger = self._toolbar_icon_colour("#DC2626", "#F87171")
+        c_save = self._toolbar_icon_colour("#2563EB", "#60A5FA")
+
+        def add_mode_button(icon, label, mode, handler, hint, colour=None):
             btn = wx.BitmapToggleButton(
                 command_bar,
                 -1,
-                icon_bundle(icon, LE_TOOLBAR_ICON_SIZE),
+                icon_bundle(icon, LE_TOOLBAR_ICON_SIZE, colour=colour),
                 size=LE_TOOLBAR_BUTTON_SIZE,
             )
             btn.SetToolTip("%s  [%s]" % (label, hint))
             btn.Bind(wx.EVT_TOGGLEBUTTON, handler)
             self.modeButtons[mode] = btn
-            command_sizer.Add(btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+            command_sizer.Add(btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
 
-        for icon, tooltip, handler, hint in [
-            ("copy", LEXToolbarDuplicate, self.OnDuplicate, "D"),
-            ("trash", LEXToolbarDelete, self.OnDelete, "Del"),
+        # Group 1: Objects (Building, Props, Flora)
+        for icon, label, mode, handler, hint, colour in [
+            ("building-community", LEXBuilding, MODE_EDIT_BUILDING, self.OnModeBuilding, "B", None),
+            ("cube", LEXProps, MODE_EDIT_PROP, self.OnModeProp, "P", c_prop),
+            ("trees", LEXFlora, MODE_EDIT_FLORA, self.OnModeFlora, "F", c_flora),
         ]:
-            btn = self._make_toolbar_button(command_bar, icon, tooltip, handler, hint)
-            command_sizer.Add(btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+            add_mode_button(icon, label, mode, handler, hint, colour)
+        self._add_toolbar_separator(command_bar, command_sizer)
 
-        for icon, tooltip, handler, hint in [
-            ("cube-3d-sphere", LEXToolbarView, self.OnCycleViewMode, "A"),
-            ("zoom-out", LEXToolbarZoomOut, self.OnUnzoom, "-"),
-            ("zoom-in", LEXToolbarZoomIn, self.OnZoom, "+"),
-            ("focus-centered", LEXToolbarFitView, self.OnFitView, "C"),
+        # Group 2: Textures (Base, Overlay)
+        for icon, label, mode, handler, hint, colour in [
+            ("texture", LEXBaseTexture, MODE_EDIT_BASETEX, self.OnModeBaseTex, "T", c_basetex),
+            ("layers-intersect", LEXOverlayTexture, MODE_EDIT_OVERTEX, self.OnModeOverTex, "V", c_overtex),
         ]:
-            btn = self._make_toolbar_button(command_bar, icon, tooltip, handler, hint)
+            add_mode_button(icon, label, mode, handler, hint, colour)
+        self._add_toolbar_separator(command_bar, command_sizer)
+
+        # Group 3: Transit & Constraints
+        for icon, label, mode, handler, hint, colour in [
+            ("route", LEXTransit, MODE_EDIT_TRANSIT, self.OnModeTransit, "E", c_transit),
+            ("droplet", LEXConstraintWater, MODE_EDIT_CONSTRAINT, self.OnModeConstraintWater, "W", c_water),
+            ("mountain", LEXConstraintLand, MODE_EDIT_CONSTRAINT_LAND, self.OnModeConstraintLand, "L", c_land),
+        ]:
+            add_mode_button(icon, label, mode, handler, hint, colour)
+        self._add_toolbar_separator(command_bar, command_sizer)
+
+        # Group 4: Item Edit & Transform (Duplicate, Delete, Snap, Align, Rotate, Mirror)
+        for icon, tooltip, handler, hint, colour in [
+            ("copy", LEXToolbarDuplicate, self.OnDuplicate, "D", None),
+            ("trash", LEXToolbarDelete, self.OnDelete, "Del", c_danger),
+        ]:
+            btn = self._make_toolbar_button(command_bar, icon, tooltip, handler, hint, colour=colour)
             command_sizer.Add(btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
 
         # Snap: plain click toggles the grid, Ctrl+click sets the grid size.
@@ -923,28 +950,6 @@ class LotEditorWin(wx.Frame):
             command_bar, "grid-dots", "%s\n%s" % (LEXToolbarSnap, LEXToolbarSnapHint), self.OnSnapButton, "S"
         )
         command_sizer.Add(snap_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
-
-        icon_btn = self._make_toolbar_button(command_bar, "photo", LEXIconPreviewTitle, self.OnPreviewIcon)
-        command_sizer.Add(icon_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
-
-        lot_properties_btn = self._make_toolbar_button(
-            command_bar, "ruler-2", lotPropertiesButtonTooltip, self.OnLotProperties
-        )
-        command_sizer.Add(lot_properties_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
-
-        layers_btn = self._make_toolbar_button(
-            command_bar, "layers-selected", "%s\n%s" % (LEXToolbarLayers, LEXToolbarLayersHint), self.OnLayersMenu
-        )
-        command_sizer.Add(layers_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
-
-        self.contextMenuBtn, self.contextMenuHolder = self._make_context_button(
-            command_bar,
-            "pin",
-            "%s\n%s" % (LEXContextMenu, LEXContextMenuHint),
-            self.OnCityContextMenu,
-        )
-        command_sizer.Add(self.contextMenuHolder, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
-        self._update_context_buttons()
 
         # Alignment, rotation and mirror: compact buttons (also keyboard).
         # _update_edit_buttons disables these when they do not apply. Each
@@ -992,10 +997,46 @@ class LotEditorWin(wx.Frame):
                 self.rotateButtons.append(btn)
             else:
                 self.mirrorButton = btn
+        self._add_toolbar_separator(command_bar, command_sizer)
+
+        # Group 5: View & Navigation (Pan, Cycle View, Zoom, Fit)
+        add_mode_button("hand-move", LEXPAN, MODE_EDIT_PAN, self.OnModePan, "H")
+        for icon, tooltip, handler, hint in [
+            ("cube-3d-sphere", LEXToolbarView, self.OnCycleViewMode, "A"),
+            ("zoom-out", LEXToolbarZoomOut, self.OnUnzoom, "-"),
+            ("zoom-in", LEXToolbarZoomIn, self.OnZoom, "+"),
+            ("focus-centered", LEXToolbarFitView, self.OnFitView, "C"),
+        ]:
+            btn = self._make_toolbar_button(command_bar, icon, tooltip, handler, hint)
+            command_sizer.Add(btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
+        self._add_toolbar_separator(command_bar, command_sizer)
+
+        # Group 6: Lot Settings, Layers, History & Save
+        icon_btn = self._make_toolbar_button(command_bar, "photo", LEXIconPreviewTitle, self.OnPreviewIcon)
+        command_sizer.Add(icon_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
+
+        lot_properties_btn = self._make_toolbar_button(
+            command_bar, "ruler-2", lotPropertiesButtonTooltip, self.OnLotProperties
+        )
+        command_sizer.Add(lot_properties_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
+
+        layers_btn = self._make_toolbar_button(
+            command_bar, "layers-selected", "%s\n%s" % (LEXToolbarLayers, LEXToolbarLayersHint), self.OnLayersMenu
+        )
+        command_sizer.Add(layers_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
+
+        self.contextMenuBtn, self.contextMenuHolder = self._make_context_button(
+            command_bar,
+            "pin",
+            "%s\n%s" % (LEXContextMenu, LEXContextMenuHint),
+            self.OnCityContextMenu,
+        )
+        command_sizer.Add(self.contextMenuHolder, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        self._update_context_buttons()
 
         # Undo/redo for every lot-config edit (also Ctrl+Z / Ctrl+Y).
         self.undoButton = self._make_toolbar_button(command_bar, "arrow-back-up", LEXToolbarUndo, self.OnUndo, "Ctrl+Z")
-        command_sizer.Add(self.undoButton, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        command_sizer.Add(self.undoButton, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
         self.redoButton = self._make_toolbar_button(
             command_bar, "arrow-forward-up", LEXToolbarRedo, self.OnRedo, "Ctrl+Y"
         )
@@ -1003,7 +1044,9 @@ class LotEditorWin(wx.Frame):
         self.undoButton.Disable()
         self.redoButton.Disable()
 
-        save_btn = self._make_toolbar_button(command_bar, "device-floppy", LEXToolbarSave, self.OnSaveLot)
+        save_btn = self._make_toolbar_button(
+            command_bar, "device-floppy", LEXToolbarSave, self.OnSaveLot, colour=c_save
+        )
         command_sizer.Add(save_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
 
         command_bar.SetSizer(command_sizer)
