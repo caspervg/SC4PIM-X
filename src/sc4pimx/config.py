@@ -35,6 +35,7 @@ DEFAULT_LOT_EDITOR = {
     "VisibleLayers3D": {},
     "UndoLimit": 40,
     "Favorites": [],
+    "AssetGroups": {},
     "ThumbSize": 72,
     "PreviewMonth": 1,
     "PreviewDay": 1,

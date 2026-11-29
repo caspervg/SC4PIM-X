@@ -1905,6 +1905,13 @@ class LEAssetBrowserPanel(wx.Panel):
             self.sort_key = 'name'
         self.sort_ascending = bool(settings.get('AssetSortAscending', True))
         self.favorites = set(str(k) for k in (settings.get('Favorites') or []))
+        raw_groups = settings.get('AssetGroups') or {}
+        self.groups = {
+            str(name): set(str(k) for k in (keys or []))
+            for name, keys in raw_groups.items()
+            if str(name).strip()
+        }
+        self.active_group = ''
         self.all_items = []
         self._selected_item = None
         # (fingerprint, items) for the last library-scope build; see _build_items.
@@ -1937,6 +1944,21 @@ class LEAssetBrowserPanel(wx.Panel):
             self.scope_buttons[scope] = btn
             scopes.Add(btn, 1, wx.RIGHT, 4)
         root.Add(scopes, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+        self.group_bar = wx.Panel(self, -1)
+        group_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.group_choice = wx.Choice(self.group_bar, -1, choices=[LEXAssetBrowserAllFavorites])
+        self.group_choice.SetSelection(0)
+        group_row.Add(self.group_choice, 1, wx.EXPAND | wx.RIGHT, 4)
+        self.group_add_btn = icon_button(self.group_bar, 'plus', LEXAssetBrowserNewGroup)
+        group_row.Add(self.group_add_btn, 0, wx.RIGHT, 2)
+        self.group_del_btn = icon_button(self.group_bar, 'trash', LEXAssetBrowserDeleteGroup)
+        group_row.Add(self.group_del_btn, 0)
+        self.group_bar.SetSizer(group_row)
+        root.Add(self.group_bar, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        self.group_choice.Bind(wx.EVT_CHOICE, self.OnGroupChoice)
+        self.group_add_btn.Bind(wx.EVT_BUTTON, self.OnNewGroup)
+        self.group_del_btn.Bind(wx.EVT_BUTTON, self.OnDeleteGroup)
+        self._sync_group_choices()
         filters = wx.BoxSizer(wx.HORIZONTAL)
         self.filter_choice = wx.Choice(self, -1, choices=[
             LEXAssetBrowserAll,
@@ -2007,6 +2029,7 @@ class LEAssetBrowserPanel(wx.Panel):
             'AssetSearch': self.search.GetValue(),
             'AssetCompact': bool(self.presentation.GetValue()),
             'Favorites': sorted(self.favorites),
+            'AssetGroups': {name: sorted(keys) for name, keys in sorted(self.groups.items())},
             'ThumbSize': self.grid.THUMB,
         }
 
@@ -2038,8 +2061,100 @@ class LEAssetBrowserPanel(wx.Panel):
             self.RefreshAssets()
 
         menu.Bind(wx.EVT_MENU, toggle, entry)
+        group_menu = wx.Menu()
+        for group_name in sorted(self.groups, key=str.casefold):
+            in_group = item.fav_key in self.groups[group_name]
+            g_item = group_menu.AppendCheckItem(-1, group_name)
+            g_item.Check(in_group)
+
+            def toggle_group(evt, name=group_name, present=in_group):
+                if present:
+                    self.groups[name].discard(item.fav_key)
+                else:
+                    self.groups[name].add(item.fav_key)
+                if hasattr(self.editor, 'SaveEditorState'):
+                    self.editor.SaveEditorState()
+                if self.scope == 'favorites':
+                    self.RefreshAssets()
+
+            group_menu.Bind(wx.EVT_MENU, toggle_group, g_item)
+        if self.groups:
+            group_menu.AppendSeparator()
+        new_group_item = group_menu.Append(-1, LEXAssetBrowserNewGroup)
+
+        def create_and_add(evt):
+            name = self._prompt_new_group()
+            if name:
+                self.groups.setdefault(name, set()).add(item.fav_key)
+                self._sync_group_choices()
+                if hasattr(self.editor, 'SaveEditorState'):
+                    self.editor.SaveEditorState()
+                if self.scope == 'favorites':
+                    self.RefreshAssets()
+
+        group_menu.Bind(wx.EVT_MENU, create_and_add, new_group_item)
+        menu.AppendSubMenu(group_menu, LEXAssetBrowserGroupsMenu)
         self.PopupMenu(menu)
         menu.Destroy()
+
+    def _sync_group_choices(self):
+        names = sorted(self.groups, key=str.casefold)
+        self._group_names = names
+        choices = [LEXAssetBrowserAllFavorites] + names
+        self.group_choice.Set(choices)
+        if self.active_group in self.groups:
+            self.group_choice.SetSelection(names.index(self.active_group) + 1)
+        else:
+            self.active_group = ''
+            self.group_choice.SetSelection(0)
+        self.group_del_btn.Enable(bool(self.active_group))
+
+    def _prompt_new_group(self):
+        name = wx.GetTextFromUser(
+            LEXAssetBrowserNewGroupPrompt,
+            LEXAssetBrowserNewGroupTitle,
+            '',
+            self,
+        ).strip()
+        return name
+
+    def OnGroupChoice(self, event):
+        idx = self.group_choice.GetSelection()
+        if idx <= 0 or idx - 1 >= len(self._group_names):
+            self.active_group = ''
+        else:
+            self.active_group = self._group_names[idx - 1]
+        self.group_del_btn.Enable(bool(self.active_group))
+        self.RefreshAssets()
+
+    def OnNewGroup(self, event):
+        name = self._prompt_new_group()
+        if not name:
+            return
+        self.groups.setdefault(name, set())
+        self.active_group = name
+        self._sync_group_choices()
+        if hasattr(self.editor, 'SaveEditorState'):
+            self.editor.SaveEditorState()
+        self.RefreshAssets()
+
+    def OnDeleteGroup(self, event):
+        if not self.active_group or self.active_group not in self.groups:
+            return
+        answer = wx.MessageBox(
+            LEXAssetBrowserDeleteGroupConfirm % self.active_group,
+            LEXAssetBrowserDeleteGroup,
+            wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+            self,
+        )
+        if answer != wx.YES:
+            return
+        self.groups.pop(self.active_group, None)
+        self.active_group = ''
+        self._sync_group_choices()
+        if hasattr(self.editor, 'SaveEditorState'):
+            self.editor.SaveEditorState()
+        self.RefreshAssets()
 
     def RefreshAssets(self):
         self.all_items = self._build_items()
@@ -2066,6 +2181,9 @@ class LEAssetBrowserPanel(wx.Panel):
         self.scope = scope
         for key, btn in self.scope_buttons.items():
             btn.SetValue(key == scope)
+        if hasattr(self, 'group_bar'):
+            self.group_bar.Show(scope == 'favorites')
+            self.Layout()
         self.RefreshAssets()
 
     def OnSearch(self, event):
@@ -2251,6 +2369,9 @@ class LEAssetBrowserPanel(wx.Panel):
             items = self._build_library_items()
             self._library_cache = (fingerprint, items)
         if self.scope == 'favorites':
+            if self.active_group and self.active_group in self.groups:
+                members = self.groups[self.active_group]
+                return [it for it in items if it.fav_key in members]
             return [it for it in items if it.fav_key in self.favorites]
         return list(items)
 

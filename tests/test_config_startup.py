@@ -113,3 +113,18 @@ def test_configure_dialog_filters_folder_paths_case_insensitively():
     assert ConfigureDialog._filter_folder_paths(folders, "  nam ") == [
         r"C:\Plugins\NAM",
     ]
+
+
+def test_lot_editor_asset_groups_round_trip(monkeypatch, tmp_path):
+    path = tmp_path / "config.toml"
+    monkeypatch.setattr(config, "config_path", lambda: path)
+    monkeypatch.setattr(config, "ensure_user_data_dir", lambda: tmp_path)
+
+    groups = {
+        "Trees": ["flora:1-2-3", "prop:4-5-6"],
+        "Parking": ["overlay texture:0x12345678"],
+    }
+    config.save_lot_editor({"AssetGroups": groups})
+    loaded = config.load_lot_editor()
+
+    assert loaded["AssetGroups"] == groups
