@@ -10,6 +10,9 @@ building, prop, flora and foundation exemplars from SC4 models, creates and
 edits growable and ploppable lots, manages building/prop families, lists lot
 dependencies, and includes a 2D/3D lot editor with grid snapping.
 
+**User guide:** <https://caspervg.github.io/SC4PIM-X/> — feature index, Lot Editor and shortcut
+reference, settings, glossary, and troubleshooting.
+
 This repository is a **decompilation and Python 3 modernization** of the
 original SC4PIM-X. The original was written in Python 2.4 by **wouanagaine** in 2009
 and distributed only as compiled bytecode; it has since been kept alive by the
