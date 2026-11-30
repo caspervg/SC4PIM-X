@@ -4,41 +4,106 @@ title: The Main Window
 
 # The Main Window
 
-The main window contains four panes.
+The main window contains four panes. It shows the content of the folders you loaded in the
+[Configuration dialog](./startup-configuration).
 
 <img src="/SC4PIM-X/img/manual/main-window.png" alt="The main window with the four panes" className="manual-screenshot" />
 
 | Pane | Location | Function |
 |---|---|---|
 | **Category Tree** | Top-left | Groups loaded Models, Props, Flora, Buildings, Lots, Textures, and Families. |
-| **3D / Texture Preview** | Bottom-left | Shows the selected model, prop, or texture. Includes Zoom, Rotation, and State controls. |
-| **Resource List** | Top-right | Lists items in the selected category with name and filename columns. |
+| **3D / Texture Preview** | Bottom-left | Shows the selected model, prop, or texture. |
+| **Resource List** | Top-right | Lists items in the selected category. |
 | **Property Editor** | Bottom-right | Shows open exemplar property tables in tabs. |
 
-## Search and Open Items
+## Category Tree
 
 <img src="/SC4PIM-X/img/manual/main-tree-and-preview.png" alt="Category Tree and 3D preview" className="manual-screenshot manual-screenshot--narrow" />
 
-The **Category Tree** is on the left. The **3D / Texture Preview** is below it. The preview has **Zoom**, **Rotation**, and **State** controls.
+The tree groups the loaded content:
 
-1. Type text in the **Category Tree** search box to find a category. Use the expand and collapse buttons beside it to open or close the tree.
-2. Select a category to populate the **Resource List**.
-3. Type text in the **Resource List** filter box to filter by item name or filename.
-4. Double-click an item to open its Property Page in the bottom-right pane.
+- **Resources**: BAT Models, Other Models, and Animations (ATC).
+- **Descriptions**: one node per game category, for example Building, Prop, Flora, Foundation,
+  or Transportation.
+- **Families**: Named Families and Unnamed Families.
 
-<img src="/SC4PIM-X/img/manual/main-property-page.png" alt="Resource List and an open Property Page" className="manual-screenshot" />
+Use the tree:
 
-Each open item has its own tab. The tab shows the exemplar icon and name. The **Save** button turns on when you change a value.
+1. Type text in **Find category…** to filter categories.
+2. Use **Expand** and **Collapse** to open or close every category.
+3. Select a category to fill the Resource List. Each category label shows its item count.
 
-## Create Exemplars by Drag-and-Drop
+SC4PIM-X keeps the open nodes and saves them when you exit.
 
-1. Select **Models** in the **Category Tree**.
-2. Drag a `.SC4Model` from the **Resource List** onto a target category in the **Category Tree** (for example, *R$*, *CS$$*, *Prop*, or *Flora*).
+## Resource List
+
+The list shows one row per item. Column names depend on the category:
+
+| Category type | Columns |
+|---|---|
+| Descriptions (buildings, lots, props) | Name, TGI, File, Date |
+| Models | Name, File. BAT Models also show thumbnails. |
+
+Use the list:
+
+1. Type text in the filter box to match a name, a file name, or an ID. The label beside the
+   box shows how many items match.
+2. Click a column header to sort. Click the same header again to reverse the order.
+3. Double-click an item to open its Property Page in the bottom-right pane.
+
+## 3D and Texture Preview
+
+The preview shows the selected model or texture. Use the controls above it:
+
+| Control | Options |
+|---|---|
+| **Zoom** | Best Fit, Zoom 1 to Zoom 5 |
+| **Rotation** | South, East, North, West |
+| **State** | Day, Night, and each model state |
+
+Animated props (ATC) play in the preview. A missing model or a missing ATC shows an empty
+preview.
+
+## Property Editor
+
+Each open item has its own tab. The tab shows the item icon and name.
+
+See [Editing Exemplar Properties](../lots/editing-properties) for the property table, the value
+editors, and the save rules.
+
+## Create an Exemplar by Drag and Drop
+
+1. Select **BAT Models** in the Category Tree.
+2. Drag a `.SC4Model` from the Resource List onto a target category in the tree, for example
+   *R$*, *CS$$*, *Prop*, or *Flora*.
+3. Enter a name. SC4PIM-X creates a new `.SC4Desc` file with your GID.
+
+The target category decides the result. A building category fills building properties. Prop and
+Flora categories create prop or flora descriptors.
 
 ## Context Menu Actions
 
-Right-click inside an open **Property Page** to access actions for that exemplar type:
+Right-click inside an open Property Page. The menu shows only the actions that apply to that
+item type.
 
-- **Buildings**: Create growable or ploppable lots, recompute properties, open lots that use the building, edit Building Submenus, or edit Transit Switches.
-- **Lots**: Open the **Lot Editor**, open the building exemplar, list **Dependencies**, convert between ploppable and growable, or recompute growth stage.
-- **Props and Models**: Rebuild `OccupantSize` from the model, convert Resource Key Type (`RKT0`/`RKT1`/`RKT4`), or open lots that use the prop.
+| Item type | Actions |
+|---|---|
+| Building | Create a growable or ploppable lot, recompute properties, open lots that use this building, edit submenu membership, edit transit switches, apply a transit preset, convert to a reward. |
+| Lot | Open the Lot Editor, open the building exemplar, list dependencies, convert between plop and grow, recompute the growth stage, change the icon. |
+| Prop or Model | Rebuild `OccupantSize` from the model, convert the resource key type, open lots that use this prop. |
+| Any item | Copy, paste, delete, or add a property; add an item name or description; convert text to LTEXT. |
+
+:::note
+Copy, paste, delete, and add appear in the menu only when `bAdvancedUser = true` in
+`config.toml`, or when you select a property row. See [Settings File](../reference/settings-file).
+:::
+
+## Keyboard Shortcuts on a Property Page
+
+| Key | Action |
+|---|---|
+| `Ctrl+C` | Copy the selected property rows. |
+| `Ctrl+V` | Paste the copied rows into the open exemplar. |
+| `Delete` | Delete the selected property rows. |
+| `Insert` | Add a property. |
+| `Ctrl+Shift+A` | Select all lot objects except the building (lots only). |

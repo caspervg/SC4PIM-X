@@ -19,6 +19,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'lots/growable-lots',
         'lots/ploppable-lots',
+        'lots/convert-lot-and-building',
         'lots/editing-properties',
         'lots/props-and-families',
       ],
@@ -43,6 +44,17 @@ const sidebars: SidebarsConfig = {
         'tools/submenus',
         'tools/dependencies',
         'tools/icon-maker',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Reference',
+      collapsed: false,
+      items: [
+        'reference/feature-index',
+        'reference/settings-file',
+        'reference/glossary',
+        'reference/troubleshooting',
       ],
     },
   ],

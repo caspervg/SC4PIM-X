@@ -1,8 +1,11 @@
 ---
-title: Keyboard Shortcuts & Controls
+title: Keyboard Shortcuts and Controls
 ---
 
-# LE-X Keyboard Shortcuts & Controls
+# LE-X Keyboard Shortcuts and Controls
+
+Shortcuts work when the keyboard focus is not in a search box or an editable text field. Read-only
+text fields do not block them.
 
 ## Edit Modes
 
@@ -10,35 +13,65 @@ title: Keyboard Shortcuts & Controls
 |---|---|
 | `H` | Pan mode |
 | `B` | Building mode |
-| `P` | Props mode (sets catalog filter to *Props*) |
-| `F` | Flora mode (sets catalog filter to *Flora*) |
-| `T` | Base Texture mode (sets catalog filter to *Base Textures*) |
-| `V` | Overlay Texture mode (sets catalog filter to *Overlay Textures*) |
+| `P` | Props mode (sets the catalog filter to Props) |
+| `F` | Flora mode (sets the catalog filter to Flora) |
+| `T` | Base texture mode (sets the catalog filter to Base textures) |
+| `V` | Overlay texture mode (sets the catalog filter to Overlay textures) |
 | `E` | Transit mode |
 | `W` | Water constraint mode |
 | `L` | Land constraint mode |
+| `G` | Cycle the 2D display mode |
+| `N` | Cycle the family member of the selected family |
 
 ## Selection, Placement, and Transform
 
 | Key | Action |
 |---|---|
-| `D` | Duplicate selected object(s) |
-| `Delete` | Delete selected object(s) |
-| `Home` / `End` | Rotate selected object(s) CCW / CW (or pre-rotate in Click-to-Plop mode) |
-| `Shift+Home` / `Shift+End` | Group-rotate selected Props or Flora around their shared center |
-| `M` | Mirror selected Base or Overlay texture (or pre-mirror in Click-to-Plop mode) |
-| `S` | Toggle Snap Grid (`Ctrl+Click` Snap button to set grid size) |
+| `Ctrl+Click` | Add or remove an item from the selection |
+| Drag a box | Select several props or flora at once |
+| `D` | Duplicate the selection |
+| `Delete` | Delete the selection |
+| Arrow keys | Move the selection by 0.1 tile |
+| `Ctrl+Up` / `Ctrl+Down` | Change the object height |
+| `Shift` with an arrow key | Move by 10 times the step |
+| `Home` / `End` | Rotate the selection, or pre-rotate in Click-to-Plop mode |
+| `Shift+Home` / `Shift+End` | Group-rotate props or flora around their shared centre |
+| `M` | Mirror a base or overlay texture, or pre-mirror in Click-to-Plop mode |
+| `S` | Turn the snap grid on or off. `Ctrl+Click` the Snap button to set the grid size. |
 | `Esc` | Exit Click-to-Plop mode |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
-| `Ctrl+Click` | Add or remove items from selection |
+
+The align actions have keys too: `Ctrl+R`, `Ctrl+L`, `Ctrl+B`, and `Ctrl+T`. The target edge of
+each key follows the current 2D rotation. The toolbar buttons are easier to read.
 
 ## View and Camera
 
-| Key / Input | Action |
+| Key or input | Action |
 |---|---|
-| `A` | Cycle view mode (3D only → 2D only → Split 3D + 2D) |
-| `+` / `-` | Zoom In / Zoom Out (`Shift` scopes to hovered pane) |
-| `Mouse Wheel` | Zoom hovered pane (`Shift+Wheel` zooms both panes) |
-| `PgUp` / `PgDn` | Rotate camera view CW / CCW (`Shift` scopes to hovered pane) |
-| `C` | Fit lot to view (`Shift+C` scopes to hovered pane) |
-| `Shift+B` | Toggle 3D City Context |
+| `A` | Cycle view mode: 3D only, then 2D only, then split |
+| `1` to `8` | Set the game zoom level for the active view |
+| `+` / `-` | Zoom in / zoom out. `Shift` applies to the hovered pane only. |
+| Mouse wheel | Zoom the hovered pane. `Shift+Wheel` zooms both panes. |
+| `PgUp` / `PgDn` | Rotate the view clockwise / counter-clockwise. `Shift` applies to the hovered pane only. |
+| `C` | Fit the lot to the view. `Shift+C` applies to the hovered pane only. |
+| `Shift+B` | Turn city context on or off |
+
+A button click in the pane action bar always acts on that pane.
+
+## Mouse Behaviour
+
+- Click an object to select it, when you are in an object edit mode.
+- Click a tile to place a transit, water, or land object.
+- Hold `Ctrl` while clicking to add or remove items from the selection.
+- Drag from an empty area to select by box.
+- Double-click an asset in the catalog to place it at the centre of the lot.
+
+## Property Page Keys
+
+| Key | Action |
+|---|---|
+| `Ctrl+C` | Copy property rows |
+| `Ctrl+V` | Paste property rows |
+| `Delete` | Delete property rows |
+| `Insert` | Add a property |
+| `Ctrl+Shift+A` | Select all lot objects except the building |
