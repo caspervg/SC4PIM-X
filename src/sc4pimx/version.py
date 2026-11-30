@@ -3,7 +3,7 @@
 import os
 from importlib import metadata
 
-VERSION = "2026.9.18"
+VERSION = "2026.10.0"
 
 
 def get_version() -> str:

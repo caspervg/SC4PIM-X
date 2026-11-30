@@ -494,7 +494,7 @@ wheels = [
 
 [[package]]
 name = "sc4pim-x"
-version = "2026.9.18"
+version = "2026.10.0"
 source = { editable = "." }
 dependencies = [
     { name = "numpy" },
