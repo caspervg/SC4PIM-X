@@ -29,8 +29,10 @@ text fields do not block them.
 |---|---|
 | `Ctrl+Click` | Add or remove an item from the selection |
 | Drag a box | Select several props or flora at once |
-| `D` | Duplicate the selection |
-| `Delete` | Delete the selection |
+| `Ctrl+A` | Select all items in the active edit mode |
+| `Ctrl+F` | Focus the Asset Catalog filter box |
+| `D` / `Ctrl+D` | Duplicate the selection |
+| `Delete` / `Backspace` | Delete the selection |
 | Arrow keys | Move the selection by 0.1 tile |
 | `Ctrl+Up` / `Ctrl+Down` | Change the object height |
 | `Shift` with an arrow key | Move by 10 times the step |
@@ -38,8 +40,9 @@ text fields do not block them.
 | `Shift+Home` / `Shift+End` | Group-rotate props or flora around their shared centre |
 | `M` | Mirror a base or overlay texture, or pre-mirror in Click-to-Plop mode |
 | `S` | Turn the snap grid on or off. `Ctrl+Click` the Snap button to set the grid size. |
-| `Esc` | Exit Click-to-Plop mode |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
+| `Ctrl+S` | Save the lot |
+| `Esc` | Exit Click-to-Plop mode, or clear the selection |
+| `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` | Undo / Redo |
 
 The align actions have keys too: `Ctrl+R`, `Ctrl+L`, `Ctrl+B`, and `Ctrl+T`. The target edge of
 each key follows the current 2D rotation. The toolbar buttons are easier to read.

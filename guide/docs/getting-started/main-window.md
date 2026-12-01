@@ -68,8 +68,22 @@ preview.
 
 Each open item has its own tab. The tab shows the item icon and name.
 
+- Middle-click a tab to close it.
+- Right-click a tab to open the tab menu: **Close Tab**, **Close Other Tabs**, **Close All Tabs**,
+  or **Save All**.
+
 See [Editing Exemplar Properties](../lots/editing-properties) for the property table, the value
 editors, and the save rules.
+
+## Keyboard Shortcuts
+
+| Key | Action |
+|---|---|
+| `Ctrl+F` | Focus the Resource List filter box |
+| `Ctrl+Shift+F` | Focus the Category Tree filter box |
+| `Ctrl+S` | Save the active Property Editor tab |
+| `Ctrl+W` | Close the active Property Editor tab |
+| `Ctrl+Q` | Quit SC4PIM-X |
 
 ## Create an Exemplar by Drag and Drop
 

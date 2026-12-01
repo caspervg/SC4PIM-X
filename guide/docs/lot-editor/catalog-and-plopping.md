@@ -54,7 +54,8 @@ You can place an asset in three ways:
    2. Click the Click-to-Plop toggle, or right-click the asset and select **Click to plop in 2D
       view**.
    3. Press `Home` or `End` to rotate before placement, or press `M` to mirror a texture.
-   4. Click the 2D view to place copies. The snap grid applies when it is on.
+   4. Click the 2D view to place copies. For base and overlay textures, drag across tiles to paint.
+      The snap grid applies when it is on.
    5. Press `Esc`, or click the toggle again, to exit.
 
 After you place an object, select it and edit it in the Inspector: position, height, facing, and
