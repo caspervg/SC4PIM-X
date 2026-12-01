@@ -7009,6 +7009,7 @@ class LotEditorWin(wx.Frame):
                 if id not in self.selected:
                     self.quadSelected.append(quad)
                     self.selected.append(id)
+            self.UpdateSelectionInspector()
 
         elif self.modeEdit in [MODE_EDIT_BUILDING, MODE_EDIT_FLORA, MODE_EDIT_PROP]:
             for id, q in zip(self.selected, self.quadSelected):
