@@ -266,3 +266,76 @@ def test_vectorized_sc4model_mvp_matches_transform_stack():
         stack.rotate(view_yaw, 0, 1, 0)
         ref_mvp = numpy.ascontiguousarray(stack.mvp, dtype=numpy.float32)
         assert numpy.allclose(vec_mvps[i], ref_mvp, atol=1e-5)
+
+
+def test_marker_batch_cache_reuses_vbos_and_preserves_missing_lines(monkeypatch):
+    monkeypatch.setattr(preview, "glEnable", lambda *_a: None)
+    monkeypatch.setattr(preview, "glDisable", lambda *_a: None)
+    monkeypatch.setattr(preview, "glBlendFunc", lambda *_a: None)
+
+    created_quads = []
+    created_lines = []
+    released = []
+    drawn = []
+
+    class FakePrimitives:
+        def create_static_quad_batch(self, quads, uv_quads=None):
+            h = ("q", len(created_quads) + 1, len(quads) * 6)
+            created_quads.append(h)
+            return h
+
+        def create_static_line_batch(self, positions):
+            h = ("l", len(created_lines) + 1, len(positions))
+            created_lines.append(h)
+            return h
+
+        def release_static_batch(self, batch):
+            if batch is not None:
+                released.append(batch)
+
+        def draw_static_batches(self, mode, batches, mvp, *, tint=(1, 1, 1, 1), sampler=0, texture_mode=1):
+            drawn.append((mode, tint, texture_mode))
+
+    class FakeRenderer:
+        def __init__(self):
+            self.primitives = FakePrimitives()
+            self.samplers = SimpleNamespace(get=lambda *_a, **_kw: 9)
+
+        def register(self, _res):
+            pass
+
+    editor = preview.LotEditorWin.__new__(preview.LotEditorWin)
+    editor.glCanvas2D = SimpleNamespace(renderer=FakeRenderer())
+    editor.lotSizeXOffset = 16.0
+    editor.lotSizeYOffset = 16.0
+    editor.textures = {1802442183: ([55],)}
+    editor._render_context = TransformStack()
+    editor.missingLines = []
+
+    markers = [(0, 0.0, 0.0, 8.0, 8.0, True), (1, 10.0, 10.0, 18.0, 18.0, False)]
+
+    # Frame 1: creates static quad + outline batches and populates missingLines
+    editor.DrawQuadColorBatch(markers, (0.0, 0.5, 1.0, 0.7), cache_slot="props")
+    assert len(created_quads) == 1
+    assert len(created_lines) == 1
+    assert len(editor.missingLines) == 4
+
+    # Frame 2 with different opacity/color: reuses static batches, still emits missingLines
+    editor.missingLines = []
+    editor.DrawQuadColorBatch(markers, (0.0, 0.5, 1.0, 0.35), cache_slot="props")
+    assert len(created_quads) == 1
+    assert len(created_lines) == 1
+    assert len(editor.missingLines) == 4
+    assert len(released) == 0
+
+    # Moving a marker invalidates and releases old static VBOs
+    moved = [(0, 2.0, 0.0, 10.0, 8.0, True), (1, 10.0, 10.0, 18.0, 18.0, False)]
+    editor.missingLines = []
+    editor.DrawQuadColorBatch(moved, (0.0, 0.5, 1.0, 0.7), cache_slot="props")
+    assert len(created_quads) == 2
+    assert len(created_lines) == 2
+    assert len(released) == 2
+
+    # Teardown releases remaining batches
+    editor._release_tile_batch_cache()
+    assert len(released) == 4

@@ -649,6 +649,43 @@ class PrimitiveRenderer:
         glBindBuffer(GL_ARRAY_BUFFER, 0)
         return (vao, vbo, count)
 
+    def create_static_line_batch(self, positions):
+        """Upload static 2D or 3D line vertices into a dedicated VAO/VBO.
+
+        Returns ``(vao, vbo, vertex_count)`` with white per-vertex colors so
+        the caller can re-tint via ``u_tint`` without rebuilding the buffer.
+        """
+        positions = numpy.asarray(positions, dtype=numpy.float32)
+        if positions.size == 0:
+            return None
+        if positions.ndim != 2:
+            positions = positions.reshape(-1, positions.shape[-1])
+        if positions.shape[1] == 2:
+            positions = numpy.column_stack(
+                (positions, numpy.zeros(len(positions), dtype=numpy.float32))
+            )
+        count = len(positions)
+        colors = numpy.ones((count, 4), dtype=numpy.float32)
+        uvs = numpy.zeros((count, 2), dtype=numpy.float32)
+        vertices = numpy.ascontiguousarray(
+            numpy.column_stack((positions[:, :3], colors, uvs)), dtype=numpy.float32,
+        )
+        vao = int(glGenVertexArrays(1))
+        vbo = int(glGenBuffers(1))
+        glBindVertexArray(vao)
+        glBindBuffer(GL_ARRAY_BUFFER, vbo)
+        glBufferData(GL_ARRAY_BUFFER, vertices.nbytes, vertices, GL_STATIC_DRAW)
+        stride = self._FLOATS_PER_VERTEX * 4
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(0))
+        glEnableVertexAttribArray(1)
+        glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(12))
+        glEnableVertexAttribArray(2)
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(28))
+        glBindVertexArray(0)
+        glBindBuffer(GL_ARRAY_BUFFER, 0)
+        return (vao, vbo, count)
+
     def release_static_batch(self, batch):
         if not batch:
             return

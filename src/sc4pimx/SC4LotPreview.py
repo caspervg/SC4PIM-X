@@ -5239,16 +5239,44 @@ class LotEditorWin(wx.Frame):
         """Batch coplanar 3D lot tiles by texture."""
         self._draw_tile_batches(records, bAlpha, (*self._lot_environment_light(), 1.0), three_d=True)
 
-    def _release_tile_batch_cache(self):
-        cache = getattr(self, "_tile_batch_cache", None)
-        if not cache:
+    def _ensure_static_cache_cleaner(self, renderer):
+        if getattr(self, "_static_cache_cleaner_registered", False):
             return
+        self._static_cache_cleaner_registered = True
+        if hasattr(renderer, "register"):
+            class _StaticCacheCleaner:
+                def __init__(self, owner_ref):
+                    self._owner_ref = owner_ref
+
+                def release_gl(self):
+                    owner = self._owner_ref()
+                    if owner is not None:
+                        owner._release_tile_batch_cache()
+
+            import weakref
+            renderer.register(_StaticCacheCleaner(weakref.ref(self)))
+
+    def _release_tile_batch_cache(self):
         primitives = getattr(getattr(self.glCanvas2D, "renderer", None), "primitives", None)
-        for _sig, batches in cache.values():
+        cache = getattr(self, "_tile_batch_cache", None)
+        if cache:
             if primitives is not None:
-                for _texture, batch in batches:
-                    primitives.release_static_batch(batch)
-        cache.clear()
+                for _sig, batches in cache.values():
+                    for _texture, batch in batches:
+                        primitives.release_static_batch(batch)
+            cache.clear()
+        marker_cache = getattr(self, "_marker_batch_cache", None)
+        if marker_cache:
+            if primitives is not None:
+                for _sig, quad_buf, outline_buf, _missing in marker_cache.values():
+                    primitives.release_static_batch(quad_buf)
+                    primitives.release_static_batch(outline_buf)
+            marker_cache.clear()
+        snap_cache = getattr(self, "_snap_grid_cache", None)
+        if snap_cache is not None:
+            if primitives is not None:
+                primitives.release_static_batch(snap_cache[1])
+            self._snap_grid_cache = None
 
     def _tile_batch_signature(self, records, zoom, three_d, bAlpha):
         textures = self.textures
@@ -5281,18 +5309,7 @@ class LotEditorWin(wx.Frame):
         if cache is None:
             cache = {}
             self._tile_batch_cache = cache
-            if hasattr(renderer, "register"):
-                class _TileCacheCleaner:
-                    def __init__(self, owner_ref):
-                        self._owner_ref = owner_ref
-
-                    def release_gl(self):
-                        owner = self._owner_ref()
-                        if owner is not None:
-                            owner._release_tile_batch_cache()
-
-                import weakref
-                renderer.register(_TileCacheCleaner(weakref.ref(self)))
+        self._ensure_static_cache_cleaner(renderer)
 
         if records is getattr(self, "texBases", None):
             slot = ("base", three_d, bAlpha)
@@ -5476,66 +5493,141 @@ class LotEditorWin(wx.Frame):
         if bMissing:
             self.missingLines.extend(((minx, miny), (maxx, maxy), (minx, maxy), (maxx, miny)))
 
-    def DrawQuadColorBatch(self, markers, color):
+    def DrawQuadColorBatch(self, markers, color, *, cache_slot=None):
         """Batched DrawQuadColor for markers sharing one colour.
 
-        One filled quad_batch, one GL_LINES outline draw and one textured
-        quad_batch for the whole list, instead of three separate GL draws per
-        prop — the per-marker path made panning a large lot bind/upload/draw
-        1000+ times per frame.
+        Uploads static fill/UV and outline VBOs once per ``cache_slot`` and
+        re-tints via ``u_tint`` on subsequent frames, invalidating automatically
+        whenever any marker position, orientation, missing flag, or lot size
+        changes.
         """
         if not markers:
             return
         offsetX = -self.lotSizeXOffset
         offsetY = -self.lotSizeYOffset
-        primitives = self.glCanvas2D.renderer.primitives
+        renderer = self.glCanvas2D.renderer
+        primitives = renderer.primitives
         mvp = self._render_context.mvp
-        quads = []
-        uv_quads = []
-        outline = []
-        for flag, minx, miny, maxx, maxy, missing in markers:
-            minx, maxx = minx + offsetX, maxx + offsetX
-            miny, maxy = miny + offsetY, maxy + offsetY
-            quads.append(((minx, maxy, 0), (minx, miny, 0), (maxx, miny, 0), (maxx, maxy, 0)))
-            uv_quads.append(texture_coords_for_flag(flag))
-            outline.extend(
-                (
-                    (minx, miny),
-                    (maxx, miny),
-                    (maxx, miny),
-                    (maxx, maxy),
-                    (maxx, maxy),
-                    (minx, maxy),
-                    (minx, maxy),
-                    (minx, miny),
+
+        quad_buf = None
+        outline_buf = None
+        missing_lines = None
+        if cache_slot is not None:
+            marker_cache = getattr(self, "_marker_batch_cache", None)
+            if marker_cache is None:
+                marker_cache = {}
+                self._marker_batch_cache = marker_cache
+            self._ensure_static_cache_cleaner(renderer)
+            sig = (offsetX, offsetY, tuple(markers))
+            cached = marker_cache.get(cache_slot)
+            if cached is not None and cached[0] == sig:
+                quad_buf, outline_buf, missing_lines = cached[1], cached[2], cached[3]
+            else:
+                if cached is not None:
+                    primitives.release_static_batch(cached[1])
+                    primitives.release_static_batch(cached[2])
+                quads = []
+                uv_quads = []
+                outline = []
+                missing_lines = []
+                for flag, minx, miny, maxx, maxy, missing in markers:
+                    minx, maxx = minx + offsetX, maxx + offsetX
+                    miny, maxy = miny + offsetY, maxy + offsetY
+                    quads.append(((minx, maxy, 0), (minx, miny, 0), (maxx, miny, 0), (maxx, maxy, 0)))
+                    uv_quads.append(texture_coords_for_flag(flag))
+                    outline.extend(
+                        (
+                            (minx, miny),
+                            (maxx, miny),
+                            (maxx, miny),
+                            (maxx, maxy),
+                            (maxx, maxy),
+                            (minx, maxy),
+                            (minx, maxy),
+                            (minx, miny),
+                        )
+                    )
+                    if missing:
+                        missing_lines.extend(((minx, miny), (maxx, maxy), (minx, maxy), (maxx, miny)))
+                quad_buf = primitives.create_static_quad_batch(quads, uv_quads)
+                outline_buf = primitives.create_static_line_batch(outline)
+                marker_cache[cache_slot] = (sig, quad_buf, outline_buf, missing_lines)
+        else:
+            quads = []
+            uv_quads = []
+            outline = []
+            missing_lines = []
+            for flag, minx, miny, maxx, maxy, missing in markers:
+                minx, maxx = minx + offsetX, maxx + offsetX
+                miny, maxy = miny + offsetY, maxy + offsetY
+                quads.append(((minx, maxy, 0), (minx, miny, 0), (maxx, miny, 0), (maxx, maxy, 0)))
+                uv_quads.append(texture_coords_for_flag(flag))
+                outline.extend(
+                    (
+                        (minx, miny),
+                        (maxx, miny),
+                        (maxx, miny),
+                        (maxx, maxy),
+                        (maxx, maxy),
+                        (minx, maxy),
+                        (minx, maxy),
+                        (minx, miny),
+                    )
                 )
-            )
-            if missing:
-                self.missingLines.extend(((minx, miny), (maxx, maxy), (minx, maxy), (maxx, miny)))
+                if missing:
+                    missing_lines.extend(((minx, miny), (maxx, maxy), (minx, maxy), (maxx, miny)))
+
+        if missing_lines:
+            self.missingLines.extend(missing_lines)
+
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-        primitives.quad_batch(quads, mvp, color=color)
         detail_alpha = marker_detail_alpha(color[3])
-        primitives.draw(GL_LINES, outline, mvp, color=(*color[:3], detail_alpha))
         try:
             texture = self.textures[1802442183][0][0]
         except Exception:
             texture = None
-        if texture is not None:
-            sampler = self.glCanvas2D.renderer.samplers.get(
-                GL_NEAREST,
-                GL_NEAREST,
-                GL_REPEAT,
-                GL_REPEAT,
+        if quad_buf is not None:
+            primitives.draw_static_batches(
+                GL_TRIANGLES, ((0, quad_buf),), mvp, tint=color, texture_mode=0,
             )
-            primitives.quad_batch(
-                quads,
-                mvp,
-                color=(1.0, 1.0, 1.0, detail_alpha),
-                uv_quads=uv_quads,
-                texture=texture,
-                sampler=sampler,
-            )
+            if outline_buf is not None:
+                primitives.draw_static_batches(
+                    GL_LINES, ((0, outline_buf),), mvp, tint=(*color[:3], detail_alpha), texture_mode=0,
+                )
+            if texture is not None:
+                sampler = renderer.samplers.get(
+                    GL_NEAREST,
+                    GL_NEAREST,
+                    GL_REPEAT,
+                    GL_REPEAT,
+                )
+                primitives.draw_static_batches(
+                    GL_TRIANGLES,
+                    ((texture, quad_buf),),
+                    mvp,
+                    tint=(1.0, 1.0, 1.0, detail_alpha),
+                    sampler=sampler,
+                    texture_mode=1,
+                )
+        else:
+            primitives.quad_batch(quads, mvp, color=color)
+            primitives.draw(GL_LINES, outline, mvp, color=(*color[:3], detail_alpha))
+            if texture is not None:
+                sampler = renderer.samplers.get(
+                    GL_NEAREST,
+                    GL_NEAREST,
+                    GL_REPEAT,
+                    GL_REPEAT,
+                )
+                primitives.quad_batch(
+                    quads,
+                    mvp,
+                    color=(1.0, 1.0, 1.0, detail_alpha),
+                    uv_quads=uv_quads,
+                    texture=texture,
+                    sampler=sampler,
+                )
         glDisable(GL_BLEND)
 
     def Draw2D(self):
@@ -5571,12 +5663,12 @@ class LotEditorWin(wx.Frame):
         self.highlighted = []
         self.quadHighs = []
         if self.modeDisplay & MODE_BASETEX_ONLY and self._is_layer_visible("2d", LAYER_BASE):
-            for texData in self.texBases:
-                if self.modeEdit == MODE_EDIT_BASETEX:
+            if self.modeEdit == MODE_EDIT_BASETEX:
+                for texData in self.texBases:
                     minx = texData[0] * 16
                     miny = texData[1] * 16
-                    maxx = texData[0] * 16 + 16
-                    maxy = texData[1] * 16 + 16
+                    maxx = minx + 16
+                    maxy = miny + 16
                     if self.dragSelect and QuadInQuad([minx, miny, maxx, maxy], self.dragQuad):
                         self.highlighted.append(texData[4])
                         self.quadHighs.append([minx, miny, maxx, maxy])
@@ -5588,12 +5680,12 @@ class LotEditorWin(wx.Frame):
             self.DrawQuads(self.texBases, False)
 
         if self.modeDisplay & MODE_OVERTEX_ONLY and self._is_layer_visible("2d", LAYER_OVERLAY):
-            for texData in self.texOverlays:
-                if self.modeEdit == MODE_EDIT_OVERTEX:
+            if self.modeEdit == MODE_EDIT_OVERTEX:
+                for texData in self.texOverlays:
                     minx = texData[0] * 16
                     miny = texData[1] * 16
-                    maxx = texData[0] * 16 + 16
-                    maxy = texData[1] * 16 + 16
+                    maxx = minx + 16
+                    maxy = miny + 16
                     if self.dragSelect and QuadInQuad([minx, miny, maxx, maxy], self.dragQuad):
                         self.highlighted.append(texData[4])
                         self.quadHighs.append([minx, miny, maxx, maxy])
@@ -5674,19 +5766,33 @@ class LotEditorWin(wx.Frame):
             )
 
         if self.snapSize != 0 and self._is_layer_visible("2d", LAYER_SNAP_GRID):
-            positions = self.snapGrids + numpy.array(
-                (-self.lotSizeXOffset, -self.lotSizeYOffset),
-                dtype=numpy.float32,
-            )
-            glEnable(GL_BLEND)
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-            self.glCanvas2D.renderer.primitives.draw(
-                GL_LINES,
-                positions,
-                self._render_context.mvp,
-                color=(*self.overlayColors[LAYER_SNAP_GRID], self.overlayOpacities[LAYER_SNAP_GRID]),
-            )
-            glDisable(GL_BLEND)
+            renderer = self.glCanvas2D.renderer
+            primitives = renderer.primitives
+            self._ensure_static_cache_cleaner(renderer)
+            snap_sig = (id(self.snapGrids), len(self.snapGrids), self.lotSizeXOffset, self.lotSizeYOffset)
+            snap_cached = getattr(self, "_snap_grid_cache", None)
+            if snap_cached is not None and snap_cached[0] == snap_sig:
+                snap_buf = snap_cached[1]
+            else:
+                if snap_cached is not None:
+                    primitives.release_static_batch(snap_cached[1])
+                positions = self.snapGrids + numpy.array(
+                    (-self.lotSizeXOffset, -self.lotSizeYOffset),
+                    dtype=numpy.float32,
+                )
+                snap_buf = primitives.create_static_line_batch(positions)
+                self._snap_grid_cache = (snap_sig, snap_buf)
+            if snap_buf is not None:
+                glEnable(GL_BLEND)
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+                primitives.draw_static_batches(
+                    GL_LINES,
+                    ((0, snap_buf),),
+                    self._render_context.mvp,
+                    tint=(*self.overlayColors[LAYER_SNAP_GRID], self.overlayOpacities[LAYER_SNAP_GRID]),
+                    texture_mode=0,
+                )
+                glDisable(GL_BLEND)
         if self.modeDisplay & MODE_BUILDING_ONLY and self._is_layer_visible("2d", LAYER_BUILDING):
             if self.building:
                 minx = ToCoord(self.building[6])
@@ -5749,7 +5855,9 @@ class LotEditorWin(wx.Frame):
                 MODE_EDIT_PROP,
                 active=self.overlayOpacities[LAYER_PROPS],
             )
-            self.DrawQuadColorBatch(markers, (*self.overlayColors[LAYER_PROPS], alphaValue))
+            self.DrawQuadColorBatch(
+                markers, (*self.overlayColors[LAYER_PROPS], alphaValue), cache_slot="props"
+            )
             for label_x, label_y, label_text in labels:
                 self._draw_text(label_x, label_y, label_text, rot2D)
 
@@ -5779,7 +5887,9 @@ class LotEditorWin(wx.Frame):
                 MODE_EDIT_FLORA,
                 active=self.overlayOpacities[LAYER_FLORA],
             )
-            self.DrawQuadColorBatch(markers, (*self.overlayColors[LAYER_FLORA], alphaValue))
+            self.DrawQuadColorBatch(
+                markers, (*self.overlayColors[LAYER_FLORA], alphaValue), cache_slot="floras"
+            )
             for label_x, label_y, label_text in labels:
                 self._draw_text(label_x, label_y, label_text, rot2D)
 
