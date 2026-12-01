@@ -24,16 +24,16 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       - name: Install Python
-        run: uv python install 3.12
+        run: uv python install 3.14
 
       - name: Sync environment
-        run: uv sync --python 3.12 --group dev
+        run: uv sync --python 3.14 --group dev
 
       - name: Compile check
-        run: uv run --python 3.12 python -m compileall -q src/sc4pimx
+        run: uv run --python 3.14 python -m compileall -q src/sc4pimx
 
       - name: Import check
-        run: uv run --python 3.12 python -c "import sc4pimx.SC4PIMApp; print('import OK')"
+        run: uv run --python 3.14 python -c "import sc4pimx.SC4PIMApp; print('import OK')"
 
       - name: Test
-        run: uv run --python 3.12 pytest
+        run: uv run --python 3.14 pytest
