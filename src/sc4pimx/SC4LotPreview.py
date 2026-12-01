@@ -7678,6 +7678,14 @@ def ComputeStagePurposeWealth(capacitySatisfied, occupantGroup, width, depth):
     return (stage, purpose, wealth)
 
 
+def _save_thumbnail_pair(dest_path, w, h, raw_rgb):
+    """Background worker: flip, resize, and save both 128x128 and 64x64 JPEGs."""
+    image = Image.frombytes("RGB", (w, h), raw_rgb).transpose(Image.FLIP_TOP_BOTTOM)
+    head, tail = os.path.split(dest_path)
+    image.resize((128, 128)).save(os.path.join(head + "Large", tail))
+    image.resize((64, 64)).save(dest_path)
+
+
 class ImageDBBuilder(wx.Panel):
     """Embedded OpenGL renderer used for startup model thumbnails."""
 
@@ -7691,6 +7699,10 @@ class ImageDBBuilder(wx.Panel):
         # anisotropic filtering are wasted work. Skip them for this dedicated
         # (never interactively shown) holder to speed up large plugin folders.
         self.viewer.s3d_textures_holder.mipmaps = False
+        self._render_target = None
+        self._render_target_key = None
+        self._save_executor = None
+        self._pending_saves = []
         sizer = wx.BoxSizer(wx.VERTICAL)
         hsizer = wx.BoxSizer(wx.HORIZONTAL)
         hsizer.Add(self.glCanvas, 1, wx.ALL | wx.EXPAND, 5)
@@ -7698,7 +7710,45 @@ class ImageDBBuilder(wx.Panel):
         self.SetSizerAndFit(sizer)
         return
 
-    def Draw(self, sc4data):
+    def _ensure_render_target(self, w, h, srgb):
+        key = (w, h, bool(srgb))
+        if self._render_target is not None and self._render_target_key == key:
+            return self._render_target
+        if self._render_target is not None:
+            self._render_target.release_gl()
+        self._render_target = RenderTarget(w, h, srgb=srgb)
+        self._render_target_key = key
+        return self._render_target
+
+    def _ensure_save_executor(self):
+        if self._save_executor is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._save_executor = ThreadPoolExecutor(max_workers=4)
+        return self._save_executor
+
+    def flush_saves(self):
+        """Wait for all queued background JPEG writes to finish."""
+        pending = self._pending_saves
+        if pending:
+            for fut in pending:
+                try:
+                    fut.result()
+                except Exception:
+                    logger.exception("Failed saving model thumbnail")
+            pending.clear()
+        if self._save_executor is not None:
+            self._save_executor.shutdown(wait=True)
+            self._save_executor = None
+        if self._render_target is not None:
+            try:
+                self.viewer.openGLCanvas.SetCurrent()
+                self._render_target.release_gl()
+            except Exception:
+                pass
+            self._render_target = None
+            self._render_target_key = None
+
+    def Draw(self, sc4data, *, present=True, async_save=False):
         self.viewer.init_gl()
         glClearColor(0.5, 0.5, 0.5, 0.0)
         self.viewer.s3d_mesh = None
@@ -7712,24 +7762,22 @@ class ImageDBBuilder(wx.Panel):
         self.viewer.s3d_textures_holder.flush_pending()
         w, h = self.viewer.openGLCanvas.GetPhysicalSize()
         self.viewer.openGLCanvas.SetCurrent()
-        target = RenderTarget(w, h, srgb=getattr(self.viewer.openGLCanvas, "srgb", False))
-        try:
-            with target.bound():
-                self.viewer.render_frame()
-                data = target.read_rgb()
+        target = self._ensure_render_target(w, h, getattr(self.viewer.openGLCanvas, "srgb", False))
+        with target.bound():
+            self.viewer.render_frame()
+            data = target.read_rgb()
+        if present:
             # Mirror the just-captured thumbnail into the embedded preview.
             self._present_thumbnail(target.color)
-        finally:
-            target.release_gl()
-        image = Image.frombytes("RGB", (w, h), data)
-        image = image.transpose(Image.FLIP_TOP_BOTTOM)
-        image.resize((128, 128)).save(
-            os.path.join(os.path.split(sc4data[0])[0] + "Large", os.path.split(sc4data[0])[1])
-        )
-        image = image.resize((64, 64))
-        image.save(sc4data[0])
-        del image
-        del data
+        if async_save:
+            pool = self._ensure_save_executor()
+            self._pending_saves.append(pool.submit(_save_thumbnail_pair, sc4data[0], w, h, data))
+            # Bound in-flight raw RGB buffers so memory stays flat on huge batches.
+            if len(self._pending_saves) >= 16:
+                oldest = self._pending_saves.pop(0)
+                oldest.result()
+        else:
+            _save_thumbnail_pair(sc4data[0], w, h, data)
         self.viewer.s3d_mesh.FreeAll(self.viewer.s3d_textures_holder)
         return
 

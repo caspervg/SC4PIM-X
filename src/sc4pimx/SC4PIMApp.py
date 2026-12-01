@@ -6892,36 +6892,75 @@ class MainFrame(wx.Frame):
             self.startupPreview.AttachPreview(builder, startupModelThumbnails)
             try:
                 total_models = len(missing_models)
+                last_ui_update = 0.0
+                slice_start = time.perf_counter()
                 for index, data in enumerate(missing_models, 1):
-                    dlg.SetStatus(startupGeneratingModelPreviews,
-                                  startupModelProgress % (index, total_models))
+                    now = time.perf_counter()
+                    should_present = (now - last_ui_update >= 0.08) or (index == total_models)
+                    if should_present:
+                        last_ui_update = now
+                        dlg.SetStatus(startupGeneratingModelPreviews,
+                                      startupModelProgress % (index, total_models))
                     try:
-                        builder.Draw(data)
+                        builder.Draw(data, present=should_present, async_save=True)
                     except Exception:
                         logger.exception('Could not generate thumbnail for model %s', data[0])
                     dlg.Increment()
-                    yield
+                    if time.perf_counter() - slice_start >= 0.05:
+                        yield
+                        slice_start = time.perf_counter()
+                builder.flush_saves()
             finally:
+                builder.flush_saves()
                 self.startupPreview.ClearPreview(destroy_embedded=True)
 
         if has_background_work and missing_atcs:
+            from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+
             logger.debug('Generating %d missing ATC thumbnails', len(missing_atcs))
             total_atcs = len(missing_atcs)
-            for index, (file_name, atc) in enumerate(missing_atcs, 1):
-                dlg.SetStatus(startupGeneratingAnimatedPropPreviews,
-                              startupPropProgress % (index, total_atcs))
-                try:
-                    _generate_atc_thumbnail(self.virtualDAT, atc, file_name)
-                    bitmap = wx.Bitmap(file_name, wx.BITMAP_TYPE_JPEG)
-                    if bitmap.IsOk():
-                        self.startupPreview.ShowBitmapPreview(
-                            '0x%08X' % atc.tgi[2], bitmap
-                        )
-                except Exception:
-                    logger.exception("Could not generate ATC thumbnail for 0x%08X-0x%08X",
-                                     atc.tgi[1], atc.tgi[2])
-                dlg.Increment()
-                yield
+            workers = min(4, os.cpu_count() or 2)
+            completed = 0
+            last_ui_update = 0.0
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                pending = {}
+                atc_iter = iter(missing_atcs)
+                for _ in range(workers * 4):
+                    nxt = next(atc_iter, None)
+                    if nxt is None:
+                        break
+                    file_name, atc = nxt
+                    pending[pool.submit(_generate_atc_thumbnail, self.virtualDAT, atc, file_name)] = (file_name, atc)
+
+                while pending:
+                    done, _ = wait(pending, timeout=0.02, return_when=FIRST_COMPLETED)
+                    latest_atc = None
+                    for fut in done:
+                        file_name, atc = pending.pop(fut)
+                        completed += 1
+                        try:
+                            fut.result()
+                            latest_atc = (file_name, atc)
+                        except Exception:
+                            logger.exception("Could not generate ATC thumbnail for 0x%08X-0x%08X",
+                                             atc.tgi[1], atc.tgi[2])
+                        dlg.Increment()
+                        nxt = next(atc_iter, None)
+                        if nxt is not None:
+                            nf, na = nxt
+                            pending[pool.submit(_generate_atc_thumbnail, self.virtualDAT, na, nf)] = (nf, na)
+                    now = time.perf_counter()
+                    if done and (now - last_ui_update >= 0.08 or completed == total_atcs):
+                        last_ui_update = now
+                        dlg.SetStatus(startupGeneratingAnimatedPropPreviews,
+                                      startupPropProgress % (completed, total_atcs))
+                        if latest_atc is not None:
+                            lf, la = latest_atc
+                            if os.path.exists(lf):
+                                bitmap = wx.Bitmap(lf, wx.BITMAP_TYPE_JPEG)
+                                if bitmap.IsOk():
+                                    self.startupPreview.ShowBitmapPreview('0x%08X' % la.tgi[2], bitmap)
+                    yield
 
         if has_background_work and missing_path_items:
             from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
