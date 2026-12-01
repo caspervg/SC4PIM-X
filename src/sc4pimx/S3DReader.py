@@ -55,6 +55,64 @@ logger = logging.getLogger(__name__)
 # load), skip forward to the next chunk tag when the parser lands on junk.
 _RESYNC_LIMIT = 4096
 
+_SHADOW_QUAD_NORMALS = np.zeros((4, 3), dtype=np.float32)
+_SHADOW_QUAD_INDICES = np.asarray((0, 1, 2, 0, 2, 3), dtype=np.uint16)
+_SHADOW_DECAL_CACHE_LIMIT = 64
+
+_FUNC_TABLE = (
+    GL_NEVER, GL_LESS, GL_EQUAL, GL_LEQUAL,
+    GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS,
+)
+_BLEND_TABLE = (
+    GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR,
+    GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ZERO,
+    GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR,
+)
+
+from .S3DShaders import MAX_S3D_INSTANCES
+
+
+def _connected_primitive_components(num_positions, index_buffer, prim_block):
+    """Return sorted vertex-index lists for disconnected primitive islands."""
+    idx_bytes, idx_count = index_buffer
+    parent = {}
+
+    def find(index):
+        parent.setdefault(index, index)
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def add_face(face):
+        face = [int(index) for index in face if index < num_positions]
+        if len(set(face)) < 3:
+            return
+        root = find(face[0])
+        for index in face[1:]:
+            other = find(index)
+            if root != other:
+                parent[other] = root
+
+    for type_prim, first, length in prim_block:
+        if type_prim not in (0, 1, 2) or length < 3 or first + length > idx_count:
+            continue
+        indices = np.frombuffer(idx_bytes, dtype=np.uint16, count=length, offset=first * 2)
+        if type_prim == 0:
+            for face in indices[:(length // 3) * 3].reshape(-1, 3):
+                add_face(face)
+        elif type_prim == 1:
+            for offset in range(length - 2):
+                add_face(indices[offset : offset + 3])
+        else:
+            for face in indices[:(length // 4) * 4].reshape(-1, 4):
+                add_face(face)
+
+    components = {}
+    for index in parent:
+        components.setdefault(find(index), []).append(index)
+    return sorted(components.values(), key=min)
+
 
 def project_shadow_decal(positions, uvs, direction, plane_y=0.0):
     """Fit SC4's alpha-texture projector and return a ground receiver quad.
@@ -120,49 +178,16 @@ def project_shadow_decal(positions, uvs, direction, plane_y=0.0):
     return quad_positions, quad_uvs, uv_bounds
 
 
-def project_indexed_shadow_decals(positions, uvs, index_buffer, prim_block, direction, plane_y=0.0):
+def project_indexed_shadow_decals(
+    positions, uvs, index_buffer, prim_block, direction, plane_y=0.0, *, components=None
+):
     """Fit one decal per disconnected primitive island in the current frame."""
-    idx_bytes, idx_count = index_buffer
-    parent = {}
-
-    def find(index):
-        parent.setdefault(index, index)
-        while parent[index] != index:
-            parent[index] = parent[parent[index]]
-            index = parent[index]
-        return index
-
-    def add_face(face):
-        face = [int(index) for index in face if index < len(positions)]
-        if len(set(face)) < 3:
-            return
-        root = find(face[0])
-        for index in face[1:]:
-            other = find(index)
-            if root != other:
-                parent[other] = root
-
-    for type_prim, first, length in prim_block:
-        if type_prim not in (0, 1, 2) or length < 3 or first + length > idx_count:
-            continue
-        indices = np.frombuffer(idx_bytes, dtype=np.uint16, count=length, offset=first * 2)
-        if type_prim == 0:
-            for face in indices[:(length // 3) * 3].reshape(-1, 3):
-                add_face(face)
-        elif type_prim == 1:
-            for offset in range(length - 2):
-                add_face(indices[offset : offset + 3])
-        else:
-            for face in indices[:(length // 4) * 4].reshape(-1, 4):
-                add_face(face)
-
-    components = {}
-    for index in parent:
-        components.setdefault(find(index), []).append(index)
-    decals = []
     positions = np.asarray(positions)
     uvs = np.asarray(uvs)
-    for indices in sorted(components.values(), key=min):
+    if components is None:
+        components = _connected_primitive_components(len(positions), index_buffer, prim_block)
+    decals = []
+    for indices in components:
         decal = project_shadow_decal(positions[indices], uvs[indices], direction, plane_y)
         if decal is not None:
             decals.append(decal)
@@ -515,10 +540,17 @@ class S3D(object):
         )
 
     def draw_instanced(self, s3DTexturesHolder, shader_program, lighting_state,
-                       mvps, normal_matrices, shadow=False, shadow_projection=None,
-                       frame_time=None):
-        if not mvps or len(mvps) != len(normal_matrices) or len(mvps) > 32:
-            raise ValueError('S3D instance batch must contain 1..32 matching transforms')
+                       mvps, normal_matrices=None, shadow=False, shadow_projection=None,
+                       frame_time=None, keep_bound=False):
+        instance_count = len(mvps)
+        if (
+            instance_count == 0
+            or instance_count > MAX_S3D_INSTANCES
+            or (normal_matrices is not None and len(normal_matrices) != instance_count)
+        ):
+            raise ValueError(
+                f'S3D instance batch must contain 1..{MAX_S3D_INSTANCES} matching transforms'
+            )
         if self.entry is None:
             return
         try:
@@ -546,25 +578,56 @@ class S3D(object):
             s3DTexturesHolder.glCanvas.request_animation(max(1, int(interval * 1000)))
         if self.currentFrame >= frame_count:
             self.currentFrame = 0
-        funcTable = [
-         GL_NEVER, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS]
-        blendTable = [GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ZERO, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR]
         mesh_tex_keys = getattr(self, 'mesh_tex_keys', None) or {}
         shader_program.bind_instanced(lighting_state, mvps, normal_matrices)
-        instance_count = len(mvps)
 
-        def pass_order(item):
-            _index, candidate = item
-            try:
-                info = candidate['frames'][self.currentFrame]
-                return 1 if self.matBlocks[info['matsBlock']]['flags'] & 16 else 0
-            except (IndexError, KeyError):
-                return 0
+        current_frame = self.currentFrame
+        if frame_count <= 1:
+            ordered_meshes = getattr(self, '_sorted_meshes_cache', None)
+            if ordered_meshes is None:
+                def pass_order(item):
+                    _index, candidate = item
+                    try:
+                        info = candidate['frames'][0]
+                        return 1 if self.matBlocks[info['matsBlock']]['flags'] & 16 else 0
+                    except (IndexError, KeyError):
+                        return 0
+                ordered_meshes = tuple(sorted(enumerate(meshes), key=pass_order))
+                self._sorted_meshes_cache = ordered_meshes
+        else:
+            def pass_order(item):
+                _index, candidate = item
+                try:
+                    info = candidate['frames'][current_frame]
+                    return 1 if self.matBlocks[info['matsBlock']]['flags'] & 16 else 0
+                except (IndexError, KeyError):
+                    return 0
+            ordered_meshes = sorted(enumerate(meshes), key=pass_order)
+
+        buffers = s3DTexturesHolder.get_mesh_buffers(self) if ordered_meshes else None
+        if shadow:
+            if shadow_projection is None:
+                if not keep_bound:
+                    shader_program.unbind()
+                return
+            glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE)
+            glEnable(GL_DEPTH_TEST)
+            glDepthFunc(GL_LEQUAL)
+            glDepthMask(GL_FALSE)
+            glDisable(GL_CULL_FACE)
+            glDisable(GL_BLEND)
+            direction, plane_y = shadow_projection
+            projection_key = (
+                round(float(direction[0]), 6),
+                round(float(direction[1]), 6),
+                round(float(direction[2]), 6),
+                round(float(plane_y), 6),
+            )
 
         # Opaque/cutout meshes establish depth first; blended meshes retain
         # their source order and render afterward.
-        for mi, mesh in sorted(enumerate(meshes), key=pass_order):
-            frameInfo = mesh['frames'][self.currentFrame]
+        for mi, mesh in ordered_meshes:
+            frameInfo = mesh['frames'][current_frame]
             try:
                 vertexBuffer = self.vertexBuffers[frameInfo['vertBlock']]
             except IndexError:
@@ -630,14 +693,11 @@ class S3D(object):
             else:
                 alpha_func = 7
                 alpha_threshold = material['alphaThreshold']
-            if shadow:
-                # Plain alpha-test discard in the shadow shader gives the crisp
-                # silhouette; alpha-to-coverage would fringe it.
-                glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE)
-            elif flags & 1:
-                glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE)
-            else:
-                glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE)
+            if not shadow:
+                if flags & 1:
+                    glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE)
+                else:
+                    glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE)
             shader_program.set_material(
                 alpha_func=alpha_func,
                 alpha_threshold=alpha_threshold,
@@ -648,48 +708,33 @@ class S3D(object):
                 emissive=bool(flags & 16),
             )
             if shadow:
-                # The caller accumulates every projected fragment into one
-                # stencil coverage mask. Do not write depth or colour here:
-                # overlapping flattened faces/casters must all contribute to
-                # the mask without racing on nominally coplanar depth values.
-                glEnable(GL_DEPTH_TEST)
-                glDepthFunc(GL_LEQUAL)
-                glDepthMask(GL_FALSE)
-                glDisable(GL_CULL_FACE)
-                glDisable(GL_BLEND)
-                if shadow_projection is None:
-                    continue
-                direction, plane_y = shadow_projection
-                decals = project_indexed_shadow_decals(
-                    vertexBuffer['positions'], vertexBuffer['uvs'], indexBuffer, primBlock,
-                    direction, plane_y,
+                vert_block = frameInfo['vertBlock']
+                index_block = frameInfo['indexBlock']
+                prim_block_idx = frameInfo['primBlock']
+                decals = self._cached_shadow_decals(
+                    vert_block, index_block, prim_block_idx,
+                    vertexBuffer, indexBuffer, primBlock,
+                    direction, plane_y, projection_key,
                 )
                 if not decals:
                     continue
-                buffers = s3DTexturesHolder.get_mesh_buffers(self)
-                vert_block = frameInfo['vertBlock']
-                projection_key = tuple(round(float(value), 6) for value in (*direction, plane_y))
-                normals = np.zeros((4, 3), dtype=np.float32)
-                quad_indices = np.asarray((0, 1, 2, 0, 2, 3), dtype=np.uint16)
                 for component, (decal_positions, decal_uvs, uv_bounds) in enumerate(decals):
                     shader_program.set_uv_bounds(uv_bounds)
                     vao_key = (
-                        'shadow-decal', vert_block, frameInfo['indexBlock'],
-                        frameInfo['primBlock'], component, projection_key,
+                        'shadow-decal', vert_block, index_block,
+                        prim_block_idx, component, projection_key,
                     )
                     vao = buffers.mesh_vao(
-                        vao_key, decal_positions, normals, decal_uvs, quad_indices,
+                        vao_key, decal_positions, _SHADOW_QUAD_NORMALS, decal_uvs, _SHADOW_QUAD_INDICES,
                     )
                     glBindVertexArray(vao)
                     glDrawElementsInstanced(
                         GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, ctypes.c_void_p(0), instance_count,
                     )
-                glBindVertexArray(0)
-                glBindSampler(0, 0)
                 continue
             if flags & 2:
                 glEnable(GL_DEPTH_TEST)
-                glDepthFunc(funcTable[material['depthFunc']])
+                glDepthFunc(_FUNC_TABLE[material['depthFunc']])
             else:
                 glDisable(GL_DEPTH_TEST)
             # Backface culling flag. Wiki lists Mats checkboxes in the order
@@ -707,7 +752,7 @@ class S3D(object):
                 glEnable(GL_BLEND)
                 glDepthMask(GL_FALSE)
                 try:
-                    glBlendFunc(blendTable[material['srcBlend']], blendTable[material['dstBlend']])
+                    glBlendFunc(_BLEND_TABLE[material['srcBlend']], _BLEND_TABLE[material['dstBlend']])
                 except Exception:
                     logger.exception(
                         'Invalid S3D blend mode srcBlend=%r dstBlend=%r',
@@ -721,7 +766,6 @@ class S3D(object):
             idx_bytes = indexBuffer[0]
             idx_count = indexBuffer[1]
             # Upload once as an interleaved core-profile VAO.
-            buffers = s3DTexturesHolder.get_mesh_buffers(self)
             vert_block = frameInfo['vertBlock']
             norm_key = (vert_block, frameInfo['indexBlock'], frameInfo['primBlock'])
             vao_key = (vert_block, norm_key, frameInfo['indexBlock'])
@@ -752,13 +796,61 @@ class S3D(object):
                 else:
                     logger.debug('S3D PRIM type %d not supported (first=%d length=%d) tgi=%r',
                                  typePrim, first, length, getattr(self, 'tgi', None))
+
+        if ordered_meshes:
             glBindVertexArray(0)
             glBindSampler(0, 0)
-
-        glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE)
-        glDepthMask(GL_TRUE)
-        shader_program.unbind()
+        if not shadow:
+            glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE)
+            glDepthMask(GL_TRUE)
+        if not keep_bound:
+            shader_program.unbind()
         return
+
+    def _cached_shadow_decals(
+        self,
+        vert_block,
+        index_block,
+        prim_block_idx,
+        vertex_buffer,
+        index_buffer,
+        prim_block,
+        direction,
+        plane_y,
+        projection_key,
+    ):
+        decal_cache = getattr(self, '_shadow_decal_cache', None)
+        if decal_cache is None:
+            decal_cache = {}
+            self._shadow_decal_cache = decal_cache
+        cache_key = (vert_block, index_block, prim_block_idx, projection_key)
+        cached = decal_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        comp_cache = getattr(self, '_shadow_component_cache', None)
+        if comp_cache is None:
+            comp_cache = {}
+            self._shadow_component_cache = comp_cache
+        comp_key = (vert_block, index_block, prim_block_idx)
+        components = comp_cache.get(comp_key)
+        if components is None:
+            components = _connected_primitive_components(
+                len(vertex_buffer['positions']), index_buffer, prim_block,
+            )
+            comp_cache[comp_key] = components
+        decals = project_indexed_shadow_decals(
+            vertex_buffer['positions'],
+            vertex_buffer['uvs'],
+            index_buffer,
+            prim_block,
+            direction,
+            plane_y,
+            components=components,
+        )
+        if len(decal_cache) >= _SHADOW_DECAL_CACHE_LIMIT:
+            decal_cache.clear()
+        decal_cache[cache_key] = decals
+        return decals
 
     def _normal_buffer(self, frame_info, vertex_buffer, index_buffer, prim_block):
         key = (frame_info['vertBlock'], frame_info['indexBlock'], frame_info['primBlock'])

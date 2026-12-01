@@ -51,6 +51,7 @@ from OpenGL.GL import (
     GL_SRC_ALPHA,
     GL_SRGB8,
     GL_SRGB8_ALPHA8,
+    GL_STATIC_DRAW,
     GL_TEXTURE0,
     GL_TEXTURE_2D,
     GL_TEXTURE_MAG_FILTER,
@@ -109,6 +110,7 @@ from OpenGL.GL import (
     glUniform1f,
     glUniform1i,
     glUniform2f,
+    glUniform4f,
     glUniformMatrix4fv,
     glUseProgram,
     glVertexAttribPointer,
@@ -225,6 +227,7 @@ layout(location = 1) in vec4 a_color;
 layout(location = 2) in vec2 a_texcoord;
 
 uniform mat4 u_mvp;
+uniform vec4 u_tint;
 
 out vec4 v_color;
 out vec2 v_texcoord;
@@ -232,7 +235,7 @@ out vec2 v_texcoord;
 void main()
 {
     gl_Position = u_mvp * vec4(a_position, 1.0);
-    v_color = a_color;
+    v_color = a_color * u_tint;
     v_texcoord = a_texcoord;
 }
 """
@@ -321,6 +324,25 @@ void main()
 """
 
 
+class _TransformPush:
+    """Zero-generator context manager for :meth:`TransformStack.pushed`."""
+
+    __slots__ = ("_stack",)
+
+    def __init__(self, stack):
+        self._stack = stack
+
+    def __enter__(self):
+        stack = self._stack
+        stack._stack.append(stack.model.copy())
+        return stack
+
+    def __exit__(self, _exc_type, _exc, _tb):
+        stack = self._stack
+        stack.model = stack._stack.pop()
+        return False
+
+
 class TransformStack:
     """Explicit column-vector scene transform stack."""
 
@@ -335,6 +357,7 @@ class TransformStack:
         )
         self._stack = []
         self._normal_cache = {}
+        self._push_guard = _TransformPush(self)
 
     @property
     def mvp(self):
@@ -359,21 +382,26 @@ class TransformStack:
         self.model = SC4Matrix.identity()
 
     def translate(self, x, y, z):
-        self.model = self.model @ SC4Matrix.translate(x, y, z)
+        if x == 0.0 and y == 0.0 and z == 0.0:
+            return
+        m = self.model
+        m[:, 3] = m[:, 0] * x + m[:, 1] * y + m[:, 2] * z + m[:, 3]
 
     def scale(self, x, y, z):
-        self.model = self.model @ SC4Matrix.scale(x, y, z)
+        if x == 1.0 and y == 1.0 and z == 1.0:
+            return
+        m = self.model
+        m[:, 0] *= x
+        m[:, 1] *= y
+        m[:, 2] *= z
 
     def rotate(self, degrees, x, y, z):
+        if degrees == 0.0:
+            return
         self.model = self.model @ _cached_rotation(degrees, x, y, z)
 
-    @contextmanager
     def pushed(self):
-        self._stack.append(self.model.copy())
-        try:
-            yield self
-        finally:
-            self.model = self._stack.pop()
+        return self._push_guard
 
     def unproject(self, window_x, window_y, window_z, viewport):
         """Map device-pixel window coordinates back into object coordinates."""
@@ -497,6 +525,7 @@ class PrimitiveRenderer:
             compileShader(PRIMITIVE_FRAGMENT_SHADER, GL_FRAGMENT_SHADER),
         )
         self._mvp_location = glGetUniformLocation(self.program, "u_mvp")
+        self._tint_location = glGetUniformLocation(self.program, "u_tint")
         self._texture_location = glGetUniformLocation(self.program, "u_texture")
         self._texture_mode_location = glGetUniformLocation(self.program, "u_texture_mode")
         self._fade_mode_location = glGetUniformLocation(self.program, "u_fade_mode")
@@ -559,6 +588,7 @@ class PrimitiveRenderer:
         glUseProgram(self.program)
         matrix = numpy.ascontiguousarray(mvp, dtype=numpy.float32)
         glUniformMatrix4fv(self._mvp_location, 1, GL_TRUE, matrix)
+        glUniform4f(self._tint_location, 1.0, 1.0, 1.0, 1.0)
         glUniform1i(self._texture_location, 0)
         if texture_mode is None:
             texture_mode = 1 if texture else 0
@@ -577,6 +607,81 @@ class PrimitiveRenderer:
         glBindTexture(GL_TEXTURE_2D, int(texture or 0))
         glBindSampler(0, int(sampler or 0))
         glDrawArrays(mode, 0, count)
+        glBindSampler(0, 0)
+        glBindVertexArray(0)
+        glUseProgram(0)
+
+    def create_static_quad_batch(self, quads, uv_quads=None):
+        """Upload a static set of textured quads into a dedicated VAO/VBO.
+
+        Returns ``(vao, vbo, vertex_count)`` with white per-vertex colors so
+        the caller can re-tint via ``u_tint`` without rebuilding the buffer.
+        """
+        quads = numpy.asarray(quads, dtype=numpy.float32)
+        if quads.size == 0:
+            return None
+        quads = quads.reshape(-1, 4, 3)
+        order = numpy.asarray((0, 1, 2, 0, 2, 3), dtype=numpy.intp)
+        positions = quads[:, order, :].reshape(-1, 3)
+        count = len(positions)
+        colors = numpy.ones((count, 4), dtype=numpy.float32)
+        if uv_quads is None:
+            uvs = numpy.zeros((count, 2), dtype=numpy.float32)
+        else:
+            uv_quads = numpy.asarray(uv_quads, dtype=numpy.float32).reshape(-1, 4, 2)
+            uvs = uv_quads[:, order, :].reshape(-1, 2)
+        vertices = numpy.ascontiguousarray(
+            numpy.column_stack((positions, colors, uvs)), dtype=numpy.float32,
+        )
+        vao = int(glGenVertexArrays(1))
+        vbo = int(glGenBuffers(1))
+        glBindVertexArray(vao)
+        glBindBuffer(GL_ARRAY_BUFFER, vbo)
+        glBufferData(GL_ARRAY_BUFFER, vertices.nbytes, vertices, GL_STATIC_DRAW)
+        stride = self._FLOATS_PER_VERTEX * 4
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(0))
+        glEnableVertexAttribArray(1)
+        glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(12))
+        glEnableVertexAttribArray(2)
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(28))
+        glBindVertexArray(0)
+        glBindBuffer(GL_ARRAY_BUFFER, 0)
+        return (vao, vbo, count)
+
+    def release_static_batch(self, batch):
+        if not batch:
+            return
+        vao, vbo, _count = batch
+        if vbo:
+            glDeleteBuffers(1, [vbo])
+        if vao:
+            glDeleteVertexArrays(1, [vao])
+
+    def draw_static_batches(self, mode, batches, mvp, *, tint=(1.0, 1.0, 1.0, 1.0),
+                            sampler=0, texture_mode=1):
+        """Draw a sequence of ``(texture, (vao, vbo, count))`` static batches."""
+        if not batches:
+            return
+        glUseProgram(self.program)
+        matrix = numpy.ascontiguousarray(mvp, dtype=numpy.float32)
+        glUniformMatrix4fv(self._mvp_location, 1, GL_TRUE, matrix)
+        glUniform4f(
+            self._tint_location,
+            float(tint[0]), float(tint[1]), float(tint[2]), float(tint[3]),
+        )
+        glUniform1i(self._texture_location, 0)
+        glUniform1i(self._texture_mode_location, int(texture_mode))
+        glUniform1i(self._fade_mode_location, 0)
+        glActiveTexture(GL_TEXTURE0)
+        glBindSampler(0, int(sampler or 0))
+        for texture, batch in batches:
+            if not batch:
+                continue
+            vao, _vbo, count = batch
+            glBindTexture(GL_TEXTURE_2D, int(texture or 0))
+            glBindVertexArray(vao)
+            glDrawArrays(mode, 0, count)
         glBindSampler(0, 0)
         glBindVertexArray(0)
         glUseProgram(0)

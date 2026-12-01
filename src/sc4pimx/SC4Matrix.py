@@ -7,40 +7,43 @@ import math
 
 import numpy
 
+_IDENTITY_F64 = numpy.identity(4, dtype=numpy.float64)
+_IDENTITY_F64.setflags(write=False)
+
 
 def identity():
-    return numpy.identity(4, dtype=numpy.float64)
+    return _IDENTITY_F64.copy()
 
 
 def translate(x, y, z):
-    m = identity()
+    m = _IDENTITY_F64.copy()
     m[0, 3], m[1, 3], m[2, 3] = x, y, z
     return m
 
 
 def scale(x, y, z):
-    m = identity()
+    m = _IDENTITY_F64.copy()
     m[0, 0], m[1, 1], m[2, 2] = x, y, z
     return m
 
 
 def rotate_x(degrees):
     c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
-    m = identity()
+    m = _IDENTITY_F64.copy()
     m[1, 1], m[1, 2], m[2, 1], m[2, 2] = c, -s, s, c
     return m
 
 
 def rotate_y(degrees):
     c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
-    m = identity()
+    m = _IDENTITY_F64.copy()
     m[0, 0], m[0, 2], m[2, 0], m[2, 2] = c, s, -s, c
     return m
 
 
 def rotate_z(degrees):
     c, s = math.cos(math.radians(degrees)), math.sin(math.radians(degrees))
-    m = identity()
+    m = _IDENTITY_F64.copy()
     m[0, 0], m[0, 1], m[1, 0], m[1, 1] = c, -s, s, c
     return m
 
@@ -50,12 +53,12 @@ def rotate(degrees, x, y, z):
     axis = numpy.asarray((x, y, z), dtype=numpy.float64)
     length = numpy.linalg.norm(axis)
     if length <= 1.0e-12:
-        return identity()
+        return _IDENTITY_F64.copy()
     x, y, z = axis / length
     c = math.cos(math.radians(degrees))
     s = math.sin(math.radians(degrees))
     t = 1.0 - c
-    m = identity()
+    m = _IDENTITY_F64.copy()
     m[0, 0] = t * x * x + c
     m[0, 1] = t * x * y - s * z
     m[0, 2] = t * x * z + s * y
@@ -69,7 +72,7 @@ def rotate(degrees, x, y, z):
 
 
 def ortho(left, right, bottom, top, near, far):
-    m = identity()
+    m = _IDENTITY_F64.copy()
     m[0, 0] = 2.0 / (right - left)
     m[1, 1] = 2.0 / (top - bottom)
     m[2, 2] = -2.0 / (far - near)

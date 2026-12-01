@@ -4,25 +4,41 @@ import math
 import numpy
 from OpenGL.GL import (
     GL_FRAGMENT_SHADER,
+    GL_INVALID_INDEX,
     GL_LINK_STATUS,
+    GL_STREAM_DRAW,
     GL_TRUE,
+    GL_UNIFORM_BUFFER,
     GL_VERTEX_SHADER,
+    glBindBuffer,
+    glBindBufferBase,
     glBindVertexArray,
+    glBufferData,
+    glBufferSubData,
+    glDeleteBuffers,
     glDeleteProgram,
     glDeleteVertexArrays,
+    glGenBuffers,
     glGenVertexArrays,
     glGetProgramInfoLog,
     glGetProgramiv,
+    glGetUniformBlockIndex,
     glGetUniformLocation,
     glUniform1f,
     glUniform1i,
     glUniform3f,
     glUniform4f,
+    glUniformBlockBinding,
     glUniformMatrix3fv,
     glUniformMatrix4fv,
     glUseProgram,
 )
 from OpenGL.GL.shaders import compileProgram, compileShader
+
+# OpenGL 3.3 guarantees GL_MAX_UNIFORM_BLOCK_SIZE >= 16384 bytes (256 mat4s).
+MAX_S3D_INSTANCES = 256
+_INSTANCE_UBO_BINDING = 0
+_INSTANCE_UBO_BYTES = MAX_S3D_INSTANCES * 16 * 4
 
 
 def _compile_program(*shaders):
@@ -87,20 +103,18 @@ layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_texcoord;
 
 uniform mat4 u_mvp;
-uniform mat3 u_normal_matrix;
 uniform int u_instanced;
-uniform mat4 u_instance_mvp[32];
-uniform mat3 u_instance_normal[32];
+
+layout(std140, row_major) uniform InstanceTransforms {
+    mat4 u_instance_mvp[256];
+};
 
 out vec2 v_texcoord;
-out vec3 v_normal;
 
 void main(void)
 {
     mat4 model_mvp = u_instanced != 0 ? u_instance_mvp[gl_InstanceID] : u_mvp;
-    mat3 model_normal = u_instanced != 0 ? u_instance_normal[gl_InstanceID] : u_normal_matrix;
     v_texcoord = a_texcoord;
-    v_normal = normalize(model_normal * a_normal);
     gl_Position = model_mvp * vec4(a_position, 1.0);
 }
 """
@@ -127,7 +141,6 @@ uniform float u_alpha_threshold;
 uniform int u_textured;
 
 in vec2 v_texcoord;
-in vec3 v_normal;
 out vec4 out_color;
 
 bool alpha_passes(float alpha)
@@ -176,6 +189,17 @@ void main(void)
 """
 
 
+def _create_instance_ubo(program):
+    block_index = glGetUniformBlockIndex(program, 'InstanceTransforms')
+    if block_index != GL_INVALID_INDEX:
+        glUniformBlockBinding(program, block_index, _INSTANCE_UBO_BINDING)
+    ubo = int(glGenBuffers(1))
+    glBindBuffer(GL_UNIFORM_BUFFER, ubo)
+    glBufferData(GL_UNIFORM_BUFFER, _INSTANCE_UBO_BYTES, None, GL_STREAM_DRAW)
+    glBindBuffer(GL_UNIFORM_BUFFER, 0)
+    return ubo
+
+
 class SC4LightingProgram:
     """Small wrapper around the S3D preview lighting shader."""
 
@@ -201,20 +225,26 @@ class SC4LightingProgram:
             'prelit': glGetUniformLocation(self.program, 'u_prelit'),
             'emissive': glGetUniformLocation(self.program, 'u_emissive'),
             'mvp': glGetUniformLocation(self.program, 'u_mvp'),
-            'normal_matrix': glGetUniformLocation(self.program, 'u_normal_matrix'),
             'instanced': glGetUniformLocation(self.program, 'u_instanced'),
-            'instance_mvp': glGetUniformLocation(self.program, 'u_instance_mvp[0]'),
-            'instance_normal': glGetUniformLocation(self.program, 'u_instance_normal[0]'),
             'alpha_func': glGetUniformLocation(self.program, 'u_alpha_func'),
             'alpha_threshold': glGetUniformLocation(self.program, 'u_alpha_threshold'),
             'textured': glGetUniformLocation(self.program, 'u_textured'),
         }
+        self._instance_ubo = _create_instance_ubo(self.program)
         # Identity of the lighting_state dict whose values are currently
         # uploaded. Uniforms persist in the program object, so when the same
         # (cached, immutable) dict comes back the ~12 lighting uploads are
         # skipped — with per-exemplar states deduped to a handful of shared
         # dicts this drops lighting uploads from per-mesh to per-transition.
         self._current_lighting = None
+        self._bound = False
+        self._instanced_mode = None
+        self._material_state = None
+
+    def _use(self):
+        if not self._bound:
+            glUseProgram(self.program)
+            self._bound = True
 
     def _set_lighting(self, lighting_state):
         if lighting_state is self._current_lighting:
@@ -241,41 +271,59 @@ class SC4LightingProgram:
         )
         glUniform1f(self._uniforms['prelit'], 1.0 if lighting_state.get('prelit') else 0.0)
 
-    def bind(self, lighting_state, mvp, normal_matrix):
-        glUseProgram(self.program)
+    def bind(self, lighting_state, mvp, normal_matrix=None):
+        self._use()
         self._set_lighting(lighting_state)
-        glUniform1i(self._uniforms['instanced'], 0)
+        if self._instanced_mode != 0:
+            glUniform1i(self._uniforms['instanced'], 0)
+            self._instanced_mode = 0
         self._upload_explicit_matrices(mvp, normal_matrix)
 
-    def bind_instanced(self, lighting_state, mvps, normal_matrices):
-        """Bind lighting plus up to 32 per-instance transforms."""
-        if not mvps or len(mvps) != len(normal_matrices) or len(mvps) > 32:
-            raise ValueError('S3D instance batch must contain 1..32 matching transforms')
-        self.bind(lighting_state, mvps[0], normal_matrices[0])
-        glUniform1i(self._uniforms['instanced'], 1)
+    def bind_instanced(self, lighting_state, mvps, normal_matrices=None):
+        """Bind lighting plus up to MAX_S3D_INSTANCES per-instance transforms."""
+        count = len(mvps)
+        if count == 0 or count > MAX_S3D_INSTANCES:
+            raise ValueError(
+                f'S3D instance batch must contain 1..{MAX_S3D_INSTANCES} transforms'
+            )
+        if normal_matrices is not None and len(normal_matrices) != count:
+            raise ValueError(
+                f'S3D instance batch must contain 1..{MAX_S3D_INSTANCES} matching transforms'
+            )
+        self._use()
+        self._set_lighting(lighting_state)
+        if self._instanced_mode != 1:
+            glUniform1i(self._uniforms['instanced'], 1)
+            self._instanced_mode = 1
         mvp_data = numpy.ascontiguousarray(mvps, dtype=numpy.float32)
-        normal_data = numpy.ascontiguousarray(normal_matrices, dtype=numpy.float32)
-        glUniformMatrix4fv(self._uniforms['instance_mvp'], len(mvps), GL_TRUE, mvp_data)
-        glUniformMatrix3fv(self._uniforms['instance_normal'], len(normal_matrices), GL_TRUE, normal_data)
+        glBindBufferBase(GL_UNIFORM_BUFFER, _INSTANCE_UBO_BINDING, self._instance_ubo)
+        glBufferSubData(GL_UNIFORM_BUFFER, 0, mvp_data.nbytes, mvp_data)
 
     def set_material(self, alpha_func=7, alpha_threshold=0.0, textured=True,
                      emissive=False):
-        glUniform1i(self._uniforms['alpha_func'], int(alpha_func))
-        glUniform1f(self._uniforms['alpha_threshold'], float(alpha_threshold))
-        glUniform1i(self._uniforms['textured'], 1 if textured else 0)
-        glUniform1f(self._uniforms['emissive'], 1.0 if emissive else 0.0)
+        state = (int(alpha_func), float(alpha_threshold), 1 if textured else 0, 1.0 if emissive else 0.0)
+        if state == self._material_state:
+            return
+        self._material_state = state
+        glUniform1i(self._uniforms['alpha_func'], state[0])
+        glUniform1f(self._uniforms['alpha_threshold'], state[1])
+        glUniform1i(self._uniforms['textured'], state[2])
+        glUniform1f(self._uniforms['emissive'], state[3])
 
-    def _upload_explicit_matrices(self, mvp, normal_matrix):
+    def _upload_explicit_matrices(self, mvp, normal_matrix=None):
         """Upload caller-computed math matrices (row-major -> transpose=GL_TRUE)."""
         mvp = numpy.ascontiguousarray(mvp, dtype=numpy.float32)
         glUniformMatrix4fv(self._uniforms['mvp'], 1, GL_TRUE, mvp)
-        normal_matrix = numpy.ascontiguousarray(normal_matrix, dtype=numpy.float32)
-        glUniformMatrix3fv(self._uniforms['normal_matrix'], 1, GL_TRUE, normal_matrix)
 
     def unbind(self):
+        self._bound = False
         glUseProgram(0)
 
     def release_gl(self):
+        self._bound = False
+        if getattr(self, '_instance_ubo', 0):
+            glDeleteBuffers(1, [self._instance_ubo])
+            self._instance_ubo = 0
         if self.program:
             glDeleteProgram(self.program)
             self.program = 0
@@ -293,7 +341,10 @@ layout(location = 2) in vec2 a_texcoord;
 
 uniform mat4 u_mvp;
 uniform int u_instanced;
-uniform mat4 u_instance_mvp[32];
+
+layout(std140, row_major) uniform InstanceTransforms {
+    mat4 u_instance_mvp[256];
+};
 
 out vec2 v_texcoord;
 
@@ -373,44 +424,74 @@ class SC4ShadowProgram:
             'texture': glGetUniformLocation(self.program, 'u_texture'),
             'mvp': glGetUniformLocation(self.program, 'u_mvp'),
             'instanced': glGetUniformLocation(self.program, 'u_instanced'),
-            'instance_mvp': glGetUniformLocation(self.program, 'u_instance_mvp[0]'),
             'alpha_func': glGetUniformLocation(self.program, 'u_alpha_func'),
             'alpha_threshold': glGetUniformLocation(self.program, 'u_alpha_threshold'),
             'textured': glGetUniformLocation(self.program, 'u_textured'),
             'uv_bounds': glGetUniformLocation(self.program, 'u_uv_bounds'),
         }
+        self._instance_ubo = _create_instance_ubo(self.program)
         self._texture_initialized = False
+        self._bound = False
+        self._instanced_mode = None
+        self._material_state = None
+        self._uv_bounds_state = None
 
-    def bind(self, lighting_state, mvp, normal_matrix=None):
-        glUseProgram(self.program)
+    def _use(self):
+        if not self._bound:
+            glUseProgram(self.program)
+            self._bound = True
         if not self._texture_initialized:
             self._texture_initialized = True
             glUniform1i(self._uniforms['texture'], 0)
-        glUniform1i(self._uniforms['instanced'], 0)
+
+    def bind(self, lighting_state, mvp, normal_matrix=None):
+        self._use()
+        if self._instanced_mode != 0:
+            glUniform1i(self._uniforms['instanced'], 0)
+            self._instanced_mode = 0
         mvp = numpy.ascontiguousarray(mvp, dtype=numpy.float32)
         glUniformMatrix4fv(self._uniforms['mvp'], 1, GL_TRUE, mvp)
 
     def bind_instanced(self, lighting_state, mvps, normal_matrices=None):
-        if not mvps or len(mvps) > 32:
-            raise ValueError('shadow instance batch must contain 1..32 transforms')
-        self.bind(lighting_state, mvps[0])
-        glUniform1i(self._uniforms['instanced'], 1)
+        count = len(mvps)
+        if count == 0 or count > MAX_S3D_INSTANCES:
+            raise ValueError(
+                f'shadow instance batch must contain 1..{MAX_S3D_INSTANCES} transforms'
+            )
+        self._use()
+        if self._instanced_mode != 1:
+            glUniform1i(self._uniforms['instanced'], 1)
+            self._instanced_mode = 1
         mvp_data = numpy.ascontiguousarray(mvps, dtype=numpy.float32)
-        glUniformMatrix4fv(self._uniforms['instance_mvp'], len(mvps), GL_TRUE, mvp_data)
+        glBindBufferBase(GL_UNIFORM_BUFFER, _INSTANCE_UBO_BINDING, self._instance_ubo)
+        glBufferSubData(GL_UNIFORM_BUFFER, 0, mvp_data.nbytes, mvp_data)
 
     def set_material(self, alpha_func=7, alpha_threshold=0.0, textured=True,
                      emissive=False):
-        glUniform1i(self._uniforms['alpha_func'], int(alpha_func))
-        glUniform1f(self._uniforms['alpha_threshold'], float(alpha_threshold))
-        glUniform1i(self._uniforms['textured'], 1 if textured else 0)
+        state = (int(alpha_func), float(alpha_threshold), 1 if textured else 0)
+        if state == self._material_state:
+            return
+        self._material_state = state
+        glUniform1i(self._uniforms['alpha_func'], state[0])
+        glUniform1f(self._uniforms['alpha_threshold'], state[1])
+        glUniform1i(self._uniforms['textured'], state[2])
 
     def set_uv_bounds(self, bounds):
-        glUniform4f(self._uniforms['uv_bounds'], *map(float, bounds))
+        state = (float(bounds[0]), float(bounds[1]), float(bounds[2]), float(bounds[3]))
+        if state == self._uv_bounds_state:
+            return
+        self._uv_bounds_state = state
+        glUniform4f(self._uniforms['uv_bounds'], state[0], state[1], state[2], state[3])
 
     def unbind(self):
+        self._bound = False
         glUseProgram(0)
 
     def release_gl(self):
+        self._bound = False
+        if getattr(self, '_instance_ubo', 0):
+            glDeleteBuffers(1, [self._instance_ubo])
+            self._instance_ubo = 0
         if self.program:
             glDeleteProgram(self.program)
             self.program = 0

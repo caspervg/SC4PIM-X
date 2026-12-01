@@ -162,20 +162,33 @@ def ToUnsigned(val):
     return int(val) & 0xFFFFFFFF
 
 
+_TILE_SCALE = 1.0 / 1048576.0
+_COORD_SCALE = 16.0 / 1048576.0
+
+
 def ToTile(val):
     # Reinterpret the 32-bit value as signed. The input may be a signed
     # difference of raw coordinates (e.g. values[6] - centre), so mask into
-    # the unsigned range before packing, matching Python 2 overflow masking.
+    # the unsigned range before sign-extending, matching Python 2 overflow masking.
     try:
         masked = int(val) & 0xFFFFFFFF
-        return float(struct.unpack("<i", struct.pack("<I", masked))[0]) / float(1048576)
+        if masked >= 0x80000000:
+            masked -= 0x100000000
+        return masked * _TILE_SCALE
     except Exception:
         logger.exception("Failed to convert value to tile coordinate: %r (%s)", val, type(val).__name__)
         raise
 
 
 def ToCoord(val):
-    return ToTile(val) * 16.0
+    try:
+        masked = int(val) & 0xFFFFFFFF
+        if masked >= 0x80000000:
+            masked -= 0x100000000
+        return masked * _COORD_SCALE
+    except Exception:
+        logger.exception("Failed to convert value to coordinate: %r (%s)", val, type(val).__name__)
+        raise
 
 
 def getText(nodelist):

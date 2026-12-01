@@ -1,5 +1,6 @@
 """SC4 lot preview and editor with 2D/3D rendering."""
 
+import functools
 import logging
 import math
 import os
@@ -64,6 +65,7 @@ from .LotTextures import PREVIEW_ZOOM, load_lot_texture
 from .paths import background_path
 from .S3DShaders import (
     DAY_PRESET,
+    MAX_S3D_INSTANCES,
     NIGHT_PRESET,
     SC4LightingProgram,
     SC4ShadowProgram,
@@ -678,6 +680,25 @@ class LEInspectorPanel(wx.Panel):
         for rot, btn in self.rotButtons.items():
             btn.SetValue(rot == rotation)
         self.editor.SetSelectionRotation(rotation)
+
+
+@functools.lru_cache(maxsize=64)
+def _rotate_shadow_dir_y(dx, dy, dz, local_yaw):
+    """Rotate a world shadow direction into a caster's local Y-rotated frame."""
+    angle = math.radians(-float(local_yaw))
+    c = math.cos(angle)
+    s = math.sin(angle)
+    return (
+        round(c * dx + s * dz, 6),
+        round(dy, 6),
+        round(-s * dx + c * dz, 6),
+    )
+
+
+@functools.lru_cache(maxsize=32)
+def _cached_rotate_y3(degrees):
+    """Cached 3x3 Y-axis rotation matrix (treat as immutable)."""
+    return SC4Matrix.rotate_y(float(degrees))[0:3, 0:3]
 
 
 class LotEditorWin(wx.Frame):
@@ -1950,21 +1971,41 @@ class LotEditorWin(wx.Frame):
         detail_threshold = {"low": 3, "medium": 2, "high": 1}.get(self.contextDetail, 2)
         if self.zoom3D < detail_threshold:
             return
-        ambient = build_context_ambient_mesh(
-            self._context_scene,
-            getattr(self, "_animation_frame_time", time.monotonic()),
+        frame_time = getattr(self, "_animation_frame_time", time.monotonic())
+        time_bucket = int(frame_time * 30.0)
+        lighting_state = self._lot_lighting_state(None)
+        profile = getattr(self, "lightingProfile", None)
+        ambient_key = (
+            id(self._context_scene),
+            time_bucket,
             self.contextTraffic,
             self.contextPedestrians,
+            id(lighting_state),
+            id(profile),
         )
+        cached_ambient = getattr(self, "_context_ambient_cache", None)
+        if cached_ambient is not None and cached_ambient[0] == ambient_key:
+            ambient, lit = cached_ambient[1], cached_ambient[2]
+        else:
+            ambient = build_context_ambient_mesh(
+                self._context_scene,
+                frame_time,
+                self.contextTraffic,
+                self.contextPedestrians,
+            )
+            if not len(ambient.vertices):
+                self._context_ambient_cache = (ambient_key, ambient, None)
+                return
+            lit = light_context_vertices(
+                ambient.vertices,
+                ambient.normals,
+                lighting_state,
+                profile,
+            )
+            self._context_ambient_cache = (ambient_key, ambient, lit)
         if not len(ambient.vertices):
             return
         self._context_ambient_mesh = ambient
-        lit = light_context_vertices(
-            ambient.vertices,
-            ambient.normals,
-            self._lot_lighting_state(None),
-            getattr(self, "lightingProfile", None),
-        )
         glEnable(GL_DEPTH_TEST)
         glDepthMask(GL_TRUE)
         fade = self._context_fade()
@@ -2106,11 +2147,15 @@ class LotEditorWin(wx.Frame):
     def _viewer_is_temporally_active(self, viewer):
         if self.showInactiveProps or viewer is None:
             return True
+        exemplar = getattr(viewer, "lighting_exemplar", None)
+        if exemplar is None:
+            return True
         # A two-state ("semiseasonal") prop switches to its dormant state 1
         # model when out of season rather than disappearing, so it is always
         # rendered; only single-state timed props vanish when inactive.
         state_count = getattr(viewer, "stateCount", len(getattr(viewer, "viewingData", None) or []))
-        exemplar = getattr(viewer, "lighting_exemplar", None)
+        if state_count >= 2:
+            return True
         state = self._temporal_state_for_exemplar(exemplar)
         return not timer_hides_prop(state, state_count)
 
@@ -5194,72 +5239,138 @@ class LotEditorWin(wx.Frame):
         """Batch coplanar 3D lot tiles by texture."""
         self._draw_tile_batches(records, bAlpha, (*self._lot_environment_light(), 1.0), three_d=True)
 
+    def _release_tile_batch_cache(self):
+        cache = getattr(self, "_tile_batch_cache", None)
+        if not cache:
+            return
+        primitives = getattr(getattr(self.glCanvas2D, "renderer", None), "primitives", None)
+        for _sig, batches in cache.values():
+            if primitives is not None:
+                for _texture, batch in batches:
+                    primitives.release_static_batch(batch)
+        cache.clear()
+
+    def _tile_batch_signature(self, records, zoom, three_d, bAlpha):
+        textures = self.textures
+        entries = []
+        for record in records:
+            tex_id = record[3]
+            tex_entry = textures.get(tex_id)
+            if tex_entry is None:
+                continue
+            try:
+                tex_name = gl_texture_name(tex_entry[0][zoom])
+            except Exception:
+                continue
+            entries.append((record[0], record[1], record[2], tex_name))
+        return (zoom, three_d, bAlpha, self.lotSizeXOffset, self.lotSizeYOffset, tuple(entries))
+
     def _draw_tile_batches(self, records, bAlpha, tint, three_d):
         if not records:
             return
         zoom = min(self.zoom3D if three_d else self.zoom2D, 4)
-        sampler = self.glCanvas2D.renderer.samplers.get(
+        renderer = self.glCanvas2D.renderer
+        sampler = renderer.samplers.get(
             GL_NEAREST,
             GL_NEAREST,
             GL_REPEAT,
             GL_REPEAT,
         )
-        # Reordering opaque tiles is always safe. Alpha tiles are safe when no
-        # two occupy the same cell; overlapping overlays retain source order.
-        cells = [(record[0], record[1]) for record in records]
-        can_reorder = not bAlpha or len(cells) == len(set(cells))
-        groups = []
-        by_texture = {}
-        for record in records:
-            x, y, flag, tex_id = record[:4]
-            try:
-                texture = self.textures[tex_id][0][zoom]
-            except Exception:
-                continue
-            key = gl_texture_name(texture)
-            if can_reorder:
-                group = by_texture.get(key)
-                if group is None:
+        primitives = renderer.primitives
+        cache = getattr(self, "_tile_batch_cache", None)
+        if cache is None:
+            cache = {}
+            self._tile_batch_cache = cache
+            if hasattr(renderer, "register"):
+                class _TileCacheCleaner:
+                    def __init__(self, owner_ref):
+                        self._owner_ref = owner_ref
+
+                    def release_gl(self):
+                        owner = self._owner_ref()
+                        if owner is not None:
+                            owner._release_tile_batch_cache()
+
+                import weakref
+                renderer.register(_TileCacheCleaner(weakref.ref(self)))
+
+        if records is getattr(self, "texBases", None):
+            slot = ("base", three_d, bAlpha)
+        elif records is getattr(self, "texOverlays", None):
+            slot = ("overlay", three_d, bAlpha)
+        else:
+            slot = ("other", three_d, bAlpha)
+
+        sig = self._tile_batch_signature(records, zoom, three_d, bAlpha)
+        cached = cache.get(slot)
+        if cached is not None and cached[0] == sig:
+            static_batches = cached[1]
+        else:
+            if cached is not None:
+                for _tex, old_batch in cached[1]:
+                    primitives.release_static_batch(old_batch)
+            # Reordering opaque tiles is always safe. Alpha tiles are safe when no
+            # two occupy the same cell; overlapping overlays retain source order.
+            cells = [(record[0], record[1]) for record in records]
+            can_reorder = not bAlpha or len(cells) == len(set(cells))
+            groups = []
+            by_texture = {}
+            for record in records:
+                x, y, flag, tex_id = record[:4]
+                try:
+                    texture = self.textures[tex_id][0][zoom]
+                except Exception:
+                    continue
+                key = gl_texture_name(texture)
+                if can_reorder:
+                    group = by_texture.get(key)
+                    if group is None:
+                        group = [texture, [], []]
+                        by_texture[key] = group
+                        groups.append(group)
+                elif groups and gl_texture_name(groups[-1][0]) == key:
+                    group = groups[-1]
+                else:
                     group = [texture, [], []]
-                    by_texture[key] = group
                     groups.append(group)
-            elif groups and gl_texture_name(groups[-1][0]) == key:
-                group = groups[-1]
-            else:
-                group = [texture, [], []]
-                groups.append(group)
-            offset_x = x * 16 - self.lotSizeXOffset
-            offset_y = y * 16 - self.lotSizeYOffset
-            if three_d:
-                points = (
-                    (offset_x, 0, offset_y + 16),
-                    (offset_x, 0, offset_y),
-                    (offset_x + 16, 0, offset_y),
-                    (offset_x + 16, 0, offset_y + 16),
-                )
-            else:
-                points = (
-                    (offset_x, offset_y + 16, 0),
-                    (offset_x, offset_y, 0),
-                    (offset_x + 16, offset_y, 0),
-                    (offset_x + 16, offset_y + 16, 0),
-                )
-            group[1].append(points)
-            group[2].append(texture_coords_for_flag(flag))
+                offset_x = x * 16 - self.lotSizeXOffset
+                offset_y = y * 16 - self.lotSizeYOffset
+                if three_d:
+                    points = (
+                        (offset_x, 0, offset_y + 16),
+                        (offset_x, 0, offset_y),
+                        (offset_x + 16, 0, offset_y),
+                        (offset_x + 16, 0, offset_y + 16),
+                    )
+                else:
+                    points = (
+                        (offset_x, offset_y + 16, 0),
+                        (offset_x, offset_y, 0),
+                        (offset_x + 16, offset_y, 0),
+                        (offset_x + 16, offset_y + 16, 0),
+                    )
+                group[1].append(points)
+                group[2].append(texture_coords_for_flag(flag))
+            static_batches = []
+            for texture, quads, uv_quads in groups:
+                batch = primitives.create_static_quad_batch(quads, uv_quads)
+                if batch is not None:
+                    static_batches.append((texture, batch))
+            cache[slot] = (sig, static_batches)
+
         if bAlpha:
             glEnable(GL_BLEND)
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         else:
             glDisable(GL_BLEND)
-        for texture, quads, uv_quads in groups:
-            self.glCanvas2D.renderer.primitives.quad_batch(
-                quads,
-                self._render_context.mvp,
-                color=tint,
-                uv_quads=uv_quads,
-                texture=texture,
-                sampler=sampler,
-            )
+        primitives.draw_static_batches(
+            GL_TRIANGLES,
+            static_batches,
+            self._render_context.mvp,
+            tint=tint,
+            sampler=sampler,
+            texture_mode=1,
+        )
 
     def DrawHighLight(self, minx, miny, maxx, maxy, color=(1, 0, 0)):
         offsetX = -self.lotSizeXOffset
@@ -5783,58 +5894,131 @@ class LotEditorWin(wx.Frame):
     def _flush_model_batches(self, batches):
         if not batches:
             return
+        prog = self._ensure_s3d_shader_program()
+        frame_time = getattr(self, "_animation_frame_time", None)
+        cache = getattr(self, "_frame_sc4model_cache", None)
         # Group same lighting_state dicts together: the shader only re-uploads
         # its lighting uniforms when handed a different dict, and there are at
         # most four distinct ones per frame (kind x prelit).
         ordered = sorted(batches.items(), key=lambda item: id(item[1][0]))
-        for (mesh, _prelit), batch in ordered:
-            lighting_state, mvps, normals = batch
-            for start in range(0, len(mvps), 32):
-                mesh.draw_instanced(
-                    self.s3DTexturesHolder,
-                    self._ensure_s3d_shader_program(),
-                    lighting_state,
-                    mvps[start : start + 32],
-                    normals[start : start + 32],
-                    frame_time=getattr(self, "_animation_frame_time", None),
-                )
+        try:
+            for (mesh, _prelit), batch in ordered:
+                lighting_state, mvps, normals, translated = batch
+                if translated and cache is not None:
+                    coords = numpy.asarray(translated, dtype=numpy.float32)
+                    t_mvps = numpy.broadcast_to(cache["main_base_mvp"], (len(coords), 4, 4)).copy()
+                    t_mvps[:, :, 3] = coords @ cache["scene_mvp_t"] + cache["scene_mvp_c3"]
+                    for start in range(0, len(t_mvps), MAX_S3D_INSTANCES):
+                        mesh.draw_instanced(
+                            self.s3DTexturesHolder,
+                            prog,
+                            lighting_state,
+                            t_mvps[start : start + MAX_S3D_INSTANCES],
+                            None,
+                            frame_time=frame_time,
+                            keep_bound=True,
+                        )
+                if mvps:
+                    for start in range(0, len(mvps), MAX_S3D_INSTANCES):
+                        mesh.draw_instanced(
+                            self.s3DTexturesHolder,
+                            prog,
+                            lighting_state,
+                            mvps[start : start + MAX_S3D_INSTANCES],
+                            normals[start : start + MAX_S3D_INSTANCES],
+                            frame_time=frame_time,
+                            keep_bound=True,
+                        )
+        finally:
+            prog.unbind()
         batches.clear()
 
     def _flush_shadow_batches(self, batches):
-        """Instanced flush for the shadow pass: one bind + upload per mesh per
-        chunk of 32 casters instead of a full program/uniform/texture setup
-        per prop."""
+        """Instanced flush for the shadow pass: one bind + UBO upload per mesh
+        per chunk of up to MAX_S3D_INSTANCES casters."""
         if not batches:
             return
         prog = self._ensure_shadow_program()
-        for (mesh, shadow_projection), mvps in list(batches.items()):
-            for start in range(0, len(mvps), 32):
-                chunk = mvps[start : start + 32]
-                mesh.draw_instanced(
-                    self.s3DTexturesHolder,
-                    prog,
-                    None,
-                    chunk,
-                    [None] * len(chunk),
-                    shadow=True,
-                    shadow_projection=shadow_projection,
-                    frame_time=getattr(self, "_animation_frame_time", None),
-                )
+        frame_time = getattr(self, "_animation_frame_time", None)
+        cache = getattr(self, "_frame_sc4model_cache", None)
+        try:
+            for (mesh, shadow_projection), batch in list(batches.items()):
+                direct_mvps, translated = batch
+                if translated and cache is not None:
+                    coords = numpy.asarray(translated, dtype=numpy.float32)
+                    t_mvps = numpy.broadcast_to(cache["shadow_base_mvp"], (len(coords), 4, 4)).copy()
+                    t_mvps[:, :, 3] = coords @ cache["scene_mvp_t"] + cache["scene_mvp_c3"]
+                    for start in range(0, len(t_mvps), MAX_S3D_INSTANCES):
+                        mesh.draw_instanced(
+                            self.s3DTexturesHolder,
+                            prog,
+                            None,
+                            t_mvps[start : start + MAX_S3D_INSTANCES],
+                            None,
+                            shadow=True,
+                            shadow_projection=shadow_projection,
+                            frame_time=frame_time,
+                            keep_bound=True,
+                        )
+                if direct_mvps:
+                    for start in range(0, len(direct_mvps), MAX_S3D_INSTANCES):
+                        mesh.draw_instanced(
+                            self.s3DTexturesHolder,
+                            prog,
+                            None,
+                            direct_mvps[start : start + MAX_S3D_INSTANCES],
+                            None,
+                            shadow=True,
+                            shadow_projection=shadow_projection,
+                            frame_time=frame_time,
+                            keep_bound=True,
+                        )
+        finally:
+            prog.unbind()
         batches.clear()
 
-    def _submit_s3d_model(self, mesh, shader_program, lighting_state, batches, shadow=False, shadow_projection=None):
+    def _submit_s3d_model(
+        self,
+        mesh,
+        shader_program,
+        lighting_state,
+        batches,
+        shadow=False,
+        shadow_projection=None,
+        translated_pos=None,
+    ):
         if shadow:
             # Shadow order is irrelevant because every caster contributes to
             # one stencil coverage mask, so batch repeated meshes freely. The
             # shadow shader has no normal input or normal-matrix inverse.
             if batches is not None:
-                batches.setdefault((mesh, shadow_projection), []).append(self._render_context.mvp)
+                key = (mesh, shadow_projection)
+                batch = batches.get(key)
+                if batch is None:
+                    batch = [[], []]
+                    batches[key] = batch
+                if translated_pos is not None:
+                    batch[1].append(translated_pos)
+                else:
+                    batch[0].append(self._render_context.mvp)
                 return
+            if translated_pos is not None:
+                cache = self._frame_sc4model_cache
+                tx, ty, tz = translated_pos
+                mvp = cache["shadow_base_mvp"].copy()
+                mvp[:, 3] = (
+                    cache["scene_mvp_c0"] * tx
+                    + cache["scene_mvp_c1"] * ty
+                    + cache["scene_mvp_c2"] * tz
+                    + cache["scene_mvp_c3"]
+                )
+            else:
+                mvp = self._render_context.mvp
             mesh.draw(
                 self.s3DTexturesHolder,
                 shader_program,
                 lighting_state,
-                self._render_context.mvp,
+                mvp,
                 None,
                 shadow=True,
                 shadow_projection=shadow_projection,
@@ -5856,21 +6040,38 @@ class LotEditorWin(wx.Frame):
             key = (mesh, bool(lighting_state.get("prelit")))
             batch = batches.get(key)
             if batch is None:
-                batch = [lighting_state, [], []]
+                batch = [lighting_state, [], [], []]
                 batches[key] = batch
-            # mvp is a fresh product per access and the cached normal matrix
-            # is immutable by convention, so neither needs a defensive copy.
-            batch[1].append(self._render_context.mvp)
-            batch[2].append(self._render_context.normal_matrix)
+            if translated_pos is not None:
+                batch[3].append(translated_pos)
+            else:
+                # mvp is a fresh product per access and the cached normal matrix
+                # is immutable by convention, so neither needs a defensive copy.
+                batch[1].append(self._render_context.mvp)
+                batch[2].append(self._render_context.normal_matrix)
             return
         if batches is not None:
             self._flush_model_batches(batches)
+        if translated_pos is not None:
+            cache = self._frame_sc4model_cache
+            tx, ty, tz = translated_pos
+            mvp = cache["main_base_mvp"].copy()
+            mvp[:, 3] = (
+                cache["scene_mvp_c0"] * tx
+                + cache["scene_mvp_c1"] * ty
+                + cache["scene_mvp_c2"] * tz
+                + cache["scene_mvp_c3"]
+            )
+            normal_mat = None
+        else:
+            mvp = self._render_context.mvp
+            normal_mat = self._render_context.normal_matrix
         mesh.draw(
             self.s3DTexturesHolder,
             shader_program,
             lighting_state,
-            self._render_context.mvp,
-            self._render_context.normal_matrix,
+            mvp,
+            normal_mat,
             frame_time=getattr(self, "_animation_frame_time", None),
         )
 
@@ -5887,6 +6088,7 @@ class LotEditorWin(wx.Frame):
         shadow=False,
         shadow_direction=None,
         shadow_origin_y=0.0,
+        anchor=None,
     ):
         if viewZoom is None:
             viewZoom = zoom
@@ -5907,7 +6109,7 @@ class LotEditorWin(wx.Frame):
         # Two-state props with a Prop Time of Day / simulator-date schedule swap
         # to their dormant state 1 model when out of window, matching the game's
         # cSC4PropOccupant timer mask, instead of disappearing.
-        if state_idx == 0:
+        if state_idx == 0 and state_count >= 2:
             temporal = self._temporal_state_for_exemplar(getattr(resource, "lighting_exemplar", None))
             state_idx = timer_state_index(temporal, state_count)
         shader_program = self._ensure_shadow_program() if shadow else self._ensure_s3d_shader_program()
@@ -5928,7 +6130,7 @@ class LotEditorWin(wx.Frame):
         if state_models is not None and state_idx < len(state_models):
             members = state_models[state_idx]
         else:
-            members = [(resource.viewingData[state_idx], None)]
+            members = ((resource.viewingData[state_idx], None),)
         for model, raw_offset in members:
             if raw_offset is None:
                 offset = rtk
@@ -5947,6 +6149,7 @@ class LotEditorWin(wx.Frame):
                 shadow=shadow,
                 shadow_direction=shadow_direction,
                 shadow_origin_y=shadow_origin_y,
+                anchor=anchor,
             )
         return
 
@@ -5964,6 +6167,7 @@ class LotEditorWin(wx.Frame):
         shadow=False,
         shadow_direction=None,
         shadow_origin_y=0.0,
+        anchor=None,
     ):
         render = self._render_context
 
@@ -5971,10 +6175,8 @@ class LotEditorWin(wx.Frame):
             if not shadow:
                 return None
             direction = shadow_direction or self._shadow_light_dir()
-            inverse_yaw = SC4Matrix.rotate_y(-local_yaw)[0:3, 0:3]
-            local_direction = inverse_yaw @ numpy.asarray(direction, dtype=numpy.float64)
             return (
-                tuple(round(float(value), 6) for value in local_direction),
+                _rotate_shadow_dir_y(float(direction[0]), float(direction[1]), float(direction[2]), local_yaw),
                 round(-float(shadow_origin_y + member_y), 6),
             )
 
@@ -5983,54 +6185,74 @@ class LotEditorWin(wx.Frame):
             #   rotate(-a) @ translate(o) @ rotate(a) @ rotate(-rot2D)
             # = translate(R_y(-a) @ o) @ rotate(-rot2D)
             # where a is a multiple of 90 degrees, so rotating the offset is a
-            # component swizzle. Two matrix ops per prop instead of four.
-            a = [180, -90, 0, 90][rotFlag]
+            # component swizzle.
             ox, oy, oz = offset
-            if a == 180:
-                ox, oz = -ox, -oz
-            elif a == 90:
-                ox, oz = -oz, ox
-            elif a == -90:
-                ox, oz = oz, -ox
-            with render.pushed():
-                render.translate(ox, oy, oz)
-                # Ordinary SC4 shadows are view-locked. In that mode the
-                # camera-baked RKT1 carrier follows the current view and its
-                # -view transform cancels the lot camera turn, exactly as in
-                # FindModelTransform.
-                #
-                # The optional world-fixed mode is different: its light does
-                # not turn with the camera. Swapping to another baked RKT1
-                # texture as the lot rotates would therefore change the
-                # silhouette/projector for an otherwise unchanged object. Use
-                # the rotation-0 carrier frame in that mode and let the outer
-                # lot camera rotate the completed ground shadow normally.
-                shadow_locked = bool(getattr(self, "shadowLockToView", True))
-                view_yaw = -rot2D if not shadow or shadow_locked else 0.0
-                render.rotate(view_yaw, 0, 1, 0)
-                projector_yaw = view_yaw
-                if shadow:
-                    render.rotate(self.SHADOW_PROJECTOR_YAW, 0, 1, 0)
-                    projector_yaw += self.SHADOW_PROJECTOR_YAW
-                # CreateOccupantShadow asks GetModelInstanceID for the chosen
-                # view plus one. That next prerendered view is the texture
-                # counterpart of the fixed -90-degree projector turn. In
-                # world-fixed mode the chosen caster view is the rotation-0
-                # reference, rather than the current camera view.
-                if shadow and not shadow_locked:
-                    lot_rotation = int(round(rot2D / 90.0)) % 4
-                    mesh_rotation = (rot - lot_rotation + 1) % 4
-                else:
-                    mesh_rotation = (rot + 1) % 4 if shadow else rot
+            if ox != 0.0 or oz != 0.0:
+                a = (180, -90, 0, 90)[rotFlag]
+                if a == 180:
+                    ox, oz = -ox, -oz
+                elif a == 90:
+                    ox, oz = -oz, ox
+                elif a == -90:
+                    ox, oz = oz, -ox
+            shadow_locked = bool(getattr(self, "shadowLockToView", True))
+            view_yaw = -rot2D if not shadow or shadow_locked else 0.0
+            projector_yaw = view_yaw + self.SHADOW_PROJECTOR_YAW if shadow else view_yaw
+            if shadow and not shadow_locked:
+                lot_rotation = int(round(rot2D / 90.0)) % 4
+                mesh_rotation = (rot - lot_rotation + 1) % 4
+            else:
+                mesh_rotation = (rot + 1) % 4 if shadow else rot
+            frame_cache = getattr(self, "_frame_sc4model_cache", None)
+            if anchor is not None and frame_cache is not None:
+                ax, ay, az = anchor
                 self._submit_s3d_model(
                     what.s3dMeshes[zoom][mesh_rotation],
                     shader_program,
                     lighting_state,
                     model_batches,
                     shadow=shadow,
-                    shadow_projection=shadow_projection(projector_yaw, offset[1]),
+                    shadow_projection=shadow_projection(projector_yaw, oy),
+                    translated_pos=(ax + ox, ay + oy, az + oz),
                 )
-        elif what.__class__ == SC4Model1MeshPerZoom:
+                return
+            with render.pushed():
+                if anchor is not None:
+                    render.translate(anchor[0] + ox, anchor[1] + oy, anchor[2] + oz)
+                else:
+                    render.translate(ox, oy, oz)
+                render.rotate(view_yaw, 0, 1, 0)
+                if shadow:
+                    render.rotate(self.SHADOW_PROJECTOR_YAW, 0, 1, 0)
+                self._submit_s3d_model(
+                    what.s3dMeshes[zoom][mesh_rotation],
+                    shader_program,
+                    lighting_state,
+                    model_batches,
+                    shadow=shadow,
+                    shadow_projection=shadow_projection(projector_yaw, oy),
+                )
+            return
+        if anchor is not None:
+            with render.pushed():
+                render.translate(anchor[0], anchor[1], anchor[2])
+                self._draw_state_member(
+                    what,
+                    offset,
+                    rot2D,
+                    rot,
+                    rotFlag,
+                    zoom,
+                    shader_program,
+                    lighting_state,
+                    model_batches,
+                    shadow=shadow,
+                    shadow_direction=shadow_direction,
+                    shadow_origin_y=shadow_origin_y,
+                    anchor=None,
+                )
+            return
+        if what.__class__ == SC4Model1MeshPerZoom:
             # RKT3 animation vertices are real world-relative geometry, not
             # camera-baked RKT1 carriers. Rotating only the shadow pass moves
             # distributed animation planes around the prop anchor.
@@ -6054,7 +6276,7 @@ class LotEditorWin(wx.Frame):
             # rotate_y(self.ry) (Draw3D), so cancel it about Y -- Y rotations
             # commute, so right-multiplying by rotate_y(-rot2D) leaves exactly
             # the North-view basis scale @ rotate_x(rx) @ rotate_y(-22.5).
-            base_basis = render.model[0:3, 0:3] @ SC4Matrix.rotate_y(-rot2D)[0:3, 0:3]
+            base_basis = render.model[0:3, 0:3] @ _cached_rotate_y3(-rot2D)
             with render.pushed():
                 # Position only: rotate the overhang offset into the prop frame
                 # with the same sign as the pole path (-rotMapping) so it points
@@ -6075,8 +6297,8 @@ class LotEditorWin(wx.Frame):
                 if shadow:
                     render.model[0:3, 0:3] = (
                         base_basis
-                        @ SC4Matrix.rotate_y(-rotMapping[rotFlag])[0:3, 0:3]
-                        @ SC4Matrix.rotate_y(self.SHADOW_PROJECTOR_YAW)[0:3, 0:3]
+                        @ _cached_rotate_y3(-rotMapping[rotFlag])
+                        @ _cached_rotate_y3(self.SHADOW_PROJECTOR_YAW)
                     )
                     projector_yaw = -rotMapping[rotFlag] + self.SHADOW_PROJECTOR_YAW - rot2D
                 else:
@@ -6133,7 +6355,10 @@ class LotEditorWin(wx.Frame):
         still enter the pass; DrawModel resolves the active state and the ATC
         member is a no-op there. Checking only state 0 dropped those shadows.
         """
-        return any(what.__class__ != ATC for what in viewer.viewingData)
+        for what in viewer.viewingData:
+            if what.__class__ is not ATC:
+                return True
+        return False
 
     def _draw_shadow_pass(self, rot2D, rotation, rotMapping, assetZoom, viewZoom, lotSizeXOver, lotSizeYOver):
         """Stencil a union of projected casters, then darken it exactly once."""
@@ -6144,29 +6369,32 @@ class LotEditorWin(wx.Frame):
         shadow_strength = profile.shadow_strength if profile is not None else self.SHADOW_STRENGTH
         flatten = self._shadow_flatten_matrix()
         shadow_direction = self._shadow_light_dir()
-        render = self._render_context
         shadow_batches = {}
+        half_x = lotSizeXOver * 0.5
+        half_y = lotSizeYOver * 0.5
+        rtk4_offsets = getattr(self, "rtk4Offsets", None)
+        rtk4_get = rtk4_offsets.get if rtk4_offsets else None
+        zero_offset = (0, 0, 0)
 
         def cast(record, viewer):
-            with render.pushed():
-                offsetX = ToCoord(record[3]) - lotSizeXOver / 2
-                offsetZ = ToCoord(record[5]) - lotSizeYOver / 2
-                rtk4 = self.rtk4Offsets.get(record[12], (0, 0, 0))
-                origin_y = ToCoord(record[4])
-                render.translate(offsetX, origin_y, offsetZ)
-                self.DrawModel(
-                    rtk4,
-                    viewer,
-                    rot2D,
-                    (rotation + rotMapping[record[2]]) % 4,
-                    record[2],
-                    assetZoom,
-                    viewZoom,
-                    model_batches=shadow_batches,
-                    shadow=True,
-                    shadow_direction=shadow_direction,
-                    shadow_origin_y=origin_y,
-                )
+            offsetX = ToCoord(record[3]) - half_x
+            origin_y = ToCoord(record[4])
+            offsetZ = ToCoord(record[5]) - half_y
+            rtk4 = rtk4_get(record[12], zero_offset) if rtk4_get is not None else zero_offset
+            self.DrawModel(
+                rtk4,
+                viewer,
+                rot2D,
+                (rotation + rotMapping[record[2]]) % 4,
+                record[2],
+                assetZoom,
+                viewZoom,
+                model_batches=shadow_batches,
+                shadow=True,
+                shadow_direction=shadow_direction,
+                shadow_origin_y=origin_y,
+                anchor=(offsetX, origin_y, offsetZ),
+            )
 
         try:
             # Coverage pass. Alpha-tested S3D fragments still discard in the
@@ -6331,144 +6559,149 @@ class LotEditorWin(wx.Frame):
             self.DrawQuads3D(self._road_edge_records(), True)
 
         glEnable(GL_DEPTH_TEST)
-        rotMapping = [2, 1, 0, 3]
+        rotMapping = (2, 1, 0, 3)
         lotSizeXOver = self.lotSizeXOver
         lotSizeYOver = self.lotSizeYOver
-        # Cast shadows onto the ground before the models so the models occlude
-        # their own shadows. Optional, driven by the 3D "Shadows" layer toggle.
-        if self._is_layer_visible("3d", LAYER_SHADOWS):
-            self._draw_shadow_pass(rot2D, rotation, rotMapping, assetZoom, viewZoom, lotSizeXOver, lotSizeYOver)
-        model_batches = {}
-        if self._is_layer_visible("3d", LAYER_BUILDING):
-            try:
-                if self.buildingViewer[self.currentBuilding] is not None:
-                    with self._render_context.pushed():
-                        offsetX = ToCoord(self.building[3]) - lotSizeXOver / 2
-                        offsetZ = ToCoord(self.building[5]) - lotSizeYOver / 2
-                        offsetY = 0
-                        if self.building[12] in self.rtk4Offsets.keys():
-                            rtk4 = self.rtk4Offsets[self.building[12]]
-                        else:
-                            rtk4 = (0, 0, 0)
-                        self._render_context.translate(
-                            offsetX,
-                            offsetY + ToCoord(self.building[4]),
-                            offsetZ,
-                        )
+        half_x = lotSizeXOver * 0.5
+        half_y = lotSizeYOver * 0.5
+        rtk4_offsets = getattr(self, "rtk4Offsets", None)
+        rtk4_get = rtk4_offsets.get if rtk4_offsets else None
+        zero_offset = (0, 0, 0)
+
+        # Precompute shared SC4Model frame transforms once so each prop/flora
+        # instance only contributes a 3D translation instead of repeating
+        # TransformStack push/translate/rotate/mvp matrix allocations.
+        scene_mvp = self._render_context.mvp
+        scene_mvp_f32 = numpy.ascontiguousarray(scene_mvp, dtype=numpy.float32)
+        view_yaw = -rot2D
+        main_base_mvp = numpy.ascontiguousarray(
+            scene_mvp if view_yaw == 0.0 else (scene_mvp @ SC4Matrix.rotate_y(view_yaw)),
+            dtype=numpy.float32,
+        )
+        shadow_locked = bool(getattr(self, "shadowLockToView", True))
+        shadow_yaw = (-rot2D if shadow_locked else 0.0) + self.SHADOW_PROJECTOR_YAW
+        shadow_base_mvp = numpy.ascontiguousarray(
+            scene_mvp if shadow_yaw == 0.0 else (scene_mvp @ SC4Matrix.rotate_y(shadow_yaw)),
+            dtype=numpy.float32,
+        )
+        self._frame_sc4model_cache = {
+            "scene_mvp_t": numpy.ascontiguousarray(scene_mvp_f32[:, 0:3].T),
+            "scene_mvp_c0": scene_mvp_f32[:, 0],
+            "scene_mvp_c1": scene_mvp_f32[:, 1],
+            "scene_mvp_c2": scene_mvp_f32[:, 2],
+            "scene_mvp_c3": scene_mvp_f32[:, 3],
+            "main_base_mvp": main_base_mvp,
+            "shadow_base_mvp": shadow_base_mvp,
+        }
+        try:
+            # Cast shadows onto the ground before the models so the models occlude
+            # their own shadows. Optional, driven by the 3D "Shadows" layer toggle.
+            if self._is_layer_visible("3d", LAYER_SHADOWS):
+                self._draw_shadow_pass(rot2D, rotation, rotMapping, assetZoom, viewZoom, lotSizeXOver, lotSizeYOver)
+            model_batches = {}
+            if self._is_layer_visible("3d", LAYER_BUILDING):
+                try:
+                    bviewer = self.buildingViewer[self.currentBuilding]
+                    if bviewer is not None:
+                        b = self.building
+                        offsetX = ToCoord(b[3]) - half_x
+                        origin_y = ToCoord(b[4])
+                        offsetZ = ToCoord(b[5]) - half_y
+                        rtk4 = rtk4_get(b[12], zero_offset) if rtk4_get is not None else zero_offset
                         self.DrawModel(
                             rtk4,
-                            self.buildingViewer[self.currentBuilding],
+                            bviewer,
                             rot2D,
-                            (rotation + rotMapping[self.building[2]]) % 4,
-                            self.building[2],
+                            (rotation + rotMapping[b[2]]) % 4,
+                            b[2],
                             assetZoom,
                             viewZoom,
                             model_batches,
+                            anchor=(offsetX, origin_y, offsetZ),
                         )
-            except IndexError:
-                pass
-
-        transparent_atcs = []
-        scene_mvp = self._render_context.mvp
-
-        def defer_atc(record, viewer):
-            x = ToCoord(record[3]) - lotSizeXOver / 2
-            y = ToCoord(record[4])
-            z = ToCoord(record[5]) - lotSizeYOver / 2
-            transparent_atcs.append((_atc_anchor_depth(scene_mvp, x, y, z), record, viewer))
-
-        if self._is_layer_visible("3d", LAYER_PROPS):
-            for prop, propViewer in zip(self.props, self.propViewers):
-                if not self._viewer_is_temporally_active(propViewer):
-                    continue
-                tempViewer = propViewer
-                if tempViewer is None:
-                    tempViewer = self.LEAnimMissing
-                if tempViewer.viewingData == []:
+                except IndexError:
                     pass
-                else:
+
+            transparent_atcs = []
+
+            def defer_atc(record, viewer):
+                x = ToCoord(record[3]) - half_x
+                y = ToCoord(record[4])
+                z = ToCoord(record[5]) - half_y
+                transparent_atcs.append((_atc_anchor_depth(scene_mvp, x, y, z), record, viewer))
+
+            if self._is_layer_visible("3d", LAYER_PROPS):
+                for prop, propViewer in zip(self.props, self.propViewers):
+                    if not self._viewer_is_temporally_active(propViewer):
+                        continue
+                    tempViewer = propViewer
+                    if tempViewer is None:
+                        tempViewer = self.LEAnimMissing
+                    if tempViewer.viewingData == []:
+                        continue
                     what = tempViewer.viewingData[0]
                     if what.__class__ == ATC:
                         defer_atc(prop, tempViewer)
                     else:
-                        with self._render_context.pushed():
-                            offsetX = ToCoord(prop[3]) - lotSizeXOver / 2
-                            offsetZ = ToCoord(prop[5]) - lotSizeYOver / 2
-                            offsetY = 0
-                            if prop[12] in self.rtk4Offsets.keys():
-                                rtk4 = self.rtk4Offsets[prop[12]]
-                            else:
-                                rtk4 = (0, 0, 0)
-                            self._render_context.translate(
-                                offsetX,
-                                offsetY + ToCoord(prop[4]),
-                                offsetZ,
-                            )
-                            self.DrawModel(
-                                rtk4,
-                                tempViewer,
-                                rot2D,
-                                (rotation + rotMapping[prop[2]]) % 4,
-                                prop[2],
-                                assetZoom,
-                                viewZoom,
-                                model_batches,
-                            )
+                        offsetX = ToCoord(prop[3]) - half_x
+                        origin_y = ToCoord(prop[4])
+                        offsetZ = ToCoord(prop[5]) - half_y
+                        rtk4 = rtk4_get(prop[12], zero_offset) if rtk4_get is not None else zero_offset
+                        self.DrawModel(
+                            rtk4,
+                            tempViewer,
+                            rot2D,
+                            (rotation + rotMapping[prop[2]]) % 4,
+                            prop[2],
+                            assetZoom,
+                            viewZoom,
+                            model_batches,
+                            anchor=(offsetX, origin_y, offsetZ),
+                        )
 
-        if self._is_layer_visible("3d", LAYER_FLORA):
-            for prop, propViewer in zip(self.floras, self.floraViewers):
-                if not self._viewer_is_temporally_active(propViewer):
-                    continue
-                tempViewer = propViewer
-                if tempViewer is None:
-                    tempViewer = self.LEAnimMissing
-                if tempViewer.viewingData == []:
-                    pass
-                else:
+            if self._is_layer_visible("3d", LAYER_FLORA):
+                for prop, propViewer in zip(self.floras, self.floraViewers):
+                    if not self._viewer_is_temporally_active(propViewer):
+                        continue
+                    tempViewer = propViewer
+                    if tempViewer is None:
+                        tempViewer = self.LEAnimMissing
+                    if tempViewer.viewingData == []:
+                        continue
                     what = tempViewer.viewingData[0]
                     if what.__class__ == ATC:
                         defer_atc(prop, tempViewer)
                     else:
-                        with self._render_context.pushed():
-                            offsetX = ToCoord(prop[3]) - lotSizeXOver / 2
-                            offsetZ = ToCoord(prop[5]) - lotSizeYOver / 2
-                            offsetY = 0
-                            if prop[12] in self.rtk4Offsets.keys():
-                                rtk4 = self.rtk4Offsets[prop[12]]
-                            else:
-                                rtk4 = (0, 0, 0)
-                            self._render_context.translate(
-                                offsetX,
-                                offsetY + ToCoord(prop[4]),
-                                offsetZ,
-                            )
-                            self.DrawModel(
-                                rtk4,
-                                tempViewer,
-                                rot2D,
-                                (rotation + rotMapping[prop[2]]) % 4,
-                                prop[2],
-                                assetZoom,
-                                viewZoom,
-                                model_batches,
-                            )
+                        offsetX = ToCoord(prop[3]) - half_x
+                        origin_y = ToCoord(prop[4])
+                        offsetZ = ToCoord(prop[5]) - half_y
+                        rtk4 = rtk4_get(prop[12], zero_offset) if rtk4_get is not None else zero_offset
+                        self.DrawModel(
+                            rtk4,
+                            tempViewer,
+                            rot2D,
+                            (rotation + rotMapping[prop[2]]) % 4,
+                            prop[2],
+                            assetZoom,
+                            viewZoom,
+                            model_batches,
+                            anchor=(offsetX, origin_y, offsetZ),
+                        )
 
-        self._flush_model_batches(model_batches)
-        # GL_LEQUAL considers smaller depth nearer, so paint transparent ATCs
-        # from larger (farther) depth to smaller (nearer) depth.
-        for _, prop, propViewer in sorted(transparent_atcs, key=lambda item: item[0], reverse=True):
-            with self._render_context.pushed():
-                offsetX = ToCoord(prop[3]) - lotSizeXOver / 2
-                offsetZ = ToCoord(prop[5]) - lotSizeYOver / 2
-                offsetY = 0
-                if prop[12] in self.rtk4Offsets.keys():
-                    rtk4 = self.rtk4Offsets[prop[12]]
-                else:
-                    rtk4 = (0, 0, 0)
-                self._render_context.translate(offsetX, offsetY + ToCoord(prop[4]), offsetZ)
-                self.DrawModel(
-                    rtk4, propViewer, rot2D, (rotation + rotMapping[prop[2]]) % 4, prop[2], assetZoom, viewZoom
-                )
+            self._flush_model_batches(model_batches)
+            # GL_LEQUAL considers smaller depth nearer, so paint transparent ATCs
+            # from larger (farther) depth to smaller (nearer) depth.
+            for _, prop, propViewer in sorted(transparent_atcs, key=lambda item: item[0], reverse=True):
+                with self._render_context.pushed():
+                    offsetX = ToCoord(prop[3]) - half_x
+                    offsetZ = ToCoord(prop[5]) - half_y
+                    rtk4 = rtk4_get(prop[12], zero_offset) if rtk4_get is not None else zero_offset
+                    self._render_context.translate(offsetX, ToCoord(prop[4]), offsetZ)
+                    self.DrawModel(
+                        rtk4, propViewer, rot2D, (rotation + rotMapping[prop[2]]) % 4, prop[2], assetZoom, viewZoom
+                    )
+        finally:
+            self._frame_sc4model_cache = None
 
         if self.modeDisplay & MODE_TE_ONLY and self._is_layer_visible("3d", LAYER_SC4PATHS):
             # Final overlay pass: keep the rendered scene, but discard its
