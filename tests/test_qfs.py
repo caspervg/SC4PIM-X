@@ -155,3 +155,44 @@ def test_qfs_backend_attribute_and_native_dispatch(monkeypatch):
     assert QFS.decode(bytearray(b"in")) == b"decoded"
     assert QFS.encode(bytearray(b"out")) == b"encoded"
     assert calls == [("decode", b"in"), ("encode", b"out")]
+
+
+@pytest.mark.skipif(QFS._native_qfs is None, reason="native Rust QFS extension not installed")
+def test_rust_and_python_qfs_byte_for_byte_parity():
+    """Verify Rust and pure-Python QFS codecs agree byte-for-byte on encode, decode, and errors."""
+    rng = random.Random(0x5C4F00D)
+    payloads = [
+        b"",
+        b"x",
+        b"xy",
+        b"xyz",
+        b"wxyz",
+        b"A" * 2048,
+        b"SC4PIM-X" * 4096,
+        bytes((i * 17) & 0xFF for i in range(1025)),
+        (b"0123456789ABCDEF" * 1025)[:16385],
+        (b"long-window-" * 12000)[:131073],
+    ]
+    for _ in range(100):
+        size = rng.randrange(0, 4096)
+        payloads.append(bytes(rng.randrange(256) for _ in range(size)))
+
+    for payload in payloads:
+        py_enc = QFS._encode(payload)
+        rs_enc = QFS._native_qfs.encode(payload)
+        assert rs_enc == py_enc
+        assert QFS._native_qfs.decode(py_enc) == payload
+        assert QFS._decode(rs_enc) == payload
+
+    for bad in (
+        b"",
+        b"\x10",
+        b"\x10\xfa\x00\x00\x00\xfc",
+        b"\x10\xfb\x00\x00\x01",
+        b"\x10\xfb\x00\x00\x04\xe0abc",
+        b"\x10\xfb\x00\x00\x04\x00\x00\xfc",
+        b"\x10\xfb\x00\x00\x04\xfc",
+        b"\x11\xfb\x00\x00\x00\x00\x00",
+    ):
+        assert QFS._native_qfs.decode(bad) is None
+        assert QFS._decode(bad) is None

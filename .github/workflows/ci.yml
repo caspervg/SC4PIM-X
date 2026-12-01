@@ -29,6 +29,19 @@ jobs:
       - name: Sync environment
         run: uv sync --python 3.12 --group dev
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test Rust QFS crate
+        run: cargo test --manifest-path rust/sc4pimx_qfs/Cargo.toml
+
+      - name: Build and install native Rust QFS extension
+        shell: bash
+        run: |
+          uvx maturin build --release --manifest-path rust/sc4pimx_qfs/Cargo.toml --out dist-qfs
+          uv pip install --force-reinstall dist-qfs/*.whl
+          uv run --python 3.12 python -c "from sc4pimx import QFS; assert QFS.QFS_BACKEND == 'rust', QFS.QFS_BACKEND"
+
       - name: Compile check
         run: uv run --python 3.12 python -m compileall -q src/sc4pimx
 
