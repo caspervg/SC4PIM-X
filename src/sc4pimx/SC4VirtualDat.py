@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import wx
 
 from .dat_cache import DatFileCache, serialize_entries
-from .paths import data_file_path, image_db_path, sc4path_thumb_path
+from .paths import data_file_path, image_db_dir, image_db_path, sc4path_thumb_dir, sc4path_thumb_path
 from .SC4DataFunctions import (
     DuplicateProp,
     FinalizeCategory,
@@ -38,6 +38,17 @@ def format_tgi(tgi):
     if not tgi:
         return '<unknown TGI>'
     return '0x%08X 0x%08X 0x%08X' % tuple(tgi)
+
+
+def _existing_filenames(directory):
+    """Return a normalized set of filenames inside *directory* via one scandir."""
+    try:
+        with os.scandir(directory) as it:
+            if os.name == 'nt':
+                return {entry.name.lower() for entry in it}
+            return {entry.name for entry in it}
+    except OSError:
+        return set()
 
 
 class VirtualDat(object):
@@ -617,11 +628,15 @@ class VirtualDat(object):
                            ', '.join(self.problem_files()[:10]))
 
         FinalizeCategory(self.rootCategory)
+        img_dir = image_db_dir()
+        existing_images = _existing_filenames(img_dir)
+        img_dir_str = str(img_dir)
+        is_nt = os.name == 'nt'
         self.missing_pictures = []
         for model_index, s3d in enumerate(self.standardModels, 1):
-            file_name = str(image_db_path('%s-%s.jpg' % (hex2str(s3d.sc4Model.GID), hex2str(s3d.sc4Model.IID))))
-            if not os.path.exists(file_name):
-                self.missing_pictures.append((file_name, s3d))
+            base_name = '%s-%s.jpg' % (hex2str(s3d.sc4Model.GID), hex2str(s3d.sc4Model.IID))
+            if (base_name.lower() if is_nt else base_name) not in existing_images:
+                self.missing_pictures.append((os.path.join(img_dir_str, base_name), s3d))
             if batch_size and model_index % batch_size == 0:
                 yield
         # otherModels covers animated S3Ds and RKT0/3/4 references that the
@@ -632,9 +647,9 @@ class VirtualDat(object):
             iid = getattr(model.sc4Model, 'IID', None)
             if gid is None or iid is None:
                 continue
-            file_name = str(image_db_path('%s-%s.jpg' % (hex2str(gid), hex2str(iid))))
-            if not os.path.exists(file_name):
-                self.missing_pictures.append((file_name, model))
+            base_name = '%s-%s.jpg' % (hex2str(gid), hex2str(iid))
+            if (base_name.lower() if is_nt else base_name) not in existing_images:
+                self.missing_pictures.append((os.path.join(img_dir_str, base_name), model))
             if batch_size and model_index % batch_size == 0:
                 yield
         # ATCs (animated overlay textures) have no GL geometry to render, so
@@ -644,20 +659,22 @@ class VirtualDat(object):
             atc = atc_proxy.sc4Model
             if atc is None or atc.entry is None:
                 continue
-            file_name = str(image_db_path('%s-%s.jpg' % (hex2str(atc.tgi[1]), hex2str(atc.tgi[2]))))
-            if not os.path.exists(file_name):
-                self.missing_atc_pictures.append((file_name, atc))
+            base_name = '%s-%s.jpg' % (hex2str(atc.tgi[1]), hex2str(atc.tgi[2]))
+            if (base_name.lower() if is_nt else base_name) not in existing_images:
+                self.missing_atc_pictures.append((os.path.join(img_dir_str, base_name), atc))
             if batch_size and atc_index % batch_size == 0:
                 yield
         # SC4Paths get picker-grid thumbnails rendered the same way: collect
         # every entry here and let _load_finalize parse them, populate the
         # metadata table, and render PNGs for the ones missing from the cache.
         self.sc4path_entries = list_sc4path_entries(self)
-        self.missing_sc4path_pictures = [
-            (str(sc4path_thumb_path(item.iid)), item)
-            for item in self.sc4path_entries
-            if not sc4path_thumb_path(item.iid).exists()
-        ]
+        path_thumb_dir = sc4path_thumb_dir()
+        existing_path_thumbs = _existing_filenames(path_thumb_dir)
+        self.missing_sc4path_pictures = []
+        for item in self.sc4path_entries:
+            p = sc4path_thumb_path(item.iid)
+            if (p.name.lower() if is_nt else p.name) not in existing_path_thumbs:
+                self.missing_sc4path_pictures.append((str(p), item))
         self.sc4path_metadata = {}
         logger.debug(
             'Finalized virtual DAT in %.3fs: %d standard models, %d other models, %d textures, %d missing pictures, %d missing ATC pictures',

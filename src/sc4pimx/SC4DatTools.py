@@ -786,11 +786,18 @@ def BuildSortedFilesList(folder, bRecurse=True):
     return fileNames
 
 
+_INDEX_STRUCT = struct.Struct('<IIIII')
+_DIR_STRUCT = struct.Struct('<IIII')
+_HEADER_STRUCT = struct.Struct('<ii12xIIiIIIiii')
+_EAGER_TYPES = frozenset((1697917002, 87304289, 2289530369))
+_DIR_TGI = (3899334383, 3899334383, 678108931)
+
+
 class SC4Entry():
 
     def __init__(self, buffer, idx, fileName):
         try:
-            t, g, i, self.fileLocation, self.filesize = struct.unpack('<IIIII', buffer)
+            t, g, i, self.fileLocation, self.filesize = _INDEX_STRUCT.unpack(buffer)
             self.compressed = False
             self.dirty = False
             # Tri-state override consulted by Maj(): None means "keep whatever
@@ -802,18 +809,46 @@ class SC4Entry():
             self.order = idx
             self.initialFileLocation = self.fileLocation
             self.lenContent = self.filesize
-            self.order = idx
-            self.TGI = {'t': t,'g': g,'i': i}
             self.tgi = (t, g, i)
             self.rawContent = None
-            self.dateCreated = int(time.time())
-            self.dateUpdated = int(time.time())
+            now = int(time.time())
+            self.dateCreated = now
+            self.dateUpdated = now
         except Exception as exc:
             # Logged as debug only; the caller logs a single warning per file.
             logger.debug('Unreadable entry %s in %s: %s', idx, fileName, exc)
             raise
 
         return
+
+    @classmethod
+    def _from_unpacked(cls, t, g, i, fileLocation, filesize, raw_slice, idx, fileName, date_updated):
+        entry = cls.__new__(cls)
+        entry.fileLocation = fileLocation
+        entry.filesize = filesize
+        entry.compressed = False
+        entry.dirty = False
+        entry.compressOnSave = None
+        entry.fileName = fileName
+        entry.buffer = raw_slice
+        entry.order = idx
+        entry.initialFileLocation = fileLocation
+        entry.lenContent = filesize
+        entry.tgi = (t, g, i)
+        entry.rawContent = None
+        entry.dateCreated = date_updated
+        entry.dateUpdated = date_updated
+        return entry
+
+    @property
+    def TGI(self):
+        t, g, i = self.tgi
+        return {'t': t, 'g': g, 'i': i}
+
+    @TGI.setter
+    def TGI(self, value):
+        if isinstance(value, dict):
+            self.tgi = (value['t'], value['g'], value['i'])
 
     def read_file(self, sc4, readWhole=True, decompress=False):
         if self.rawContent is not None:
@@ -903,80 +938,82 @@ class DatFile():
             if dlg:
                 dlg.LogError('Not a valid SC4 file : %s' % self.fileName)
             raise IOError
-        self.header = self.header[0:48] + b'\x00' * 12 + self.header[48 + 12:96]
-        header = io.BytesIO(self.header)
-        header.read(4)
+        self.header = self.header[0:48] + b'\x00' * 12 + self.header[60:96]
         try:
-            self.fileVersionMajor = struct.unpack('<i', header.read(4))[0]
-            self.fileVersionMinor = struct.unpack('<i', header.read(4))[0]
-            header.read(12)
-            self.dateCreated = struct.unpack('<I', header.read(4))[0]
-            self.dateUpdated = struct.unpack('<I', header.read(4))[0]
-            self.indexRecordType = struct.unpack('<i', header.read(4))[0]
+            (
+                self.fileVersionMajor,
+                self.fileVersionMinor,
+                self.dateCreated,
+                self.dateUpdated,
+                self.indexRecordType,
+                self.indexRecordEntryCount,
+                self.indexRecordPosition,
+                self.indexRecordLength,
+                self.holeRecordEntryCount,
+                self.holeRecordPosition,
+                self.holeRecordLength,
+            ) = _HEADER_STRUCT.unpack_from(self.header, 4)
             self.dateLastAccess = os.stat(self.fileName)[-2]
-            self.indexRecordEntryCount = struct.unpack('<i', header.read(4))[0]
-            self.indexRecordPosition = struct.unpack('<i', header.read(4))[0]
-            self.indexRecordLength = struct.unpack('<i', header.read(4))[0]
-            self.holeRecordEntryCount = struct.unpack('<i', header.read(4))[0]
-            self.holeRecordPosition = struct.unpack('<i', header.read(4))[0]
-            self.holeRecordLength = struct.unpack('<i', header.read(4))[0]
         except struct.error:
             if dlg:
                 dlg.LogError('Undecodable file : %s' % self.fileName)
             raise IOError
 
-        header.close()
-
     def ReadEntries(self, bOnlyCohort, dlg, lowerRam):
         # NB: no wx calls here -- this runs inside background worker threads.
         self.sc4.seek(self.indexRecordPosition)
-        header = io.BytesIO(self.sc4.read(self.indexRecordLength))
+        count = self.indexRecordEntryCount
+        raw_index = self.sc4.read(self.indexRecordLength)
+        expected_bytes = count * 20
+        if len(raw_index) < expected_bytes:
+            raise struct.error('Truncated DBPF index table')
+        index_view = raw_index[:expected_bytes]
         dirEntry = None
         dictEntries = {}
-        compressedIncluded = False
-        try:
-            entries = list(map(lambda idx: SC4Entry(header.read(20), idx, self.fileName), range(self.indexRecordEntryCount)))
-        except Exception:
-            raise
+        entries_append = self.entries.append
+        to_be_read = []
+        to_be_read_append = to_be_read.append
+        from_unpacked = SC4Entry._from_unpacked
+        file_name = self.fileName
+        date_updated = self.dateLastAccess
+        eager_types = _EAGER_TYPES
+        dir_tgi = _DIR_TGI
 
-        dirEntries = list(filter(lambda ent: ent.IsItThisTGI((3899334383, 3899334383, 678108931)), entries))
-        if dirEntries != []:
-            dirEntry = dirEntries[-1]
-        for entry in entries:
-            try:
-                if dlg:
-                    dlg.Increment()
-                if entry.tgi in dictEntries:
-                    continue
-                else:
-                    self.entries.append(entry)
-                    entry.dateUpdated = self.dateLastAccess
-                    dictEntries[entry.tgi] = entry
-                    continue
-            except IOError:
-                if dlg:
-                    dlg.LogError('Undecodable entry index %d in %s' % (entry.order, self.fileName))
+        for idx, (t, g, i, loc, size) in enumerate(_INDEX_STRUCT.iter_unpack(index_view)):
+            if dlg:
+                dlg.Increment()
+            tgi = (t, g, i)
+            if tgi == dir_tgi:
+                entry = from_unpacked(
+                    t, g, i, loc, size, index_view[idx * 20 : idx * 20 + 20], idx, file_name, date_updated
+                )
+                dirEntry = entry
+                if tgi not in dictEntries:
+                    entries_append(entry)
+                    dictEntries[tgi] = entry
+                continue
+            if tgi in dictEntries:
+                continue
+            entry = from_unpacked(
+                t, g, i, loc, size, index_view[idx * 20 : idx * 20 + 20], idx, file_name, date_updated
+            )
+            entries_append(entry)
+            dictEntries[tgi] = entry
+            if t in eager_types:
+                to_be_read_append(entry)
 
-        header.close()
         if dirEntry is not None:
             dirEntry.read_file(self.sc4, True, True)
-            nbrCompressedEntries = dirEntry.filesize // 16
-            for idx in range(nbrCompressedEntries):
-                subBuf = dirEntry.rawContent[idx * 16:idx * 16 + 16]
-                t, g, i, lenUncompressed = struct.unpack('<IIII', subBuf[0:0 + 16])
-                try:
-                    dictEntries[t, g, i].lenContent = lenUncompressed
-                    dictEntries[t, g, i].compressed = True
-                    continue
-                except KeyError:
-                    pass
+            dir_bytes = (dirEntry.filesize // 16) * 16
+            for t, g, i, lenUncompressed in _DIR_STRUCT.iter_unpack(dirEntry.rawContent[:dir_bytes]):
+                target = dictEntries.get((t, g, i))
+                if target is not None:
+                    target.lenContent = lenUncompressed
+                    target.compressed = True
 
-        toBeRead = list(filter(lambda entry: entry.tgi[0] == 1697917002 or entry.tgi[0] == 87304289 or entry.tgi[0] == 2289530369, self.entries))
-        temp = list(map(lambda entry: entry.read_file(self.sc4, True, True), toBeRead))
-        del temp
-        del toBeRead
-        del entries
-        del dictEntries
+        sc4 = self.sc4
+        for entry in to_be_read:
+            entry.read_file(sc4, True, True)
         self.sc4.close()
         return
 
