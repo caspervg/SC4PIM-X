@@ -9,6 +9,13 @@ from __future__ import annotations
 
 from array import array
 
+try:
+    from . import _qfs_native as _native_qfs
+    QFS_BACKEND = "rust"
+except ImportError:
+    _native_qfs = None
+    QFS_BACKEND = "python"
+
 _MAGIC0 = 0x10
 _MAGIC1 = 0xFB
 _MAGIC = (_MAGIC0 << 8) | _MAGIC1
@@ -35,6 +42,8 @@ def decode(buffer: bytes) -> bytes | None:
     """Decompress a QFS / RefPack stream, returning ``None`` on invalid input."""
 
     try:
+        if _native_qfs is not None:
+            return _native_qfs.decode(bytes(buffer))
         return _decode(buffer)
     except Exception:
         return None
@@ -48,6 +57,8 @@ def encode(buffer: bytes) -> bytes | None:
     """
 
     try:
+        if _native_qfs is not None:
+            return _native_qfs.encode(bytes(buffer))
         return _encode(buffer)
     except Exception:
         return None

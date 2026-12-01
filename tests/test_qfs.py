@@ -133,3 +133,25 @@ def test_malformed_streams_return_none(stream):
 
 def test_oversized_input_returns_none():
     assert QFS.encode(b"\x00" * 0x1000000) is None
+
+
+def test_qfs_backend_attribute_and_native_dispatch(monkeypatch):
+    assert QFS.QFS_BACKEND in ("rust", "python")
+
+    calls = []
+
+    class FakeNative:
+        @staticmethod
+        def decode(buf):
+            calls.append(("decode", buf))
+            return b"decoded"
+
+        @staticmethod
+        def encode(buf):
+            calls.append(("encode", buf))
+            return b"encoded"
+
+    monkeypatch.setattr(QFS, "_native_qfs", FakeNative)
+    assert QFS.decode(bytearray(b"in")) == b"decoded"
+    assert QFS.encode(bytearray(b"out")) == b"encoded"
+    assert calls == [("decode", b"in"), ("encode", b"out")]

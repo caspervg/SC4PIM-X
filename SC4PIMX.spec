@@ -1,4 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
+import importlib.util as _importlib_util
 import os as _os, re as _re, sys as _sys
 
 _ver = _re.search(r'VERSION = "([^"]+)"', open('src/sc4pimx/version.py').read()).group(1)
@@ -65,6 +66,8 @@ hiddenimports = [
     'OpenGL.arrays.strings',
     'OpenGL_accelerate',
 ]
+if _importlib_util.find_spec('sc4pimx._qfs_native') is not None:
+    hiddenimports.append('sc4pimx._qfs_native')
 if _sys.platform == 'win32':
     hiddenimports.append('OpenGL.platform.win32')
 elif _sys.platform == 'darwin':

@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "sc4pimx-qfs"
+version = "0.1.0"
+requires-python = ">=3.11"
+description = "Native Rust QFS / EA RefPack codec for SC4PIM-X"
+
+[tool.maturin]
+module-name = "sc4pimx._qfs_native"
+bindings = "pyo3"
+features = ["extension-module"]

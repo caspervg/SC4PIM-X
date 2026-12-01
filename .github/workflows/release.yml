@@ -95,6 +95,16 @@ jobs:
       - name: Sync build environment
         run: uv sync --python 3.12 --group build
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and install native Rust QFS extension
+        shell: bash
+        run: |
+          uvx maturin build --release --manifest-path rust/sc4pimx_qfs/Cargo.toml --out dist-qfs
+          uv pip install --force-reinstall dist-qfs/*.whl
+          uv run --python 3.12 python -c "from sc4pimx import QFS; assert QFS.QFS_BACKEND == 'rust', QFS.QFS_BACKEND"
+
       - name: Generate SBOM
         shell: bash
         run: uvx --from cyclonedx-bom cyclonedx-py environment .venv --output-format JSON --output-file "${{ matrix.platform.sbom }}"

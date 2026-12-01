@@ -1,0 +1,22 @@
+[package]
+name = "sc4pimx_qfs"
+version = "0.1.0"
+edition = "2021"
+description = "Native Rust QFS / EA RefPack codec for SC4PIM-X"
+
+[lib]
+name = "_qfs_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["abi3-py311"] }
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"
