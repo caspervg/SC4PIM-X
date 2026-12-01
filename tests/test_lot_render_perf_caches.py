@@ -146,10 +146,16 @@ def test_shader_programs_accept_up_to_max_instances_and_skip_redundant_material(
     lighting._instanced_mode = None
     lighting._material_state = None
 
-    batch = numpy.broadcast_to(numpy.identity(4, dtype=numpy.float32), (S3DShaders.MAX_S3D_INSTANCES, 4, 4)).copy()
+    uploaded = []
+    monkeypatch.setattr(S3DShaders, "glBufferSubData", lambda _t, _o, _s, data: uploaded.append(data.copy()))
+
+    # Use a non-symmetric matrix so row-major vs column-major transpose is verified.
+    sample = SC4Matrix.translate(12.0, 34.0, 56.0).astype(numpy.float32)
+    batch = numpy.broadcast_to(sample, (S3DShaders.MAX_S3D_INSTANCES, 4, 4)).copy()
     lighting.bind_instanced(S3DShaders.DAY_PRESET, batch)
     assert "glBindBufferBase" in calls
-    assert "glBufferSubData" in calls
+    assert len(uploaded) == 1
+    assert numpy.array_equal(uploaded[0][0], sample.T)
 
     calls.clear()
     lighting.set_material(alpha_func=4, alpha_threshold=0.5, textured=True, emissive=False)

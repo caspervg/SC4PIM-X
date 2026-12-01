@@ -105,7 +105,7 @@ layout(location = 2) in vec2 a_texcoord;
 uniform mat4 u_mvp;
 uniform int u_instanced;
 
-layout(std140, row_major) uniform InstanceTransforms {
+layout(std140) uniform InstanceTransforms {
     mat4 u_instance_mvp[256];
 };
 
@@ -295,7 +295,9 @@ class SC4LightingProgram:
         if self._instanced_mode != 1:
             glUniform1i(self._uniforms['instanced'], 1)
             self._instanced_mode = 1
-        mvp_data = numpy.ascontiguousarray(mvps, dtype=numpy.float32)
+        mvp_data = numpy.ascontiguousarray(
+            numpy.asarray(mvps, dtype=numpy.float32).transpose(0, 2, 1)
+        )
         glBindBufferBase(GL_UNIFORM_BUFFER, _INSTANCE_UBO_BINDING, self._instance_ubo)
         glBufferSubData(GL_UNIFORM_BUFFER, 0, mvp_data.nbytes, mvp_data)
 
@@ -342,7 +344,7 @@ layout(location = 2) in vec2 a_texcoord;
 uniform mat4 u_mvp;
 uniform int u_instanced;
 
-layout(std140, row_major) uniform InstanceTransforms {
+layout(std140) uniform InstanceTransforms {
     mat4 u_instance_mvp[256];
 };
 
@@ -462,7 +464,9 @@ class SC4ShadowProgram:
         if self._instanced_mode != 1:
             glUniform1i(self._uniforms['instanced'], 1)
             self._instanced_mode = 1
-        mvp_data = numpy.ascontiguousarray(mvps, dtype=numpy.float32)
+        mvp_data = numpy.ascontiguousarray(
+            numpy.asarray(mvps, dtype=numpy.float32).transpose(0, 2, 1)
+        )
         glBindBufferBase(GL_UNIFORM_BUFFER, _INSTANCE_UBO_BINDING, self._instance_ubo)
         glBufferSubData(GL_UNIFORM_BUFFER, 0, mvp_data.nbytes, mvp_data)
 
