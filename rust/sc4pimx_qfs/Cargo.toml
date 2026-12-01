@@ -9,7 +9,7 @@ name = "_qfs_native"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pyo3 = { version = "0.23", features = ["abi3-py311"] }
+pyo3 = { version = "0.25", features = ["abi3-py311"] }
 
 [features]
 default = []
