@@ -6157,12 +6157,52 @@ class MainFrame(wx.Frame):
         if not _env_true('SC4PIM_SAFE_MODE'):
             self.nb.LoadPics(self.virtualDAT)
         self.Bind(wx.EVT_CLOSE, self.OnCloseWindow)
+        self._bind_global_shortcuts()
         self.bLoaded = True
         self._startup_started = False
         self._startup_waiting_for_configuration = False
         self._startup_steps = None
         self._startup_timer = None
         return
+
+    def _bind_global_shortcuts(self):
+        self._shortcut_focus_list_search_id = wx.NewIdRef()
+        self._shortcut_focus_tree_search_id = wx.NewIdRef()
+        self._shortcut_save_tab_id = wx.NewIdRef()
+        self._shortcut_close_tab_id = wx.NewIdRef()
+        self._shortcut_quit_id = wx.NewIdRef()
+        self.Bind(wx.EVT_MENU, self.OnShortcutFocusListSearch, id=self._shortcut_focus_list_search_id)
+        self.Bind(wx.EVT_MENU, self.OnShortcutFocusTreeSearch, id=self._shortcut_focus_tree_search_id)
+        self.Bind(wx.EVT_MENU, self.OnShortcutSaveTab, id=self._shortcut_save_tab_id)
+        self.Bind(wx.EVT_MENU, self.OnShortcutCloseTab, id=self._shortcut_close_tab_id)
+        self.Bind(wx.EVT_MENU, self.OnQuit, id=self._shortcut_quit_id)
+        self.SetAcceleratorTable(wx.AcceleratorTable([
+            (wx.ACCEL_CTRL, ord('F'), int(self._shortcut_focus_list_search_id)),
+            (wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('F'), int(self._shortcut_focus_tree_search_id)),
+            (wx.ACCEL_CTRL, ord('S'), int(self._shortcut_save_tab_id)),
+            (wx.ACCEL_CTRL, ord('W'), int(self._shortcut_close_tab_id)),
+            (wx.ACCEL_CTRL, ord('Q'), int(self._shortcut_quit_id)),
+        ]))
+
+    def OnShortcutFocusListSearch(self, event):
+        if hasattr(self, 'listSearch') and self.listSearch.IsShownOnScreen():
+            self.listSearch.SetFocus()
+            self.listSearch.SelectAll()
+
+    def OnShortcutFocusTreeSearch(self, event):
+        if hasattr(self, 'treeSearch') and self.treeSearch.IsShownOnScreen():
+            self.treeSearch.SetFocus()
+            self.treeSearch.SelectAll()
+
+    def OnShortcutSaveTab(self, event):
+        page = self.nb.GetCurrentPage() if hasattr(self, 'nb') else None
+        if page is not None and hasattr(page, 'OnSaveTab'):
+            page.OnSaveTab(None)
+
+    def OnShortcutCloseTab(self, event):
+        page = self.nb.GetCurrentPage() if hasattr(self, 'nb') else None
+        if page is not None and hasattr(page, 'OnCloseTab'):
+            page.OnCloseTab(None)
 
     def StartStartup(self):
         """Begin configuration and data loading after the frame is visible."""
