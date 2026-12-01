@@ -5551,6 +5551,8 @@ class SC4NoteBook(wx.Notebook):
         self.descriptors = []
         self.Bind(wx.EVT_NOTEBOOK_PAGE_CHANGED, self.OnPageChanged)
         self.Bind(wx.EVT_SET_FOCUS, self.OnFocus)
+        self.Bind(wx.EVT_MIDDLE_DOWN, self.OnMiddleDown)
+        self.Bind(wx.EVT_RIGHT_DOWN, self.OnRightDown)
         self.clipboard = []
         return
 
@@ -5580,6 +5582,54 @@ class SC4NoteBook(wx.Notebook):
         self.RestorePage(self.currentPage)
         event.Skip()
         return
+
+    def _close_tab_at(self, index):
+        if index < 0 or index >= self.GetPageCount():
+            return
+        page = self.GetPage(index)
+        if page is not None and hasattr(page, 'OnCloseTab'):
+            page.OnCloseTab(None)
+
+    def OnMiddleDown(self, event):
+        tab_idx, _flags = self.HitTest(event.GetPosition())
+        if tab_idx != wx.NOT_FOUND:
+            self._close_tab_at(tab_idx)
+            return
+        event.Skip()
+
+    def OnRightDown(self, event):
+        tab_idx, _flags = self.HitTest(event.GetPosition())
+        if tab_idx == wx.NOT_FOUND:
+            event.Skip()
+            return
+        menu = wx.Menu()
+        close_item = menu.Append(wx.ID_ANY, 'Close Tab')
+        close_others_item = menu.Append(wx.ID_ANY, 'Close Other Tabs')
+        close_all_item = menu.Append(wx.ID_ANY, 'Close All Tabs')
+        menu.AppendSeparator()
+        save_all_item = menu.Append(wx.ID_ANY, 'Save All')
+        close_others_item.Enable(self.GetPageCount() > 1)
+        self.Bind(wx.EVT_MENU, lambda _e: self._close_tab_at(tab_idx), close_item)
+        self.Bind(wx.EVT_MENU, lambda _e: self._close_other_tabs(tab_idx), close_others_item)
+        self.Bind(wx.EVT_MENU, lambda _e: self._close_all_tabs(), close_all_item)
+        self.Bind(wx.EVT_MENU, lambda _e: self._save_all_tabs(), save_all_item)
+        self.PopupMenu(menu, event.GetPosition())
+        menu.Destroy()
+
+    def _close_other_tabs(self, keep_idx):
+        for idx in range(self.GetPageCount() - 1, -1, -1):
+            if idx != keep_idx:
+                self._close_tab_at(idx)
+
+    def _close_all_tabs(self):
+        for idx in range(self.GetPageCount() - 1, -1, -1):
+            self._close_tab_at(idx)
+
+    def _save_all_tabs(self):
+        for idx in range(self.GetPageCount()):
+            page = self.GetPage(idx)
+            if page is not None and hasattr(page, 'OnSaveTab'):
+                page.OnSaveTab(None)
 
     def RestorePage(self, newPage):
         self.Freeze()
