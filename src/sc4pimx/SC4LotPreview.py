@@ -3588,6 +3588,10 @@ class LotEditorWin(wx.Frame):
         if event.ShiftDown() and not event.ControlDown() and event.GetKeyCode() in (ord("B"), ord("b")):
             self.OnToggleCityContext(event)
             return True
+        if event.ShiftDown() and not event.ControlDown() and event.GetKeyCode() in (ord("S"), ord("s")):
+            self.OnSetSnap(event)
+            self._request_draw()
+            return True
         if event.ControlDown() and event.ShiftDown() and event.GetKeyCode() in (ord("Z"), ord("z")):
             self.OnRedo(event)
             self._request_draw()

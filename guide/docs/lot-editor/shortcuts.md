@@ -39,7 +39,7 @@ text fields do not block them.
 | `Home` / `End` | Rotate the selection, or pre-rotate in Click-to-Plop mode |
 | `Shift+Home` / `Shift+End` | Group-rotate props or flora around their shared centre |
 | `M` | Mirror a base or overlay texture, or pre-mirror in Click-to-Plop mode |
-| `S` | Turn the snap grid on or off. `Ctrl+Click` the Snap button to set the grid size. |
+| `S` | Turn the snap grid on or off. `Shift+S` or `Ctrl+Click` the Snap button sets the grid size. |
 | `Ctrl+S` | Save the lot |
 | `Esc` | Exit Click-to-Plop mode, or clear the selection |
 | `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` | Undo / Redo |
