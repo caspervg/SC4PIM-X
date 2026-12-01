@@ -6061,11 +6061,14 @@ class MainFrame(wx.Frame):
         self.submenuTreeMenuItem = submenuMenu.Append(wx.ID_ANY, LEXSubmenuTreeMenuItem)
         menuBar.Append(submenuMenu, LEXSubmenuMenuTitle)
         helpMenu = wx.Menu()
+        self.userGuideMenuItem = helpMenu.Append(wx.ID_HELP, 'User Guide...')
+        helpMenu.AppendSeparator()
         self.aboutMenuItem = helpMenu.Append(wx.ID_ABOUT, aboutMenuItem)
         menuBar.Append(helpMenu, helpMenuTitle)
         self.SetMenuBar(menuBar)
         self.Bind(wx.EVT_MENU, self.OnQuit, id=104)
         self.Bind(wx.EVT_MENU, self.OnConfigure, id=201)
+        self.Bind(wx.EVT_MENU, self.OnOpenUserGuide, self.userGuideMenuItem)
         self.Bind(wx.EVT_MENU, self.OnAbout, self.aboutMenuItem)
         self.Bind(wx.EVT_MENU, self.OnShowSubmenuTree, self.submenuTreeMenuItem)
         self.Bind(wx.EVT_MENU, self.OnNewSubmenu, self.newSubmenuMenuItem)
@@ -6329,6 +6332,9 @@ class MainFrame(wx.Frame):
         except Exception:
             logger.exception('Failed to save main window state')
 
+    def OnOpenUserGuide(self, event):
+        wx.LaunchDefaultBrowser('https://caspervg.github.io/SC4PIM-X/')
+
     def OnAbout(self, event):
         import wx.adv
 
@@ -6336,6 +6342,7 @@ class MainFrame(wx.Frame):
         info.SetName(appTitle)
         info.SetVersion(get_version())
         info.SetDescription(aboutDescription)
+        info.SetWebSite('https://caspervg.github.io/SC4PIM-X/', 'User Guide')
         bundle = UITheme.app_icon_bundle()
         if bundle is not None:
             info.SetIcon(bundle.GetIcon(wx.Size(64, 64)))
