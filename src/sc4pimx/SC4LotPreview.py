@@ -3572,13 +3572,25 @@ class LotEditorWin(wx.Frame):
         return True
 
     def _HandleShortcut(self, event):
-        if event.GetKeyCode() == wx.WXK_ESCAPE and self._plop_asset is not None:
-            self.CancelPlopMode()
-            return True
+        if event.GetKeyCode() == wx.WXK_ESCAPE:
+            if self._plop_asset is not None:
+                self.CancelPlopMode()
+                return True
+            if self.selected or self.quadSelected:
+                self.selected = []
+                self.quadSelected = []
+                self.UpdateSelectionInspector()
+                self._request_draw()
+                return True
+            return False
         # Shift+B toggles the 3D city context; handled before the numeric
         # keymap so it isn't confused with plain 'b' (building mode).
         if event.ShiftDown() and not event.ControlDown() and event.GetKeyCode() in (ord("B"), ord("b")):
             self.OnToggleCityContext(event)
+            return True
+        if event.ControlDown() and event.ShiftDown() and event.GetKeyCode() in (ord("Z"), ord("z")):
+            self.OnRedo(event)
+            self._request_draw()
             return True
         key = self._event_shortcut_key(event)
         funcAlign = {
@@ -3629,7 +3641,11 @@ class LotEditorWin(wx.Frame):
             wx.WXK_NUMPAD8: self.OnSetZoom8,
             109: self.OnMirror,
             100: self.OnDuplicate,
+            4: self.OnDuplicate,
             127: self.OnDelete,
+            wx.WXK_BACK: self.OnDelete,
+            1: self.OnSelectAll,
+            6: self.OnFocusAssetSearch,
             18: funcAlign[rot][0],
             12: funcAlign[rot][1],
             2: funcAlign[rot][2],
@@ -3639,7 +3655,7 @@ class LotEditorWin(wx.Frame):
             316: self.OnKeyMove,
             317: self.OnKeyMove,
             115: self.OnToggleSnap,
-            19: self.OnSetSnap,
+            19: self.OnSaveLot,
             26: self.OnUndo,
             25: self.OnRedo,
             99: self.OnFitView,
@@ -3649,6 +3665,41 @@ class LotEditorWin(wx.Frame):
             self._request_draw()
             return True
         return False
+
+    def OnFocusAssetSearch(self, event):
+        browser = getattr(self, 'assetBrowser', None)
+        search = getattr(browser, 'search', None) if browser is not None else None
+        if search is not None and search.IsShownOnScreen():
+            search.SetFocus()
+            search.SelectAll()
+
+    def OnSelectAll(self, event):
+        mode = self.editMode
+        if mode == MODE_EDIT_BUILDING:
+            self.selected = [obj for obj in self.objects if getattr(obj, 'type', None) == 0]
+            self.quadSelected = []
+        elif mode == MODE_EDIT_PROP:
+            self.selected = [obj for obj in self.objects if getattr(obj, 'type', None) == 1]
+            self.quadSelected = []
+        elif mode == MODE_EDIT_FLORA:
+            self.selected = [obj for obj in self.objects if getattr(obj, 'type', None) == 4]
+            self.quadSelected = []
+        elif mode == MODE_EDIT_TRANSIT:
+            self.selected = [obj for obj in self.objects if getattr(obj, 'type', None) == 7]
+            self.quadSelected = []
+        elif mode == MODE_EDIT_BASETEX:
+            self.selected = [obj for obj in self.objects if getattr(obj, 'type', None) == 2]
+            self.quadSelected = []
+        elif mode == MODE_EDIT_OVERTEX:
+            self.selected = [obj for obj in self.objects if getattr(obj, 'type', None) == 3]
+            self.quadSelected = []
+        elif mode == MODE_EDIT_CONSTRAINT:
+            self.selected = []
+            self.quadSelected = list(getattr(self, 'waterQuads', []))
+        elif mode == MODE_EDIT_CONSTRAINT_LAND:
+            self.selected = []
+            self.quadSelected = list(getattr(self, 'landQuads', []))
+        self.UpdateSelectionInspector()
 
     def _OnCharHook(self, event):
         if self._shortcut_focus_allows_editor_keys() and self._HandleShortcut(event):
