@@ -6850,6 +6850,38 @@ class LotEditorWin(wx.Frame):
         if evt.ControlDown() and not self.dragSelect:
             return
         if evt.Dragging() and evt.LeftIsDown():
+            if (
+                self._plop_asset is not None
+                and self.modeEdit in (MODE_EDIT_BASETEX, MODE_EDIT_OVERTEX)
+                and self._pane_at_x(self.glCanvas2D.x, self.glCanvas2D.GetClientSize()[0]) == "2d"
+            ):
+                self.SetMatForUnproj()
+                px, py, _pz = self.UnProject(self.glCanvas2D.x, self.glCanvas2D.y)
+                px += self.lotSizeXOffset
+                py += self.lotSizeYOffset
+                tile_x = px / 16.0
+                tile_y = py / 16.0
+                if getattr(self, "bGrid", False) and getattr(self, "gridSize", 0) > 0:
+                    step = self.gridSize / 16.0
+                    if step > 0:
+                        tile_x = round(tile_x / step) * step
+                        tile_y = round(tile_y / step) * step
+                tile_key = (int(math.floor(tile_x)), int(math.floor(tile_y)))
+                painted = getattr(self, "_plop_painted_tiles", None)
+                if painted is None:
+                    painted = set()
+                    self._plop_painted_tiles = painted
+                if tile_key not in painted:
+                    painted.add(tile_key)
+                    self.PlaceAsset(
+                        self._plop_asset.proxy,
+                        tile_x,
+                        tile_y,
+                        orientation=self._plop_orientation,
+                        mirror=self._plop_mirror,
+                    )
+                self._request_draw()
+                return
             if self.modeEdit not in [
                 MODE_EDIT_BASETEX,
                 MODE_EDIT_OVERTEX,
@@ -6916,6 +6948,7 @@ class LotEditorWin(wx.Frame):
                 orientation=self._plop_orientation,
                 mirror=self._plop_mirror,
             )
+            self._plop_painted_tiles = {(int(math.floor(tile_x)), int(math.floor(tile_y)))}
             return
         if self.modeEdit == MODE_EDIT_TRANSIT and self.highlighted == []:
             tile_x = int(math.floor(px / 16.0))
