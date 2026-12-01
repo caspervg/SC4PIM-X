@@ -6924,19 +6924,60 @@ class MainFrame(wx.Frame):
                 yield
 
         if has_background_work and missing_path_items:
+            from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+            from .SC4PathPicker import populate_sc4path_cache_worker
+            from .paths import sc4path_thumb_dir
+
+            sc4path_thumb_dir().mkdir(parents=True, exist_ok=True)
             preview = SC4PathImageBuilder(self.startupPreview)
             total_paths = len(missing_path_items)
+            workers = min(8, os.cpu_count() or 4)
+            completed = 0
+            last_ui_update = 0.0
             try:
-                for index, (png_path, item) in enumerate(missing_path_items, 1):
-                    dlg.SetStatus(startupGeneratingPathPreviews,
-                                  startupPathProgress % (index, total_paths))
-                    try:
-                        metadata = populate_sc4path_cache(item, png_path, preview=preview)
-                        self.virtualDAT.sc4path_metadata[item.iid] = metadata
-                    except Exception:
-                        logger.exception("Could not render SC4Path 0x%08X", item.iid)
-                    dlg.Increment()
-                    yield
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    pending = {}
+                    items_iter = iter(missing_path_items)
+                    # Keep a bounded window of in-flight futures so memory stays small.
+                    window = workers * 4
+                    for _ in range(window):
+                        nxt = next(items_iter, None)
+                        if nxt is None:
+                            break
+                        png_path, item = nxt
+                        pending[pool.submit(populate_sc4path_cache_worker, item, png_path)] = item
+
+                    while pending:
+                        done, _ = wait(pending, timeout=0.02, return_when=FIRST_COMPLETED)
+                        latest_preview = None
+                        for fut in done:
+                            item = pending.pop(fut)
+                            completed += 1
+                            try:
+                                metadata, pil_img = fut.result()
+                                self.virtualDAT.sc4path_metadata[item.iid] = metadata
+                                if pil_img is not None:
+                                    latest_preview = (item, pil_img)
+                            except Exception:
+                                logger.exception("Could not render SC4Path 0x%08X", item.iid)
+                            dlg.Increment()
+                            nxt = next(items_iter, None)
+                            if nxt is not None:
+                                png_path, next_item = nxt
+                                pending[pool.submit(populate_sc4path_cache_worker, next_item, png_path)] = next_item
+                        now = time.perf_counter()
+                        if done and (now - last_ui_update >= 0.08 or completed == total_paths):
+                            last_ui_update = now
+                            dlg.SetStatus(startupGeneratingPathPreviews,
+                                          startupPathProgress % (completed, total_paths))
+                            if latest_preview is not None:
+                                p_item, pil_img = latest_preview
+                                bmp = wx.Bitmap.FromBuffer(
+                                    pil_img.width, pil_img.height, pil_img.tobytes()
+                                )
+                                if bmp.IsOk():
+                                    preview.Show(p_item, bmp)
+                        yield
             finally:
                 preview.Destroy()
                 self.startupPreview.ClearPreview()

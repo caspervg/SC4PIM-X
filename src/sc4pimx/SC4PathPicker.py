@@ -11,6 +11,7 @@ report-mode list with an image column, manual hex entry, and a
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import os
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from typing import Callable, Iterable, Optional
 
 import wx
+from PIL import Image, ImageDraw
 
 from .paths import SC4PATH_THUMB_SIZE, sc4path_thumb_dir, sc4path_thumb_path
 from .SC4PathReader import (
@@ -339,6 +341,169 @@ def _metadata_from_item(item: SC4PathCatalogItem) -> dict:
         md["warnings"] = len(item.path_file.warnings)
         md["warning_text"] = "\n".join(item.path_file.warnings)
     return md
+
+
+def _draw_dotted_line_pil(
+    draw: ImageDraw.ImageDraw,
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    color: tuple[int, int, int],
+    width: int = 2,
+    dash: float = 4.0,
+    gap: float = 6.0,
+) -> None:
+    x1, y1 = p1
+    x2, y2 = p2
+    dx, dy = x2 - x1, y2 - y1
+    length = math.hypot(dx, dy)
+    if length <= 0.5:
+        return
+    ux, uy = dx / length, dy / length
+    step = dash + gap
+    pos = 0.0
+    while pos < length:
+        end = min(pos + dash, length)
+        draw.line(
+            ((x1 + ux * pos, y1 + uy * pos), (x1 + ux * end, y1 + uy * end)),
+            fill=color,
+            width=width,
+        )
+        pos += step
+
+
+@functools.lru_cache(maxsize=8)
+def _pil_path_backdrop(
+    size: tuple[int, int],
+    background: tuple[int, int, int],
+    supersample: int = 2,
+) -> tuple[Image.Image, _AxoProjector]:
+    """Pre-render the fixed floor grid and elevation back walls once per size."""
+    ss_size = (size[0] * supersample, size[1] * supersample)
+    img = Image.new("RGB", ss_size, background)
+    draw = ImageDraw.Draw(img)
+    projector = _make_projector(ss_size, None)  # type: ignore[arg-type]
+    P = projector.project
+    half = 8.0
+    w_thin = max(1, supersample)
+
+    # Floor outer border
+    for n in (-half, half):
+        draw.line((P(-half, n, 0), P(half, n, 0)), fill=(72, 82, 92), width=w_thin)
+        draw.line((P(n, -half, 0), P(n, half, 0)), fill=(72, 82, 92), width=w_thin)
+    # Faint inner grid every 4 units
+    for t in (-4.0, 0.0, 4.0):
+        _draw_dotted_line_pil(draw, P(t, -half, 0), P(t, half, 0), (55, 62, 70), width=w_thin)
+        _draw_dotted_line_pil(draw, P(-half, t, 0), P(half, t, 0), (55, 62, 70), width=w_thin)
+
+    # Back-wall elevation ticks and edges
+    edge = (70, 78, 86)
+    for z in (-7.5, 7.5, 15.0, 22.5):
+        _draw_dotted_line_pil(draw, P(-half, -half, z), P(-half, half, z), edge, width=w_thin)
+        _draw_dotted_line_pil(draw, P(-half, -half, z), P(half, -half, z), edge, width=w_thin)
+    for z in (WALL_BOTTOM, 0.0, WALL_TOP):
+        draw.line((P(-half, -half, z), P(-half, half, z)), fill=edge, width=w_thin)
+        draw.line((P(-half, -half, z), P(half, -half, z)), fill=edge, width=w_thin)
+    draw.line((P(-half, -half, WALL_BOTTOM), P(-half, -half, WALL_TOP)), fill=edge, width=w_thin)
+    draw.line((P(-half, half, WALL_BOTTOM), P(-half, half, WALL_TOP)), fill=edge, width=w_thin)
+    draw.line((P(half, -half, WALL_BOTTOM), P(half, -half, WALL_TOP)), fill=edge, width=w_thin)
+    return img, projector
+
+
+def render_path_thumbnail_pil(
+    path_file: Optional[SC4PathFile],
+    size: tuple[int, int] = THUMB_SIZE,
+    background: tuple[int, int, int] = (30, 36, 42),
+) -> Image.Image:
+    """Thread-safe Pillow renderer for SC4Path axonometric thumbnails.
+
+    Renders at 2x supersampling onto a cached floor/wall backdrop and downscales
+    with Lanczos filtering so lines stay crisp and anti-aliased without touching
+    wx GUI objects.
+    """
+    if path_file is None:
+        return Image.new("RGB", size, background)
+    ss = 2
+    backdrop, projector = _pil_path_backdrop(size, background, ss)
+    img = backdrop.copy()
+    draw = ImageDraw.Draw(img)
+
+    drawables = []
+    for path in path_file.paths:
+        points = path.points
+        seg_count = len(points) - 1
+        if seg_count <= 0:
+            continue
+        base_color = _transport_color(path.transport)
+        below_color = _below_grade_color(base_color)
+        for idx in range(seg_count):
+            p1, p2 = points[idx], points[idx + 1]
+            color = below_color if (p1.z_height + p2.z_height) * 0.5 < 0.0 else base_color
+            drawables.append((
+                _path_depth_key(projector, (p1, p2)),
+                "path",
+                (p1, p2),
+                color,
+                idx == seg_count - 1,
+            ))
+    for stop in path_file.stops:
+        point = stop.point
+        drawables.append((
+            _path_depth_key(projector, (point,)),
+            "stop",
+            (point,),
+            _transport_color(stop.transport),
+            False,
+        ))
+
+    line_w = 2 * ss
+    arrow_size = 5.0 * ss
+    stop_r = 2.5 * ss
+    for _key, kind, points, color, arrow in sorted(drawables, key=lambda item: item[0]):
+        if kind == "path":
+            p1, p2 = points
+            x1, y1 = projector.project(p1.x_east, p1.y_north, p1.z_height)
+            x2, y2 = projector.project(p2.x_east, p2.y_north, p2.z_height)
+            draw.line(((x1, y1), (x2, y2)), fill=color, width=line_w)
+            if arrow:
+                dx, dy = x2 - x1, y2 - y1
+                length = math.hypot(dx, dy)
+                if length >= 0.5:
+                    dx /= length
+                    dy /= length
+                    bx = x2 - dx * arrow_size
+                    by = y2 - dy * arrow_size
+                    px = -dy * arrow_size * 0.55
+                    py = dx * arrow_size * 0.55
+                    draw.line(((x2, y2), (bx + px, by + py)), fill=color, width=line_w)
+                    draw.line(((x2, y2), (bx - px, by - py)), fill=color, width=line_w)
+        else:
+            p = points[0]
+            sx, sy = projector.project(p.x_east, p.y_north, p.z_height)
+            draw.ellipse(
+                (sx - stop_r, sy - stop_r, sx + stop_r, sy + stop_r),
+                fill=color,
+                outline=(20, 20, 20),
+                width=ss,
+            )
+    return img.resize(size, Image.Resampling.LANCZOS)
+
+
+def populate_sc4path_cache_worker(
+    item: SC4PathCatalogItem,
+    png_path: Optional[str] = None,
+) -> tuple[dict, Optional[Image.Image]]:
+    """Thread-safe worker: parse SC4Path, render+save PNG via Pillow, return (metadata, pil_image)."""
+    load_catalog_item(item)
+    metadata = _metadata_from_item(item)
+    if png_path is None or item.path_file is None:
+        return metadata, None
+    try:
+        img = render_path_thumbnail_pil(item.path_file)
+        img.save(png_path, format="PNG", compress_level=1)
+        return metadata, img
+    except Exception:
+        logger.debug("Failed to render SC4Path thumbnail %s", png_path, exc_info=True)
+        return metadata, None
 
 
 def populate_sc4path_cache(item: SC4PathCatalogItem,
