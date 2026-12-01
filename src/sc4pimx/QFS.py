@@ -10,7 +10,7 @@ from __future__ import annotations
 from array import array
 
 try:
-    from . import _qfs_native as _native_qfs
+    import sc4pimx_qfs as _native_qfs
     QFS_BACKEND = "rust"
 except ImportError:
     _native_qfs = None

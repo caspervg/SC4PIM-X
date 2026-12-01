@@ -66,8 +66,8 @@ hiddenimports = [
     'OpenGL.arrays.strings',
     'OpenGL_accelerate',
 ]
-if _importlib_util.find_spec('sc4pimx._qfs_native') is not None:
-    hiddenimports.append('sc4pimx._qfs_native')
+if _importlib_util.find_spec('sc4pimx_qfs') is not None:
+    hiddenimports.append('sc4pimx_qfs')
 if _sys.platform == 'win32':
     hiddenimports.append('OpenGL.platform.win32')
 elif _sys.platform == 'darwin':

@@ -5,7 +5,7 @@ edition = "2021"
 description = "Native Rust QFS / EA RefPack codec for SC4PIM-X"
 
 [lib]
-name = "_qfs_native"
+name = "sc4pimx_qfs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

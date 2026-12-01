@@ -9,6 +9,6 @@ requires-python = ">=3.11"
 description = "Native Rust QFS / EA RefPack codec for SC4PIM-X"
 
 [tool.maturin]
-module-name = "sc4pimx._qfs_native"
+module-name = "sc4pimx_qfs"
 bindings = "pyo3"
 features = ["extension-module"]

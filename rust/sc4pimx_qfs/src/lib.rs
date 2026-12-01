@@ -332,7 +332,7 @@ fn encode<'py>(py: Python<'py>, buffer: &[u8]) -> Option<Bound<'py, PyBytes>> {
 }
 
 #[pymodule]
-fn _qfs_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn sc4pimx_qfs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(is_qfs_compressed, m)?)?;
     m.add_function(wrap_pyfunction!(decode, m)?)?;
     m.add_function(wrap_pyfunction!(encode, m)?)?;
