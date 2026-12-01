@@ -10,36 +10,15 @@ import numpy as np
 
 from .FSHReader import FSHReader
 
+try:
+    import sc4pimx_qfs as _native_fsh
+    FSH_BACKEND = "rust"
+except ImportError:
+    _native_fsh = None
+    FSH_BACKEND = "python"
 
-def decodeFSH(buffer: bytes) -> Tuple[int, bool, bytes, bytes, Tuple[int, int]]:
-    """Decode an FSH texture file.
 
-    This function maintains API compatibility with the original FSHConverter.pyd module.
-
-    Args:
-        buffer: Raw FSH file data (may be QFS compressed)
-
-    Returns:
-        Tuple of:
-        - nbrLayers: Number of equal-sized texture layers concatenated in img/alpha
-        - trueAlpha: Whether alpha channel is meaningful (not just opaque)
-        - img: Raw RGB image data as bytes (nbrLayers layers concatenated)
-        - alpha: Raw alpha channel data as bytes (nbrLayers layers concatenated)
-        - size: Tuple of (width, height)
-
-    Raises:
-        ValueError: If FSH decoding fails
-
-    Note:
-        An FSH file's directory may hold several entries. For animated
-        textures (ATC) each entry is one full-size frame/plane, indexed by
-        the AVP "plane" value. Consumers (S3DTexturesHolder) expect all
-        layers to share the same dimensions and to be concatenated here, so
-        only the highest-resolution bitmap of each entry is used (the rest
-        are mipmaps) and entries whose size differs from the first are
-        dropped.
-    """
-    # Parse the FSH file
+def _decode_fsh_python(buffer: bytes) -> Tuple[int, bool, bytes, bytes, Tuple[int, int]]:
     record = FSHReader.parse(buffer)
 
     if not record.entries:
@@ -63,9 +42,6 @@ def decodeFSH(buffer: bytes) -> Tuple[int, bool, bytes, bytes, Tuple[int, int]]:
         raise ValueError("FSH entry contains no bitmaps")
 
     # Split each layer into RGB and Alpha, concatenated layer after layer.
-    # Vectorised with numpy (the old per-pixel loop cost ~18 ms per
-    # 256x256 layer); concatenating in layer order preserves the expected
-    # "all layers, pixel-major RGB" / "all layers alpha" byte layout.
     stacked = np.concatenate(
         [np.frombuffer(layer, dtype=np.uint8).reshape(-1, 4) for layer in layers],
         axis=0,
@@ -82,3 +58,13 @@ def decodeFSH(buffer: bytes) -> Tuple[int, bool, bytes, bytes, Tuple[int, int]]:
         alpha_data,           # Alpha data (all layers concatenated)
         (width, height),      # Size
     )
+
+
+def decodeFSH(buffer: bytes) -> Tuple[int, bool, bytes, bytes, Tuple[int, int]]:
+    """Decode an FSH texture file.
+
+    This function maintains API compatibility with the original FSHConverter.pyd module.
+    """
+    if _native_fsh is not None:
+        return _native_fsh.decode_fsh(bytes(buffer))
+    return _decode_fsh_python(buffer)

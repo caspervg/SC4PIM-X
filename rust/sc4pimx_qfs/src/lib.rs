@@ -4,8 +4,11 @@
 //! handling (malformed streams return ``None`` rather than panicking), while
 //! releasing the Python GIL during decode and encode.
 
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
+
+mod fsh;
 
 const MAGIC0: u8 = 0x10;
 const MAGIC1: u8 = 0xFB;
@@ -331,11 +334,29 @@ fn encode<'py>(py: Python<'py>, buffer: &[u8]) -> Option<Bound<'py, PyBytes>> {
     result.map(|bytes| PyBytes::new(py, &bytes))
 }
 
+#[pyfunction]
+fn decode_fsh<'py>(
+    py: Python<'py>,
+    buffer: &[u8],
+) -> PyResult<(usize, bool, Bound<'py, PyBytes>, Bound<'py, PyBytes>, (usize, usize))> {
+    let decoded = py
+        .allow_threads(|| fsh::decode_fsh_bytes(buffer))
+        .map_err(PyValueError::new_err)?;
+    Ok((
+        decoded.num_layers,
+        decoded.true_alpha,
+        PyBytes::new(py, &decoded.rgb),
+        PyBytes::new(py, &decoded.alpha),
+        (decoded.width, decoded.height),
+    ))
+}
+
 #[pymodule]
 fn sc4pimx_qfs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(is_qfs_compressed, m)?)?;
     m.add_function(wrap_pyfunction!(decode, m)?)?;
     m.add_function(wrap_pyfunction!(encode, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_fsh, m)?)?;
     Ok(())
 }
 
