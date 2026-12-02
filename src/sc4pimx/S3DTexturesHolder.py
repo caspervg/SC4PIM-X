@@ -209,6 +209,7 @@ class S3DTexturesHolder(object):
         # rendered once into a tiny downscaled capture and freed -- mipmap
         # generation there is pure overhead with no visible benefit.
         self.mipmaps = True
+        self.notify_on_decode = True
         self.max_texture_bytes = 256 * 1024 * 1024
         self._texture_bytes = 0
         self._use_serial = 0
@@ -311,6 +312,8 @@ class S3DTexturesHolder(object):
                 if future is not None:
                     future.cancel()
             self._free_gl_layers(cached)
+        self.textures.clear()
+        self._texture_bytes = 0
         self._free_mesh_buffers()
 
     def PrecacheTex(self, textureID, entry, night_entry=None):
@@ -354,6 +357,8 @@ class S3DTexturesHolder(object):
             mode,
         )
         cached['future'][mode] = future
+        if not self.notify_on_decode:
+            return
         holder_ref = weakref.ref(self)
 
         def refresh_canvas():

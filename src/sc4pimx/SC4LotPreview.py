@@ -7720,6 +7720,7 @@ class ImageDBBuilder(wx.Panel):
         # anisotropic filtering are wasted work. Skip them for this dedicated
         # (never interactively shown) holder to speed up large plugin folders.
         self.viewer.s3d_textures_holder.mipmaps = False
+        self.viewer.s3d_textures_holder.notify_on_decode = False
         self._render_target = None
         self._render_target_key = None
         self._save_executor = None

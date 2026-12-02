@@ -7020,7 +7020,7 @@ class MainFrame(wx.Frame):
                 dlg.SetStatus(startupGeneratingAnimatedPropPreviews,
                               startupPropProgress % (0, total_atcs))
                 dlg.SetProgress(0, total_atcs)
-                workers = min(4, os.cpu_count() or 2)
+                workers = min(8, os.cpu_count() or 4)
                 completed = 0
                 last_ui_update = 0.0
                 with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='sc4-atc-thumb') as pool:
@@ -7553,6 +7553,25 @@ def _generate_atc_thumbnail(virtual_dat, atc, dest_path):
         fsh_entry.rawContent = None
     layer_pixels = size[0] * size[1]
 
+    layer_cache = {}
+
+    def get_layer(fplane):
+        lp = fplane if 0 <= fplane < nbrLayers else 0
+        cached = layer_cache.get(lp)
+        if cached is not None:
+            return cached
+        rgb_start = lp * layer_pixels * 3
+        layer = Image.frombytes('RGB', size, img[rgb_start:rgb_start + layer_pixels * 3])
+        if trueAlpha:
+            # Match the mid-gray background of S3D thumbnails (rendered against
+            # glClearColor(0.5, 0.5, 0.5)) for a consistent asset-browser look.
+            a_start = lp * layer_pixels
+            blank = Image.new('RGB', size, (128, 128, 128))
+            alpha_layer = Image.frombytes('L', size, alpha[a_start:a_start + layer_pixels])
+            layer = Image.composite(layer, blank, alpha_layer)
+        layer_cache[lp] = layer
+        return layer
+
     def crop_frame(fx, fy, fplane):
         """Crop one animation frame (fx, fy, w, h) from FSH layer ``fplane``.
 
@@ -7564,16 +7583,6 @@ def _generate_atc_thumbnail(virtual_dat, atc, dest_path):
         layer). Cropping layer 0 with a higher-zoom frame size is what tiled
         several grid cells into one image (the "whole framesheet" thumbnail).
         """
-        lp = fplane if 0 <= fplane < nbrLayers else 0
-        rgb_start = lp * layer_pixels * 3
-        frame = Image.frombytes('RGB', size, img[rgb_start:rgb_start + layer_pixels * 3])
-        if trueAlpha:
-            # Match the mid-gray background of S3D thumbnails (rendered against
-            # glClearColor(0.5, 0.5, 0.5)) for a consistent asset-browser look.
-            a_start = lp * layer_pixels
-            blank = Image.new('RGB', size, (128, 128, 128))
-            alpha_layer = Image.frombytes('L', size, alpha[a_start:a_start + layer_pixels])
-            frame = Image.composite(frame, blank, alpha_layer)
         # AVP coordinates are pixel coordinates within the layer. Clamp to the
         # layer bounds so a malformed AVP can't crop out of range.
         cx0 = max(0, min(size[0], fx))
@@ -7582,7 +7591,7 @@ def _generate_atc_thumbnail(virtual_dat, atc, dest_path):
         cy1 = max(cy0, min(size[1], fy + h))
         if cx1 <= cx0 or cy1 <= cy0:
             return None
-        return frame.crop((cx0, cy0, cx1, cy1))
+        return get_layer(fplane).crop((cx0, cy0, cx1, cy1))
 
     cropped = crop_frame(x_start, y_start, plane)
     if cropped is None:
@@ -7590,7 +7599,8 @@ def _generate_atc_thumbnail(virtual_dat, atc, dest_path):
     head, name = os.path.split(dest_path)
     large_dir = head + 'Large'
     os.makedirs(large_dir, exist_ok=True)
-    cropped.resize((128, 128), Image.BICUBIC).save(os.path.join(large_dir, name))
+    large_frame0 = cropped.resize((128, 128), Image.BICUBIC)
+    large_frame0.save(os.path.join(large_dir, name))
     cropped.resize((64, 64), Image.BICUBIC).save(dest_path)
 
     # Animated props additionally get a looping GIF next to the large thumbnail,
@@ -7600,13 +7610,9 @@ def _generate_atc_thumbnail(virtual_dat, atc, dest_path):
     # bottom. The frame duration matches the live viewer and LE asset grid.
     num_frames = min(int(getattr(atc, 'num_frames', 1) or 1), _ATC_GIF_MAX_FRAMES)
     if num_frames > 1:
-        frames = []
+        frames = [large_frame0]
         fx, fy, fplane = x_start, y_start, plane
-        for _ in range(num_frames):
-            frame = crop_frame(fx, fy, fplane)
-            if frame is None:
-                break
-            frames.append(frame.resize((128, 128), Image.BICUBIC))
+        for _ in range(1, num_frames):
             fx += w
             if fx + w > size[0]:
                 fx = 0
@@ -7614,10 +7620,18 @@ def _generate_atc_thumbnail(virtual_dat, atc, dest_path):
                 if fy + h > size[1]:
                     fy = 0
                     fplane += 1
+            frame = crop_frame(fx, fy, fplane)
+            if frame is None:
+                break
+            frames.append(frame.resize((128, 128), Image.BICUBIC))
         if len(frames) > 1:
             gif_path = os.path.join(large_dir, os.path.splitext(name)[0] + '.gif')
-            frames[0].save(
-                gif_path, save_all=True, append_images=frames[1:],
+            p_frames = [
+                f.quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+                for f in frames
+            ]
+            p_frames[0].save(
+                gif_path, save_all=True, append_images=p_frames[1:],
                 duration=ATC_PREVIEW_FRAME_MS, loop=0, disposal=2, optimize=False,
             )
 
