@@ -324,13 +324,13 @@ fn is_qfs_compressed(buffer: &[u8]) -> bool {
 
 #[pyfunction]
 fn decode<'py>(py: Python<'py>, buffer: &[u8]) -> Option<Bound<'py, PyBytes>> {
-    let result = py.allow_threads(|| decode_qfs(buffer));
+    let result = py.detach(|| decode_qfs(buffer));
     result.map(|bytes| PyBytes::new(py, &bytes))
 }
 
 #[pyfunction]
 fn encode<'py>(py: Python<'py>, buffer: &[u8]) -> Option<Bound<'py, PyBytes>> {
-    let result = py.allow_threads(|| encode_qfs(buffer));
+    let result = py.detach(|| encode_qfs(buffer));
     result.map(|bytes| PyBytes::new(py, &bytes))
 }
 
@@ -340,7 +340,7 @@ fn decode_fsh<'py>(
     buffer: &[u8],
 ) -> PyResult<(usize, bool, Bound<'py, PyBytes>, Bound<'py, PyBytes>, (usize, usize))> {
     let decoded = py
-        .allow_threads(|| fsh::decode_fsh_bytes(buffer))
+        .detach(|| fsh::decode_fsh_bytes(buffer))
         .map_err(PyValueError::new_err)?;
     Ok((
         decoded.num_layers,
