@@ -1284,6 +1284,9 @@ class LotEditorWin(wx.Frame):
         self.contextAmbientTimer = wx.Timer(self)
         self.Bind(wx.EVT_TIMER, self.OnContextAmbientTick, self.contextAmbientTimer)
         self._update_context_ambient_timer()
+        self.fpsTimer = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, self.OnFpsTick, self.fpsTimer)
+        self._update_fps_timer()
         # Coalesces config writes from manual temporal edits (slider drags,
         # date spins) so a drag doesn't hit the disk on every step.
         self._stateSaveTimer = wx.Timer(self)
@@ -1313,6 +1316,21 @@ class LotEditorWin(wx.Frame):
     # enough event-loop time for editing and avoiding a wasteful 60 full lot
     # renders per second on complex scenes.
     CONTEXT_AMBIENT_INTERVAL_MS = 33
+    FPS_INTERVAL_MS = 16
+
+    def _update_fps_timer(self):
+        timer = getattr(self, "fpsTimer", None)
+        if timer is None:
+            return
+        active = bool(getattr(self, "showFps", False)) and hasattr(self, "exemplar")
+        if active and not timer.IsRunning():
+            timer.Start(self.FPS_INTERVAL_MS)
+        elif not active and timer.IsRunning():
+            timer.Stop()
+
+    def OnFpsTick(self, event=None):
+        if getattr(self, "showFps", False) and hasattr(self, "exemplar") and self.IsShownOnScreen():
+            self._request_draw()
 
     def _update_context_ambient_timer(self):
         timer = getattr(self, "contextAmbientTimer", None)
@@ -4266,6 +4284,7 @@ class LotEditorWin(wx.Frame):
         self.showFps = not bool(getattr(self, "showFps", False))
         self._fps_last_frame = None
         self._fps_smoothed = None
+        self._update_fps_timer()
         self.SaveEditorState()
         self.on_draw()
 
@@ -4417,6 +4436,8 @@ class LotEditorWin(wx.Frame):
             self.previewPlayTimer.Stop()
         if hasattr(self, "contextAmbientTimer") and self.contextAmbientTimer.IsRunning():
             self.contextAmbientTimer.Stop()
+        if hasattr(self, "fpsTimer") and self.fpsTimer.IsRunning():
+            self.fpsTimer.Stop()
         self.Free()
         event.Skip()
         return True

@@ -92,3 +92,57 @@ def test_thumbnail_drain_queues_continuation_without_fixed_delay(monkeypatch):
     assert provider._queue == ["first"]
     assert provider._draining is True
     assert len(scheduled) == 1
+
+
+def test_advance_startup_skips_finish_when_background_previews_active(monkeypatch):
+    finished = []
+    frame = _frame((None,))
+    frame._background_preview_active = True
+    frame._finish_startup = lambda: finished.append(True)
+    monkeypatch.setattr(SC4PIMApp.time, "perf_counter", lambda: 0.0)
+
+    SC4PIMApp.MainFrame._advance_startup(frame)
+
+    assert finished == []
+    assert frame._startup_steps is None
+
+
+def test_advance_startup_yields_app_before_call_after(monkeypatch):
+    yielded = []
+    scheduled = []
+    frame = _frame((None, None))
+    times = iter((0.0, 0.011, 0.085))
+    monkeypatch.setattr(SC4PIMApp.time, "perf_counter", lambda: next(times))
+    monkeypatch.setattr(SC4PIMApp.wx, "GetApp", lambda: SimpleNamespace(Yield=lambda only_if_needed: yielded.append(only_if_needed)))
+    monkeypatch.setattr(SC4PIMApp.wx, "CallAfter", lambda callback: scheduled.append(callback))
+
+    SC4PIMApp.MainFrame._advance_startup(frame)
+
+    assert yielded == [True]
+    assert len(scheduled) == 1
+
+
+def test_startup_progress_panel_set_progress_switches_between_determinate_and_pulse(monkeypatch):
+    timer_calls = []
+    gauge_state = {"range": 1000, "value": 0}
+    panel = SimpleNamespace(
+        _pulse_timer=SimpleNamespace(
+            _running=True,
+            IsRunning=lambda: panel._pulse_timer._running,
+            Start=lambda ms: (setattr(panel._pulse_timer, "_running", True), timer_calls.append(("start", ms))),
+            Stop=lambda: (setattr(panel._pulse_timer, "_running", False), timer_calls.append(("stop", None))),
+        ),
+        g1=SimpleNamespace(
+            GetRange=lambda: gauge_state["range"],
+            SetRange=lambda r: gauge_state.__setitem__("range", r),
+            SetValue=lambda v: gauge_state.__setitem__("value", v),
+        ),
+    )
+    monkeypatch.setattr(SC4PIMApp.wx, "IsMainThread", lambda: True)
+
+    SC4PIMApp.StartupPanel.SetProgress(panel, 25, 100)
+    assert gauge_state == {"range": 100, "value": 25}
+    assert ("stop", None) in timer_calls
+
+    SC4PIMApp.StartupPanel.SetProgress(panel, 0, None)
+    assert ("start", 120) in timer_calls

@@ -1785,14 +1785,36 @@ class StartupPanel(wx.Panel):
 
     def StartPulse(self):
         """Begin the indeterminate gauge animation (main thread only)."""
+        if not wx.IsMainThread():
+            wx.CallAfter(self.StartPulse)
+            return
         self._pulse_timer.Start(120)
 
     def StopPulse(self):
+        if not wx.IsMainThread():
+            wx.CallAfter(self.StopPulse)
+            return
         if self._pulse_timer.IsRunning():
             self._pulse_timer.Stop()
         # Stopping the timer leaves the native marquee animating; setting a
         # value returns the gauge to determinate mode and freezes it.
         self.g1.SetValue(0)
+
+    def SetProgress(self, value, maximum=None):
+        """Update determinate progress on the gauge. Safe to call from any thread."""
+        if not wx.IsMainThread():
+            wx.CallAfter(self.SetProgress, value, maximum)
+            return
+        if maximum is None or maximum <= 0:
+            if not self._pulse_timer.IsRunning():
+                self._pulse_timer.Start(120)
+            return
+        if self._pulse_timer.IsRunning():
+            self._pulse_timer.Stop()
+        maximum = int(maximum)
+        if self.g1.GetRange() != maximum:
+            self.g1.SetRange(maximum)
+        self.g1.SetValue(max(0, min(int(value), maximum)))
 
     def _on_pulse(self, event):
         self.g1.Pulse()
@@ -1800,13 +1822,16 @@ class StartupPanel(wx.Panel):
     def Increment(self):
         self.value += 1
 
-    def SetStatus(self, text, detail=''):
-        """Update the visible progress text. Safe to call from any thread."""
+    def SetStatus(self, text, detail='', progress=None):
+        """Update the visible progress text and optional gauge value. Safe from any thread."""
         if not wx.IsMainThread():
-            wx.CallAfter(self.SetStatus, text, detail)
+            wx.CallAfter(self.SetStatus, text, detail, progress)
             return
-        self.label_g1.SetLabel(text)
+        if self.label_g1.GetLabel() != text:
+            self.label_g1.SetLabel(text)
         self.label_detail.SetLabel(detail)
+        if progress is not None:
+            self.SetProgress(progress[0], progress[1])
 
     def LogError(self, what):
         self.errors.append(str(what))
@@ -6788,7 +6813,8 @@ class MainFrame(wx.Frame):
             def _progress(done, total, fileName):
                 if done % 15 == 0 or done == total:
                     dlg.SetStatus(startupLoadingPlugins % (done, total),
-                                  os.path.basename(fileName))
+                                  os.path.basename(fileName),
+                                  progress=(done, total))
 
             self.virtualDAT.load_files_parallel(file_list, progress_cb=_progress)
         except Exception:
@@ -6804,6 +6830,8 @@ class MainFrame(wx.Frame):
 
     def _advance_startup(self):
         """Run startup batches for one time slice, then yield back to wx."""
+        if not self:
+            return
         deadline = time.perf_counter() + _STARTUP_TIMESLICE_SECONDS
         while True:
             try:
@@ -6811,7 +6839,8 @@ class MainFrame(wx.Frame):
             except StopIteration:
                 self._startup_steps = None
                 self._startup_timer = None
-                self._finish_startup()
+                if not getattr(self, '_background_preview_active', False):
+                    self._finish_startup()
                 return
             except Exception:
                 logger.exception('Data finalization failed')
@@ -6824,8 +6853,17 @@ class MainFrame(wx.Frame):
             if time.perf_counter() >= deadline:
                 break
 
-        # CallAfter queues the continuation behind pending GUI work without
-        # charging every yield the fixed 10 ms delay that CallLater imposed.
+        # Pump pending OS paint/timer/input events periodically before re-queuing
+        # so Windows does not starve WM_PAINT / WM_TIMER behind wx.CallAfter,
+        # without paying Yield() + EVT_IDLE overhead on every 10 ms slice.
+        app = wx.GetApp()
+        if app is not None:
+            now = time.perf_counter()
+            if now - getattr(self, '_last_ui_yield', 0.0) >= 0.08:
+                self._last_ui_yield = now
+                app.Yield(True)
+        if not self:
+            return
         self._startup_timer = None
         wx.CallAfter(self._advance_startup)
 
@@ -6892,6 +6930,9 @@ class MainFrame(wx.Frame):
             self.startupPreview.AttachPreview(builder, startupModelThumbnails)
             try:
                 total_models = len(missing_models)
+                dlg.SetStatus(startupGeneratingModelPreviews,
+                              startupModelProgress % (0, total_models))
+                dlg.SetProgress(0, total_models)
                 last_ui_update = 0.0
                 slice_start = time.perf_counter()
                 for index, data in enumerate(missing_models, 1):
@@ -6900,7 +6941,8 @@ class MainFrame(wx.Frame):
                     if should_present:
                         last_ui_update = now
                         dlg.SetStatus(startupGeneratingModelPreviews,
-                                      startupModelProgress % (index, total_models))
+                                      startupModelProgress % (index, total_models),
+                                      progress=(index, total_models))
                     try:
                         builder.Draw(data, present=should_present, async_save=True)
                     except Exception:
@@ -6914,119 +6956,192 @@ class MainFrame(wx.Frame):
                 builder.flush_saves()
                 self.startupPreview.ClearPreview(destroy_embedded=True)
 
-        if has_background_work and missing_atcs:
-            from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+        if has_background_work and (missing_atcs or missing_path_items):
+            self._background_preview_active = True
+            worker = threading.Thread(
+                target=self._run_background_preview_caches,
+                args=(dlg, start, missing_atcs, missing_path_items),
+                name='sc4-preview-cache',
+                daemon=True,
+            )
+            worker.start()
+            return
 
-            logger.debug('Generating %d missing ATC thumbnails', len(missing_atcs))
-            total_atcs = len(missing_atcs)
-            workers = min(4, os.cpu_count() or 2)
-            completed = 0
-            last_ui_update = 0.0
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                pending = {}
-                atc_iter = iter(missing_atcs)
-                for _ in range(workers * 4):
-                    nxt = next(atc_iter, None)
-                    if nxt is None:
-                        break
-                    file_name, atc = nxt
-                    pending[pool.submit(_generate_atc_thumbnail, self.virtualDAT, atc, file_name)] = (file_name, atc)
+        self._log_load_complete(start)
 
-                while pending:
-                    done, _ = wait(pending, timeout=0.02, return_when=FIRST_COMPLETED)
-                    latest_atc = None
-                    for fut in done:
-                        file_name, atc = pending.pop(fut)
-                        completed += 1
-                        try:
-                            fut.result()
-                            latest_atc = (file_name, atc)
-                        except Exception:
-                            logger.exception("Could not generate ATC thumbnail for 0x%08X-0x%08X",
-                                             atc.tgi[1], atc.tgi[2])
-                        dlg.Increment()
-                        nxt = next(atc_iter, None)
-                        if nxt is not None:
-                            nf, na = nxt
-                            pending[pool.submit(_generate_atc_thumbnail, self.virtualDAT, na, nf)] = (nf, na)
-                    now = time.perf_counter()
-                    if done and (now - last_ui_update >= 0.08 or completed == total_atcs):
-                        last_ui_update = now
-                        dlg.SetStatus(startupGeneratingAnimatedPropPreviews,
-                                      startupPropProgress % (completed, total_atcs))
-                        if latest_atc is not None:
-                            lf, la = latest_atc
-                            if os.path.exists(lf):
-                                bitmap = wx.Bitmap(lf, wx.BITMAP_TYPE_JPEG)
-                                if bitmap.IsOk():
-                                    self.startupPreview.ShowBitmapPreview('0x%08X' % la.tgi[2], bitmap)
-                    yield
-
-        if has_background_work and missing_path_items:
-            from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
-            from .SC4PathPicker import populate_sc4path_cache_worker
-            from .paths import sc4path_thumb_dir
-
-            sc4path_thumb_dir().mkdir(parents=True, exist_ok=True)
-            preview = SC4PathImageBuilder(self.startupPreview)
-            total_paths = len(missing_path_items)
-            workers = min(8, os.cpu_count() or 4)
-            completed = 0
-            last_ui_update = 0.0
-            try:
-                with ThreadPoolExecutor(max_workers=workers) as pool:
-                    pending = {}
-                    items_iter = iter(missing_path_items)
-                    # Keep a bounded window of in-flight futures so memory stays small.
-                    window = workers * 4
-                    for _ in range(window):
-                        nxt = next(items_iter, None)
-                        if nxt is None:
-                            break
-                        png_path, item = nxt
-                        pending[pool.submit(populate_sc4path_cache_worker, item, png_path)] = item
-
-                    while pending:
-                        done, _ = wait(pending, timeout=0.02, return_when=FIRST_COMPLETED)
-                        latest_preview = None
-                        for fut in done:
-                            item = pending.pop(fut)
-                            completed += 1
-                            try:
-                                metadata, pil_img = fut.result()
-                                self.virtualDAT.sc4path_metadata[item.iid] = metadata
-                                if pil_img is not None:
-                                    latest_preview = (item, pil_img)
-                            except Exception:
-                                logger.exception("Could not render SC4Path 0x%08X", item.iid)
-                            dlg.Increment()
-                            nxt = next(items_iter, None)
-                            if nxt is not None:
-                                png_path, next_item = nxt
-                                pending[pool.submit(populate_sc4path_cache_worker, next_item, png_path)] = next_item
-                        now = time.perf_counter()
-                        if done and (now - last_ui_update >= 0.08 or completed == total_paths):
-                            last_ui_update = now
-                            dlg.SetStatus(startupGeneratingPathPreviews,
-                                          startupPathProgress % (completed, total_paths))
-                            if latest_preview is not None:
-                                p_item, pil_img = latest_preview
-                                bmp = wx.Bitmap.FromBuffer(
-                                    pil_img.width, pil_img.height, pil_img.tobytes()
-                                )
-                                if bmp.IsOk():
-                                    preview.Show(p_item, bmp)
-                        yield
-            finally:
-                preview.Destroy()
-                self.startupPreview.ClearPreview()
-
+    def _log_load_complete(self, start):
         logger.debug(
             'LoadDatas completed in %.3fs with %d entries, %d standard models, %d textures',
             time.time() - start,
             len(self.virtualDAT.allEntries),
             len(self.virtualDAT.standardModels),
             len(self.virtualDAT.allTextures))
+
+    def _show_atc_preview(self, file_path, iid):
+        if not self or not os.path.exists(file_path):
+            return
+        bitmap = wx.Bitmap(file_path, wx.BITMAP_TYPE_JPEG)
+        if bitmap.IsOk():
+            self.startupPreview.ShowBitmapPreview('0x%08X' % iid, bitmap)
+
+    def _show_path_preview(self, preview, item, width, height, rgb_bytes):
+        if not self:
+            return
+        bmp = wx.Bitmap.FromBuffer(width, height, rgb_bytes)
+        if bmp.IsOk():
+            preview.Show(item, bmp)
+
+    def _update_sc4path_metadata(self, batch):
+        if not self:
+            return
+        self.virtualDAT.sc4path_metadata.update(batch)
+
+    def _cleanup_path_preview(self, preview):
+        if not self:
+            return
+        preview.Destroy()
+        self.startupPreview.ClearPreview()
+
+    def _finish_background_previews(self, start):
+        self._background_preview_active = False
+        if not self:
+            return
+        self._log_load_complete(start)
+        self._finish_startup()
+
+    def _run_background_preview_caches(self, dlg, start, missing_atcs, missing_path_items):
+        """Generate ATC and SC4Path thumbnails off the GUI thread."""
+        from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+
+        try:
+            if missing_atcs and self:
+                logger.debug('Generating %d missing ATC thumbnails', len(missing_atcs))
+                total_atcs = len(missing_atcs)
+                dlg.SetStatus(startupGeneratingAnimatedPropPreviews,
+                              startupPropProgress % (0, total_atcs))
+                dlg.SetProgress(0, total_atcs)
+                workers = min(4, os.cpu_count() or 2)
+                completed = 0
+                last_ui_update = 0.0
+                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='sc4-atc-thumb') as pool:
+                    pending = {}
+                    atc_iter = iter(missing_atcs)
+                    for _ in range(workers * 4):
+                        nxt = next(atc_iter, None)
+                        if nxt is None:
+                            break
+                        file_name, atc = nxt
+                        pending[pool.submit(_generate_atc_thumbnail, self.virtualDAT, atc, file_name)] = (file_name, atc)
+
+                    while pending and self:
+                        done, _ = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+                        latest_atc = None
+                        for fut in done:
+                            file_name, atc = pending.pop(fut)
+                            completed += 1
+                            try:
+                                fut.result()
+                                latest_atc = (file_name, atc)
+                            except Exception:
+                                logger.exception("Could not generate ATC thumbnail for 0x%08X-0x%08X",
+                                                 atc.tgi[1], atc.tgi[2])
+                            dlg.Increment()
+                            nxt = next(atc_iter, None)
+                            if nxt is not None:
+                                nf, na = nxt
+                                pending[pool.submit(_generate_atc_thumbnail, self.virtualDAT, na, nf)] = (nf, na)
+                        now = time.perf_counter()
+                        if done and (now - last_ui_update >= 0.08 or completed == total_atcs):
+                            last_ui_update = now
+                            dlg.SetStatus(startupGeneratingAnimatedPropPreviews,
+                                          startupPropProgress % (completed, total_atcs))
+                            dlg.SetProgress(completed, total_atcs)
+                            if latest_atc is not None:
+                                lf, la = latest_atc
+                                wx.CallAfter(self._show_atc_preview, lf, la.tgi[2])
+
+            if missing_path_items and self:
+                from .SC4PathPicker import SC4PathImageBuilder, populate_sc4path_cache_worker
+                from .paths import sc4path_thumb_dir
+
+                sc4path_thumb_dir().mkdir(parents=True, exist_ok=True)
+                preview_holder = []
+                ready_event = threading.Event()
+
+                def _create_preview():
+                    if self:
+                        preview_holder.append(SC4PathImageBuilder(self.startupPreview))
+                    ready_event.set()
+
+                wx.CallAfter(_create_preview)
+                ready_event.wait(timeout=5.0)
+                preview = preview_holder[0] if preview_holder else None
+                total_paths = len(missing_path_items)
+                dlg.SetStatus(startupGeneratingPathPreviews,
+                              startupPathProgress % (0, total_paths))
+                dlg.SetProgress(0, total_paths)
+                workers = min(8, os.cpu_count() or 4)
+                completed = 0
+                last_ui_update = 0.0
+                pending_meta = {}
+                try:
+                    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='sc4-path-thumb') as pool:
+                        pending = {}
+                        items_iter = iter(missing_path_items)
+                        window = workers * 4
+                        for _ in range(window):
+                            nxt = next(items_iter, None)
+                            if nxt is None:
+                                break
+                            png_path, item = nxt
+                            pending[pool.submit(populate_sc4path_cache_worker, item, png_path)] = item
+
+                        while pending and self:
+                            done, _ = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+                            latest_preview = None
+                            for fut in done:
+                                item = pending.pop(fut)
+                                completed += 1
+                                try:
+                                    metadata, pil_img = fut.result()
+                                    pending_meta[item.iid] = metadata
+                                    if pil_img is not None:
+                                        latest_preview = (item, pil_img)
+                                except Exception:
+                                    logger.exception("Could not render SC4Path 0x%08X", item.iid)
+                                dlg.Increment()
+                                nxt = next(items_iter, None)
+                                if nxt is not None:
+                                    png_path, next_item = nxt
+                                    pending[pool.submit(populate_sc4path_cache_worker, next_item, png_path)] = next_item
+                            now = time.perf_counter()
+                            if done and (now - last_ui_update >= 0.08 or completed == total_paths):
+                                last_ui_update = now
+                                if pending_meta:
+                                    wx.CallAfter(self._update_sc4path_metadata, pending_meta)
+                                    pending_meta = {}
+                                dlg.SetStatus(startupGeneratingPathPreviews,
+                                              startupPathProgress % (completed, total_paths))
+                                dlg.SetProgress(completed, total_paths)
+                                if latest_preview is not None and preview is not None:
+                                    p_item, pil_img = latest_preview
+                                    wx.CallAfter(
+                                        self._show_path_preview,
+                                        preview,
+                                        p_item,
+                                        pil_img.width,
+                                        pil_img.height,
+                                        pil_img.tobytes(),
+                                    )
+                    if pending_meta:
+                        wx.CallAfter(self._update_sc4path_metadata, pending_meta)
+                finally:
+                    if preview is not None:
+                        wx.CallAfter(self._cleanup_path_preview, preview)
+        except Exception:
+            logger.exception('Background preview cache generation failed')
+        finally:
+            wx.CallAfter(self._finish_background_previews, start)
 
     def _set_submenu_tools_enabled(self, enabled):
         for item in (self.submenuTreeMenuItem, self.newSubmenuMenuItem,

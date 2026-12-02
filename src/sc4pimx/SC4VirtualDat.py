@@ -616,9 +616,12 @@ class VirtualDat(object):
                 except Exception as exc:
                     _entry_failed(entry, exc)
             if batch_size and entry_index % batch_size == 0:
-                if dlg is not None and hasattr(dlg, 'SetStatus'):
-                    dlg.SetStatus(startupBuildingResourceIndex,
-                                  startupEntryProgress % (entry_index, total_entries))
+                if dlg is not None:
+                    if hasattr(dlg, 'SetStatus'):
+                        dlg.SetStatus(startupBuildingResourceIndex,
+                                      startupEntryProgress % (entry_index, total_entries))
+                    if hasattr(dlg, 'SetProgress'):
+                        dlg.SetProgress(entry_index, total_entries)
                 yield
         self.cohorts = cohorts_list
         if self.problem_entries:
@@ -671,10 +674,12 @@ class VirtualDat(object):
         path_thumb_dir = sc4path_thumb_dir()
         existing_path_thumbs = _existing_filenames(path_thumb_dir)
         self.missing_sc4path_pictures = []
-        for item in self.sc4path_entries:
+        for path_index, item in enumerate(self.sc4path_entries, 1):
             p = sc4path_thumb_path(item.iid)
             if (p.name.lower() if is_nt else p.name) not in existing_path_thumbs:
                 self.missing_sc4path_pictures.append((str(p), item))
+            if batch_size and path_index % batch_size == 0:
+                yield
         self.sc4path_metadata = {}
         logger.debug(
             'Finalized virtual DAT in %.3fs: %d standard models, %d other models, %d textures, %d missing pictures, %d missing ATC pictures',
