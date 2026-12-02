@@ -7703,12 +7703,15 @@ def _save_thumbnail_pair(dest_path, w, h, raw_rgb):
     """Background worker: flip, resize, and save both 128x128 and 64x64 JPEGs."""
     image = Image.frombytes("RGB", (w, h), raw_rgb).transpose(Image.FLIP_TOP_BOTTOM)
     head, tail = os.path.split(dest_path)
-    image.resize((128, 128)).save(os.path.join(head + "Large", tail))
+    large = image if (w == 128 and h == 128) else image.resize((128, 128))
+    large.save(os.path.join(head + "Large", tail))
     image.resize((64, 64)).save(dest_path)
 
 
 class ImageDBBuilder(wx.Panel):
     """Embedded OpenGL renderer used for startup model thumbnails."""
+
+    THUMBNAIL_RENDER_SIZE = 128
 
     def __init__(self, parent):
         wx.Panel.__init__(self, parent, -1)
@@ -7721,6 +7724,10 @@ class ImageDBBuilder(wx.Panel):
         # (never interactively shown) holder to speed up large plugin folders.
         self.viewer.s3d_textures_holder.mipmaps = False
         self.viewer.s3d_textures_holder.notify_on_decode = False
+        self.viewer.s3d_textures_holder.max_texture_bytes = 64 * 1024 * 1024
+        self.viewer.suppress_refresh = True
+        self._gl_initialized = False
+        self._prefetch_refs = {}
         self._render_target = None
         self._render_target_key = None
         self._save_executor = None
@@ -7748,8 +7755,37 @@ class ImageDBBuilder(wx.Panel):
             self._save_executor = ThreadPoolExecutor(max_workers=4)
         return self._save_executor
 
+    def _resolve_thumbnail_mesh(self, sc4_model):
+        """Return the S3D mesh that draw(viewer, None, -1, 0) will render, or None."""
+        s3d_meshes = getattr(sc4_model, "s3dMeshes", None)
+        if s3d_meshes is not None:
+            try:
+                return s3d_meshes[4][0]
+            except (IndexError, TypeError):
+                return None
+        return getattr(sc4_model, "mainMesh", None)
+
+    def Prefetch(self, sc4data):
+        """Kick off async FSH texture decodes for an upcoming model.
+
+        Parses the S3D's material table and registers its FSH entries on the
+        dedicated texture holder so worker threads decode them while the GPU
+        is rendering earlier models.
+        """
+        sc4_model = sc4data[1].sc4Model
+        mesh = self._resolve_thumbnail_mesh(sc4_model)
+        virtual_dat = getattr(sc4_model, "virtualDAT", None)
+        if mesh is None or virtual_dat is None or getattr(mesh, "entry", None) is None:
+            return
+        try:
+            mesh.LEInit(virtual_dat, self.viewer.s3d_textures_holder)
+            for key in set(getattr(mesh, "mesh_tex_keys", {}).values()):
+                self._prefetch_refs[key] = self._prefetch_refs.get(key, 0) + 1
+        except Exception:
+            logger.debug("Prefetch skipped for model %s", sc4data[0], exc_info=True)
+
     def flush_saves(self):
-        """Wait for all queued background JPEG writes to finish."""
+        """Wait for all queued background JPEG writes to finish and release GL state."""
         pending = self._pending_saves
         if pending:
             for fut in pending:
@@ -7761,6 +7797,11 @@ class ImageDBBuilder(wx.Panel):
         if self._save_executor is not None:
             self._save_executor.shutdown(wait=True)
             self._save_executor = None
+        try:
+            self.viewer.s3d_textures_holder.Free()
+        except Exception:
+            pass
+        self._prefetch_refs.clear()
         if self._render_target is not None:
             try:
                 self.viewer.openGLCanvas.SetCurrent()
@@ -7771,22 +7812,25 @@ class ImageDBBuilder(wx.Panel):
             self._render_target_key = None
 
     def Draw(self, sc4data, *, present=True, async_save=False):
-        self.viewer.init_gl()
-        glClearColor(0.5, 0.5, 0.5, 0.0)
+        if not self._gl_initialized:
+            self.viewer.init_gl()
+            glClearColor(0.5, 0.5, 0.5, 0.0)
+            self._gl_initialized = True
         self.viewer.s3d_mesh = None
-        self.viewer.refresh(False)
         self.viewer.use_best_fit = True
         self.viewer.drawAxis = False
-        # First draw registers the model's textures (kicks off async FSH
-        # decode); flush_pending then blocks until they are decoded and
-        # uploaded so the capture below is never of an untextured (red) model.
+        # Registers the model's mesh and textures without triggering an extra
+        # default-framebuffer paint (viewer.suppress_refresh is True).
         sc4data[1].sc4Model.draw(self.viewer, None, -1, 0)
-        self.viewer.s3d_textures_holder.flush_pending()
-        w, h = self.viewer.openGLCanvas.GetPhysicalSize()
-        self.viewer.openGLCanvas.SetCurrent()
+        mesh = self.viewer.s3d_mesh
+        if mesh is None:
+            return
+        tex_keys = set(getattr(mesh, "mesh_tex_keys", {}).values())
+        self.viewer.s3d_textures_holder.flush_pending(keys=tex_keys)
+        w = h = self.THUMBNAIL_RENDER_SIZE
         target = self._ensure_render_target(w, h, getattr(self.viewer.openGLCanvas, "srgb", False))
         with target.bound():
-            self.viewer.render_frame()
+            self.viewer.render_frame(viewport_size=(w, h))
             data = target.read_rgb()
         if present:
             # Mirror the just-captured thumbnail into the embedded preview.
@@ -7800,7 +7844,17 @@ class ImageDBBuilder(wx.Panel):
                 oldest.result()
         else:
             _save_thumbnail_pair(sc4data[0], w, h, data)
-        self.viewer.s3d_mesh.FreeAll(self.viewer.s3d_textures_holder)
+        mesh.FreeMeshOnly(self.viewer.s3d_textures_holder)
+        to_release = []
+        for key in tex_keys:
+            count = self._prefetch_refs.get(key, 0)
+            if count <= 1:
+                self._prefetch_refs.pop(key, None)
+                to_release.append(key)
+            else:
+                self._prefetch_refs[key] = count - 1
+        self.viewer.s3d_textures_holder.release_keys(to_release)
+        self.viewer.s3d_mesh = None
         return
 
     def _present_thumbnail(self, color_texture):

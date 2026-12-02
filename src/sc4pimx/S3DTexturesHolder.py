@@ -305,6 +305,24 @@ class S3DTexturesHolder(object):
             cached['gl_bytes'][m] = 0
             cached['gl'][m] = None
 
+    def release_keys(self, keys):
+        """Free GL layers and drop cache entries for specific texture IDs."""
+        if not keys:
+            return
+        made_current = False
+        for key in keys:
+            cached = self.textures.pop(key, None)
+            if cached is None:
+                continue
+            for future in cached['future'].values():
+                if future is not None:
+                    future.cancel()
+            if cached['gl'].get(False) or cached['gl'].get(True):
+                if not made_current:
+                    self.glCanvas.SetCurrent()
+                    made_current = True
+                self._free_gl_layers(cached)
+
     def Free(self):
         self.glCanvas.SetCurrent()
         for cached in self.textures.values():
@@ -326,12 +344,19 @@ class S3DTexturesHolder(object):
         lazily on the first night/day toggle (see :meth:`SetNightMode`),
         which keeps the load-time decode queue at one job per texture.
         """
-        try:
-            self.glCanvas.SetCurrent()
-            old = self.textures[textureID]
-            self._free_gl_layers(old)
-        except Exception:
-            pass
+        old = self.textures.get(textureID)
+        if old is not None:
+            if old.get('day') is entry and old.get('night') is night_entry:
+                mode = self._effective_mode(old)
+                if old['gl'].get(mode) is not None or old['future'].get(mode) is not None:
+                    return
+                self._schedule_decode(old, mode)
+                return
+            try:
+                self.glCanvas.SetCurrent()
+                self._free_gl_layers(old)
+            except Exception:
+                pass
         cached = {
             'day': entry,
             'night': night_entry,
@@ -424,7 +449,7 @@ class S3DTexturesHolder(object):
         self._evict_texture_layers(cached)
         return True
 
-    def flush_pending(self, timeout=15.0):
+    def flush_pending(self, timeout=15.0, keys=None):
         """Block until the active-mode decode for every texture is uploaded.
 
         Normal rendering is lazy: FSH decoding runs on a background worker and
@@ -433,13 +458,19 @@ class S3DTexturesHolder(object):
         the capture before that happens, so the model draws with no texture and
         the shader paints it solid red (the untextured marker colour). Here the
         decodes for the currently active mode are awaited, then the uploads run
-        on this thread (which owns the GL context). Returns True if everything
-        is ready, False on timeout.
+        on this thread (which owns the GL context). When *keys* is provided,
+        only those texture IDs are awaited/uploaded so lookahead prefetches can
+        continue decoding in the background. Returns True if everything is
+        ready, False on timeout.
         """
         self.glCanvas.SetCurrent()
         deadline = time.monotonic() + max(0.0, timeout)
         ready = True
-        for cached in list(self.textures.values()):
+        if keys is None:
+            entries = list(self.textures.values())
+        else:
+            entries = [self.textures[k] for k in keys if k in self.textures]
+        for cached in entries:
             mode = self._effective_mode(cached)
             future = cached['future'].get(mode)
             if future is None:
@@ -456,7 +487,7 @@ class S3DTexturesHolder(object):
                 ready = False
         # Uploads must happen on the context-owning thread, so do them here
         # rather than inside the decode worker.
-        for cached in list(self.textures.values()):
+        for cached in entries:
             mode = self._effective_mode(cached)
             if cached['future'].get(mode) is not None:
                 if not self._upload_layers(cached, mode):

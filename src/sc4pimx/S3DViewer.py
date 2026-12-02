@@ -66,7 +66,8 @@ class S3DViewer(object):
 
     def refresh(self, b):
         self.openGLCanvas.displayer = self
-        self.openGLCanvas.Refresh(b)
+        if not getattr(self, 'suppress_refresh', False):
+            self.openGLCanvas.Refresh(b)
 
     def init_gl(self):
         self.openGLCanvas.displayer = self
@@ -93,9 +94,9 @@ class S3DViewer(object):
         self.render_frame()
         self.openGLCanvas.SwapBuffers()
 
-    def render_frame(self):
+    def render_frame(self, viewport_size=None):
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
-        self.draw_background()
+        self.draw_background(viewport_size=viewport_size)
         if self.s3d_mesh is None:
             return
         if self.use_best_fit:
@@ -137,8 +138,11 @@ class S3DViewer(object):
             self.posx = (maxX + minX) / 2.0
             self.posy = (maxY + minY) / 2.0
             self.posz = maxZ
-            self.size = self.openGLCanvas.GetClientSize()
-            w, h = self.openGLCanvas.GetPhysicalSize()
+            if viewport_size is not None:
+                w, h = viewport_size
+            else:
+                self.size = self.openGLCanvas.GetClientSize()
+                w, h = self.openGLCanvas.GetPhysicalSize()
             if w > h:
                 w = h
             if h > w:
@@ -154,8 +158,11 @@ class S3DViewer(object):
                 angleX = 35
             else:
                 angleX = 30
-            self.size = self.openGLCanvas.GetClientSize()
-            w, h = self.openGLCanvas.GetPhysicalSize()
+            if viewport_size is not None:
+                w, h = viewport_size
+            else:
+                self.size = self.openGLCanvas.GetClientSize()
+                w, h = self.openGLCanvas.GetPhysicalSize()
             w = max(w, 1)
             h = max(h, 1)
             valW = w * 20.0 / 400.0
@@ -186,8 +193,8 @@ class S3DViewer(object):
                            mvp=self._model_mvp, normal_matrix=self._model_normal)
         return
 
-    def draw_background(self):
-        w, h = self.openGLCanvas.GetPhysicalSize()
+    def draw_background(self, viewport_size=None):
+        w, h = viewport_size if viewport_size is not None else self.openGLCanvas.GetPhysicalSize()
         w = max(w, 1)
         h = max(h, 1)
         glViewport(0, 0, w, h)

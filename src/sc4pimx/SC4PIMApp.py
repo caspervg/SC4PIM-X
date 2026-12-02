@@ -6935,7 +6935,13 @@ class MainFrame(wx.Frame):
                 dlg.SetProgress(0, total_models)
                 last_ui_update = 0.0
                 slice_start = time.perf_counter()
+                prefetch_ahead = 4
+                for p_idx in range(min(prefetch_ahead, total_models)):
+                    builder.Prefetch(missing_models[p_idx])
                 for index, data in enumerate(missing_models, 1):
+                    next_p = index - 1 + prefetch_ahead
+                    if next_p < total_models:
+                        builder.Prefetch(missing_models[next_p])
                     now = time.perf_counter()
                     should_present = (now - last_ui_update >= 0.08) or (index == total_models)
                     if should_present:

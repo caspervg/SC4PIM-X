@@ -893,6 +893,13 @@ class S3D(object):
         self._normal_cache[key] = normals
         return normals
 
+    def FreeMeshOnly(self, s3DTexturesHolder):
+        """Free this mesh's GL buffers and parsed arrays while keeping shared textures."""
+        s3DTexturesHolder.drop_mesh_buffers(self)
+        for attr in ('vertexBuffers', 'matBlocks', 'primBlocks', 'IndexBlocks', 'anims'):
+            if hasattr(self, attr):
+                delattr(self, attr)
+
     def FreeAll(self, s3DTexturesHolder):
         s3DTexturesHolder.drop_mesh_buffers(self)
         s3DTexturesHolder.Free()
