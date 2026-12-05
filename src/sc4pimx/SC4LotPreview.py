@@ -772,7 +772,6 @@ class LotEditorWin(wx.Frame):
         self.descPage = parent
         self.dragQuad = None
         self.dragSelect = False
-        self.rtk4Offsets = {}
         self.newIds = []
         self.selected = []
         self.quadSelected = []
@@ -4736,24 +4735,7 @@ class LotEditorWin(wx.Frame):
             return "not found"
         self._contextBuildingDescriptors = list(selectedDesc)
         for desc in selectedDesc:
-            rkt0 = desc.exemplar.GetProp(662775840)
-            rkt1 = desc.exemplar.GetProp(662775841)
-            rkt3 = desc.exemplar.GetProp(662775843)
-            rkt4 = desc.exemplar.GetProp(662775844)
-            rkt5 = desc.exemplar.GetProp(662775845)
-            buildingViewer = None
-            if rkt0:
-                buildingViewer = ResourceViewer(662775840, rkt0, self.virtualDAT, None)
-            elif rkt1:
-                buildingViewer = ResourceViewer(662775841, rkt1, self.virtualDAT, None)
-            elif rkt3:
-                buildingViewer = ResourceViewer(662775843, rkt3, self.virtualDAT, None)
-            elif rkt4:
-                # RKT4 offset reps are (X, Y, Z) with Y vertical.
-                self.rtk4Offsets[buildingID] = (ToCoord(rkt4[1]), ToCoord(rkt4[2]), ToCoord(rkt4[3]))
-                buildingViewer = ResourceViewer(662775844, rkt4, self.virtualDAT, None)
-            elif rkt5:
-                buildingViewer = ResourceViewer(662775845, rkt5, self.virtualDAT, None)
+            buildingViewer = model_viewer(desc.exemplar, self.virtualDAT)
             if buildingViewer is not None:
                 buildingViewer.night_state = night_state_for(desc.exemplar)
                 buildingViewer.lighting_exemplar = desc.exemplar
@@ -4887,29 +4869,12 @@ class LotEditorWin(wx.Frame):
 
         if selectedDesc is None:
             return (None, "not found")
-        rkt0 = selectedDesc.exemplar.GetProp(662775840)
-        rkt1 = selectedDesc.exemplar.GetProp(662775841)
-        rkt3 = selectedDesc.exemplar.GetProp(662775843)
-        rkt4 = selectedDesc.exemplar.GetProp(662775844)
-        rkt5 = selectedDesc.exemplar.GetProp(662775845)
         if IsEffectDesc(selectedDesc):
             if selectedDesc not in self.lotEffectDescs:
                 self.lotEffectDescs.append(selectedDesc)
         elif selectedDesc not in self.lotPropDescs:
             self.lotPropDescs.append(selectedDesc)
-        propViewer = None
-        if rkt0:
-            propViewer = ResourceViewer(662775840, rkt0, self.virtualDAT, None)
-        elif rkt1:
-            propViewer = ResourceViewer(662775841, rkt1, self.virtualDAT, None)
-        elif rkt3:
-            propViewer = ResourceViewer(662775843, rkt3, self.virtualDAT, None)
-        elif rkt4:
-            # RKT4 offset reps are (X, Y, Z) with Y vertical.
-            self.rtk4Offsets[propID] = (ToCoord(rkt4[1]), ToCoord(rkt4[2]), ToCoord(rkt4[3]))
-            propViewer = ResourceViewer(662775844, rkt4, self.virtualDAT, None)
-        elif rkt5:
-            propViewer = ResourceViewer(662775845, rkt5, self.virtualDAT, None)
+        propViewer = model_viewer(selectedDesc.exemplar, self.virtualDAT)
         if propViewer is not None:
             propViewer.night_state = night_state_for(selectedDesc.exemplar)
             propViewer.lighting_exemplar = selectedDesc.exemplar
@@ -4950,24 +4915,7 @@ class LotEditorWin(wx.Frame):
             return (None, "not found")
         if selectedDesc not in self.lotFloraDescs:
             self.lotFloraDescs.append(selectedDesc)
-        rkt0 = selectedDesc.exemplar.GetProp(662775840)
-        rkt1 = selectedDesc.exemplar.GetProp(662775841)
-        rkt3 = selectedDesc.exemplar.GetProp(662775843)
-        rkt4 = selectedDesc.exemplar.GetProp(662775844)
-        rkt5 = selectedDesc.exemplar.GetProp(662775845)
-        propViewer = None
-        if rkt0:
-            propViewer = ResourceViewer(662775840, rkt0, self.virtualDAT, None)
-        elif rkt1:
-            propViewer = ResourceViewer(662775841, rkt1, self.virtualDAT, None)
-        elif rkt3:
-            propViewer = ResourceViewer(662775843, rkt3, self.virtualDAT, None)
-        elif rkt4:
-            # RKT4 offset reps are (X, Y, Z) with Y vertical.
-            self.rtk4Offsets[propID] = (ToCoord(rkt4[1]), ToCoord(rkt4[2]), ToCoord(rkt4[3]))
-            propViewer = ResourceViewer(662775844, rkt4, self.virtualDAT, None)
-        elif rkt5:
-            propViewer = ResourceViewer(662775845, rkt5, self.virtualDAT, None)
+        propViewer = model_viewer(selectedDesc.exemplar, self.virtualDAT)
         if propViewer is not None:
             propViewer.night_state = night_state_for(selectedDesc.exemplar)
             propViewer.lighting_exemplar = selectedDesc.exemplar
@@ -5343,10 +5291,11 @@ class LotEditorWin(wx.Frame):
         if tid not in self._t21_tile_viewers:
             viewer = None
             asset = self.virtualDAT.GetNetworkTileResolver().resolve(tid)
-            if asset.kind == "s3d" and asset.s3d_tgi is not None:
+            if asset.kind == "s3d" and asset.s3d_rkt is not None:
                 try:
-                    rkt_prop = 662775841 if asset.s3d_is_rkt1 else 662775840
-                    viewer = ResourceViewer(rkt_prop, asset.s3d_tgi, self.virtualDAT, None)
+                    viewer = ResourceViewer(*asset.s3d_rkt, self.virtualDAT, None)
+                    # the game turns a network model in 3D unless the tile uses RKT1, which faces the camera
+                    viewer.full_geometry = asset.s3d_rkt[0] != RKT1
                     viewer.PreLoad(self.virtualDAT, self.s3DTexturesHolder)
                 except Exception:
                     logger.debug("Failed preloading T21 S3D tile 0x%08X", tid, exc_info=True)
@@ -5779,7 +5728,7 @@ class LotEditorWin(wx.Frame):
             logger.debug("T21 3D SC4Path overlay error", exc_info=True)
 
     def _t21_submit_sim_props_3d(
-        self, rot2D, rotation, rotMapping, assetZoom, viewZoom, half_x, half_y, rtk4_get, zero_offset, model_batches
+        self, rot2D, rotation, rotMapping, assetZoom, viewZoom, half_x, half_y, zero_offset, model_batches
     ):
         """Submit the props of the T21s the simulator placed around the edited tile."""
         for c in self._t21_sim_cells:
@@ -5789,9 +5738,8 @@ class LotEditorWin(wx.Frame):
                 if c.live and not self._viewer_is_temporally_active(viewer):
                     continue
                 rv, x, z, o, _box = self._t21_sim_place(c, rec)
-                rtk4 = rtk4_get(rv[12], zero_offset) if c.live and rtk4_get is not None else zero_offset
                 self.DrawModel(
-                    rtk4,
+                    zero_offset,
                     viewer,
                     rot2D,
                     (rotation + rotMapping[o]) % 4,
@@ -7105,6 +7053,8 @@ class LotEditorWin(wx.Frame):
             return
         if resource.viewingData == []:
             return
+        if not (getattr(resource, "zoom_mask", 0x1F) >> min(zoom, 4)) & 1:
+            return
         # Props with exemplar property 0x49C9C93C ("Nighttime State Change")
         # render a different model state at night. The property's value is the
         # destination state index; fall through to state 0 if it points out
@@ -7136,10 +7086,11 @@ class LotEditorWin(wx.Frame):
         # at its own per-record offset; props without grouped states fall back
         # to the single representative model and the caller's rtk offset.
         state_models = getattr(resource, "stateModels", None)
-        if state_models is not None and state_idx < len(state_models):
-            members = state_models[state_idx]
+        if state_models is not None:
+            members = state_models[state_idx] if state_idx < len(state_models) else ()
         else:
             members = ((resource.viewingData[state_idx], None),)
+        full_geometry = getattr(resource, "full_geometry", False)
         for model, raw_offset in members:
             if raw_offset is None:
                 offset = rtk
@@ -7159,6 +7110,7 @@ class LotEditorWin(wx.Frame):
                 shadow_direction=shadow_direction,
                 shadow_origin_y=shadow_origin_y,
                 anchor=anchor,
+                full_geometry=full_geometry,
             )
         return
 
@@ -7177,6 +7129,7 @@ class LotEditorWin(wx.Frame):
         shadow_direction=None,
         shadow_origin_y=0.0,
         anchor=None,
+        full_geometry=False,
     ):
         render = self._render_context
 
@@ -7259,21 +7212,27 @@ class LotEditorWin(wx.Frame):
                     shadow_direction=shadow_direction,
                     shadow_origin_y=shadow_origin_y,
                     anchor=None,
+                    full_geometry=full_geometry,
                 )
             return
-        if what.__class__ == SC4Model1MeshPerZoom:
-            # RKT3 animation vertices are real world-relative geometry, not
-            # camera-baked RKT1 carriers. Rotating only the shadow pass moves
-            # distributed animation planes around the prop anchor.
-            self._submit_s3d_model(
-                what.s3dMeshes[zoom],
-                shader_program,
-                lighting_state,
-                model_batches,
-                shadow=shadow,
-                shadow_projection=shadow_projection(),
-            )
-        elif what.__class__ == SC4ModelMesh:
+        if what.__class__ in (SC4ModelMesh, SC4Model1MeshPerZoom) and full_geometry:
+            # Like the game, a full-geometry model turns with the object and the view, and its offset does not turn
+            mesh = what.mainMesh if what.__class__ == SC4ModelMesh else what.s3dMeshes[zoom]
+            yaw = (180, -90, 0, 90)[0] - (180, -90, 0, 90)[rotFlag]
+            with render.pushed():
+                render.translate(-offset[0], offset[1], -offset[2])
+                render.rotate(yaw, 0, 1, 0)
+                self._submit_s3d_model(
+                    mesh,
+                    shader_program,
+                    lighting_state,
+                    model_batches,
+                    shadow=shadow,
+                    shadow_projection=shadow_projection(yaw, offset[1]),
+                )
+        elif what.__class__ in (SC4ModelMesh, SC4Model1MeshPerZoom):
+            # RKT3 is RKT0 with one mesh per zoom: the game places both facing the camera
+            mesh = what.mainMesh if what.__class__ == SC4ModelMesh else what.s3dMeshes[zoom]
             rotMapping = [180, -90, 0, 90]
             # RKT0 is a single mesh pre-projected for one (North) view and reused
             # at every rotation. SC4 S3D geometry is baked 2.5D -- the dimetric
@@ -7303,7 +7262,11 @@ class LotEditorWin(wx.Frame):
                 # still carries them, and strip the same rot2D from the light so
                 # local_direction stays at its North value. At rot2D == 0 this is
                 # identical to the old path; other rotations now match North.
-                if shadow:
+                if shadow and what.__class__ == SC4Model1MeshPerZoom:
+                    # RKT3 animation planes are spread around the anchor: the shadow keeps the visible basis
+                    render.model[0:3, 0:3] = base_basis
+                    projector_yaw = -rot2D
+                elif shadow:
                     render.model[0:3, 0:3] = (
                         base_basis
                         @ _cached_rotate_y3(-rotMapping[rotFlag])
@@ -7314,7 +7277,7 @@ class LotEditorWin(wx.Frame):
                     render.model[0:3, 0:3] = base_basis
                     projector_yaw = -rotMapping[rotFlag]
                 self._submit_s3d_model(
-                    what.mainMesh,
+                    mesh,
                     shader_program,
                     lighting_state,
                     model_batches,
@@ -7381,8 +7344,6 @@ class LotEditorWin(wx.Frame):
         shadow_batches = {}
         half_x = lotSizeXOver * 0.5
         half_y = lotSizeYOver * 0.5
-        rtk4_offsets = getattr(self, "rtk4Offsets", None)
-        rtk4_get = rtk4_offsets.get if rtk4_offsets else None
         zero_offset = (0, 0, 0)
 
         t21_flip = getattr(self, "is_t21", False) and self._t21_tile_flip
@@ -7392,9 +7353,8 @@ class LotEditorWin(wx.Frame):
             offsetX = ToCoord(rv[3]) - half_x
             origin_y = ToCoord(rv[4])
             offsetZ = ToCoord(rv[5]) - half_y
-            rtk4 = rtk4_get(rv[12], zero_offset) if rtk4_get is not None else zero_offset
             self.DrawModel(
-                rtk4,
+                zero_offset,
                 viewer,
                 rot2D,
                 (rotation + rotMapping[rv[2]]) % 4,
@@ -7576,8 +7536,6 @@ class LotEditorWin(wx.Frame):
         lotSizeYOver = self.lotSizeYOver
         half_x = lotSizeXOver * 0.5
         half_y = lotSizeYOver * 0.5
-        rtk4_offsets = getattr(self, "rtk4Offsets", None)
-        rtk4_get = rtk4_offsets.get if rtk4_offsets else None
         zero_offset = (0, 0, 0)
 
         # Precompute shared SC4Model frame transforms once so each prop/flora
@@ -7624,9 +7582,8 @@ class LotEditorWin(wx.Frame):
                         offsetX = ToCoord(b[3]) - half_x
                         origin_y = ToCoord(b[4])
                         offsetZ = ToCoord(b[5]) - half_y
-                        rtk4 = rtk4_get(b[12], zero_offset) if rtk4_get is not None else zero_offset
                         self.DrawModel(
-                            rtk4,
+                            zero_offset,
                             bviewer,
                             rot2D,
                             (rotation + rotMapping[b[2]]) % 4,
@@ -7665,9 +7622,8 @@ class LotEditorWin(wx.Frame):
                         offsetX = ToCoord(rv[3]) - half_x
                         origin_y = ToCoord(rv[4])
                         offsetZ = ToCoord(rv[5]) - half_y
-                        rtk4 = rtk4_get(rv[12], zero_offset) if rtk4_get is not None else zero_offset
                         self.DrawModel(
-                            rtk4,
+                            zero_offset,
                             tempViewer,
                             rot2D,
                             (rotation + rotMapping[rv[2]]) % 4,
@@ -7695,9 +7651,8 @@ class LotEditorWin(wx.Frame):
                         offsetX = ToCoord(rv[3]) - half_x
                         origin_y = ToCoord(rv[4])
                         offsetZ = ToCoord(rv[5]) - half_y
-                        rtk4 = rtk4_get(rv[12], zero_offset) if rtk4_get is not None else zero_offset
                         self.DrawModel(
-                            rtk4,
+                            zero_offset,
                             tempViewer,
                             rot2D,
                             (rotation + rotMapping[rv[2]]) % 4,
@@ -7710,7 +7665,7 @@ class LotEditorWin(wx.Frame):
 
             if getattr(self, "is_t21", False):
                 self._t21_submit_sim_props_3d(
-                    rot2D, rotation, rotMapping, assetZoom, viewZoom, half_x, half_y, rtk4_get, zero_offset, model_batches
+                    rot2D, rotation, rotMapping, assetZoom, viewZoom, half_x, half_y, zero_offset, model_batches
                 )
             self._flush_model_batches(model_batches)
             # GL_LEQUAL considers smaller depth nearer, so paint transparent ATCs
@@ -7719,10 +7674,9 @@ class LotEditorWin(wx.Frame):
                 with self._render_context.pushed():
                     offsetX = ToCoord(prop[3]) - half_x
                     offsetZ = ToCoord(prop[5]) - half_y
-                    rtk4 = rtk4_get(prop[12], zero_offset) if rtk4_get is not None else zero_offset
                     self._render_context.translate(offsetX, ToCoord(prop[4]), offsetZ)
                     self.DrawModel(
-                        rtk4, propViewer, rot2D, (rotation + rotMapping[prop[2]]) % 4, prop[2], assetZoom, viewZoom
+                        zero_offset, propViewer, rot2D, (rotation + rotMapping[prop[2]]) % 4, prop[2], assetZoom, viewZoom
                     )
         finally:
             self._frame_sc4model_cache = None

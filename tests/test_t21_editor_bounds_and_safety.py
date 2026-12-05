@@ -151,14 +151,9 @@ def test_network_tile_resolver_s3d_zoom_offsets_and_thread_safety():
     vdat.addEntries(entries, None, False, False)
 
     resolver = NetworkTileResolver(vdat)
-    asset = resolver.resolve(0x5A000000)
-    assert asset.kind == "s3d"
-    assert asset.s3d_is_rkt1 is True
-    assert asset.s3d_tgi == (S3D_TYPE, NETWORK_S3D_GROUP, 0x5A000000)
-
-    # All 20 S3D entries collapse into a single browseable base tile
-    s3d_tiles = [b.tile_id for b in resolver.list_browseable_tiles() if b.kind == "s3d"]
-    assert s3d_tiles.count(0x5A000000) == 1
+    # Like the game, models in the shared S3D group do not make a tile without an AutoTileBase RKT
+    assert resolver.resolve(0x5A000000).kind == "missing"
+    assert 0x5A000000 not in [b.tile_id for b in resolver.list_browseable_tiles()]
 
     # Concurrent resolve on unread AutoTileBase entry must not raise AttributeError
     with ThreadPoolExecutor(max_workers=4) as pool:

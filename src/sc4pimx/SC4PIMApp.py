@@ -43,7 +43,7 @@ from .DependenciesDlg import *
 from .logsetup import configure_logging
 from .paths import asset_path, ensure_user_data_dir, image_db_dir, image_db_path, is_user_override, override_label, user_data_path
 from .S3DViewer import S3DViewer
-from .SC4Data import conversion_target_kind, list_convertible_categories, make_ltext_entry
+from .SC4Data import conversion_target_kind, list_convertible_categories, make_ltext_entry, model_viewer
 from .SC4DataFunctions import (
     LOT_CONFIG_PROPERTY_FIRST as _LOT_CONFIG_PROPERTY_FIRST,
     LOT_CONFIG_PROPERTY_LAST as _LOT_CONFIG_PROPERTY_LAST,
@@ -2581,7 +2581,7 @@ class MyTreeCtrl(wx.TreeCtrl):
                 virtual_dat.allTextures.append(entry)
         if entry.tgi[0] == 1523640343 and entry.tgi[2] & 4095 == 0:
             model = SC4Model(entry.tgi[1], entry.tgi[2], virtual_dat)
-            if model.is_valid:
+            if model.complete:
                 virtual_dat.standardModelsDict[entry.tgi] = model
                 virtual_dat.standardModels.append(StandardModel(entry, model))
             else:
@@ -3170,23 +3170,7 @@ class NoteBookPanel(wx.Panel):
         mw['PropColRep'] = int(self.listProperties.GetColumnWidth(3))
 
     def RebuildViewer(self):
-        rkt0 = self.exemplar.GetProp(662775840)
-        rkt1 = self.exemplar.GetProp(662775841)
-        rkt3 = self.exemplar.GetProp(662775843)
-        rkt4 = self.exemplar.GetProp(662775844)
-        rkt5 = self.exemplar.GetProp(662775845)
-        view = None
-        if rkt0:
-            view = ResourceViewer(662775840, rkt0, self.virtual_dat, self.parent.parent, self.exemplar.entry.tgi)
-        elif rkt1:
-            view = ResourceViewer(662775841, rkt1, self.virtual_dat, self.parent.parent, self.exemplar.entry.tgi)
-        elif rkt3:
-            view = ResourceViewer(662775843, rkt3, self.virtual_dat, self.parent.parent, self.exemplar.entry.tgi)
-        elif rkt4:
-            view = ResourceViewer(662775844, rkt4, self.virtual_dat, self.parent.parent, self.exemplar.entry.tgi)
-        elif rkt5:
-            view = ResourceViewer(662775845, rkt5, self.virtual_dat, self.parent.parent, self.exemplar.entry.tgi)
-        self.view = view
+        self.view = model_viewer(self.exemplar, self.virtual_dat, self.parent.parent, self.exemplar.entry.tgi)
         return
 
     def _safe_exemplar_name(self):

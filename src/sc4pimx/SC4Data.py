@@ -137,22 +137,6 @@ class FloraDesc():
             self.name = 'Unnamed 0x%08X-0x%08X-0x%08X' % (entry.tgi[0], entry.tgi[1], entry.tgi[2])
 
         self.fileName = entry.fileName
-        self.rtk = None
-        self.rtk = self.exemplar.GetProp(662775840)
-        if self.rtk is not None:
-            self.rtk = tuple(self.rtk)
-        else:
-            self.rtk = self.exemplar.GetProp(662775841)
-            if self.rtk is not None:
-                self.rtk = tuple(self.rtk)
-            else:
-                self.rtk = self.exemplar.GetProp(662775844)
-                if self.rtk is not None:
-                    self.rtk = tuple(self.rtk[5:8])
-                else:
-                    self.rtk = self.exemplar.GetProp(662775843)
-                    if self.rtk is not None:
-                        self.rtk = tuple(self.rtk[0:2] + [self.rtk[-1]])
         return
 
 
@@ -179,22 +163,6 @@ class FoundationDesc():
             self.name = 'Unnamed 0x%08X-0x%08X-0x%08X' % (entry.tgi[0], entry.tgi[1], entry.tgi[2])
 
         self.fileName = entry.fileName
-        self.rtk = None
-        self.rtk = self.exemplar.GetProp(662775840)
-        if self.rtk is not None:
-            self.rtk = tuple(self.rtk)
-        else:
-            self.rtk = self.exemplar.GetProp(662775841)
-            if self.rtk is not None:
-                self.rtk = tuple(self.rtk)
-            else:
-                self.rtk = self.exemplar.GetProp(662775844)
-                if self.rtk is not None:
-                    self.rtk = tuple(self.rtk[5:8])
-                else:
-                    self.rtk = self.exemplar.GetProp(662775843)
-                    if self.rtk is not None:
-                        self.rtk = tuple(self.rtk[0:2] + [self.rtk[-1]])
         return
 
 
@@ -234,22 +202,6 @@ class BuildingDesc():
             self.name = 'Unnamed 0x%08X-0x%08X-0x%08X' % (entry.tgi[0], entry.tgi[1], entry.tgi[2])
 
         self.fileName = entry.fileName
-        self.rtk = None
-        self.rtk = self.exemplar.GetProp(662775840)
-        if self.rtk is not None:
-            self.rtk = tuple(self.rtk)
-        else:
-            self.rtk = self.exemplar.GetProp(662775841)
-            if self.rtk is not None:
-                self.rtk = tuple(self.rtk)
-            else:
-                self.rtk = self.exemplar.GetProp(662775844)
-                if self.rtk is not None:
-                    self.rtk = tuple(self.rtk[5:8])
-                else:
-                    self.rtk = self.exemplar.GetProp(662775843)
-                    if self.rtk is not None:
-                        self.rtk = tuple(self.rtk[0:2] + [self.rtk[-1]])
         return
 
 
@@ -709,7 +661,6 @@ class LotDesc():
             self.name = 'Unnamed 0x%08X-0x%08X-0x%08X' % (entry.tgi[0], entry.tgi[1], entry.tgi[2])
 
         self.fileName = entry.fileName
-        self.rtk = None
         return
 
 
@@ -729,23 +680,76 @@ class PropDesc(object):
             self.name = 'Unnamed 0x%08X-0x%08X-0x%08X' % (entry.tgi[0], entry.tgi[1], entry.tgi[2])
 
         self.fileName = entry.fileName
-        self.rtk = None
-        self.rtk = self.exemplar.GetProp(662775840)
-        if self.rtk is not None:
-            self.rtk = tuple(self.rtk)
-        else:
-            self.rtk = self.exemplar.GetProp(662775841)
-            if self.rtk is not None:
-                self.rtk = tuple(self.rtk)
-            else:
-                self.rtk = self.exemplar.GetProp(662775844)
-                if self.rtk is not None:
-                    self.rtk = tuple(self.rtk[5:8])
-                else:
-                    self.rtk = self.exemplar.GetProp(662775843)
-                    if self.rtk is not None:
-                        self.rtk = tuple(self.rtk[0:2] + [self.rtk[-1]])
         return
+
+
+RKT0, RKT1, RKT2, RKT3, RKT4, RKT5 = range(0x27812820, 0x27812826)
+FULL_GEOMETRY_PROP = 0xE83A081D
+ZOOM_MASK_PROP = 0x0ABFC024
+S3D_TYPE = 0x5AD0E817
+ATC_TYPE = 698733036
+# our per-zoom mesh order -> the game's RKT1 view slot (IID + slot * 0x10)
+_VIEW_SLOTS = (0, 3, 2, 1)
+# values after the RKT type in an RKT4 record, as the game reads them
+_RKT4_PAYLOAD = {RKT0: 3, RKT1: 3, RKT2: 30, RKT3: 5}
+
+
+def first_rkt(exemplar):
+    """(property, values) of the model property the game uses: the first of RKT0..RKT5 present."""
+    for prop in (RKT0, RKT1, RKT2, RKT3, RKT4, RKT5):
+        data = exemplar.GetProp(prop)
+        if data:
+            return prop, tuple(data)
+    return None
+
+
+def model_viewer(exemplar, virtualDAT, mainFrame=None, tgi=None):
+    """ResourceViewer for an exemplar's model, with its zoom mask and full-geometry flag, or None."""
+    rkt = first_rkt(exemplar)
+    if rkt is None:
+        return None
+    viewer = ResourceViewer(rkt[0], rkt[1], virtualDAT, mainFrame, tgi)
+    viewer.full_geometry = exemplar.GetProp(FULL_GEOMETRY_PROP) is not None
+    mask = exemplar.GetProp(ZOOM_MASK_PROP)
+    if mask:
+        viewer.zoom_mask = int(mask[0])
+    return viewer
+
+
+def _rkt_model(prop, data, virtualDAT):
+    """Cached model for one RKT0/1/2/3 value (T, G, I...), or None when no mesh exists."""
+    data = tuple(data)
+    if len(data) < 3:
+        return None
+    if prop == RKT0:
+        if data[0] == ATC_TYPE:
+            return virtualDAT.atcsDict.get(data)
+        cache, key = virtualDAT.otherModelsDict, data
+    elif prop == RKT1:
+        cache, key = virtualDAT.standardModelsDict, data[:3]
+    elif prop == RKT2:
+        cache, key = virtualDAT.standardModelsDict, (RKT2,) + data
+    elif prop == RKT3:
+        cache, key = virtualDAT.otherModelsDict, data[:3]
+    else:
+        return None
+    if key in cache:
+        return cache[key]
+    if prop == RKT0:
+        what = SC4ModelMesh(data[1], data[2], virtualDAT)
+    elif prop == RKT1:
+        what = SC4Model(data[1], data[2], virtualDAT)
+    elif prop == RKT2:
+        ids = data[2:] + (0,) * 20
+        what = SC4Model(data[1], data[2], virtualDAT, [[ids[z * 4 + slot] for slot in _VIEW_SLOTS] for z in range(5)])
+    else:
+        what = SC4Model1MeshPerZoom(data[0], data[1], data[2:7], virtualDAT)
+    if not what.is_valid:
+        return None
+    models = virtualDAT.otherModels if prop in (RKT0, RKT3) else virtualDAT.standardModels
+    models.append(StandardModel(what.mainMesh.entry, what))
+    cache[key] = what
+    return what
 
 
 class ResourceKey():
@@ -773,93 +777,40 @@ class ResourceViewer():
         # state can contain several models -- e.g. a Maxis lamppost's night
         # state is the pole plus its light cone(s). None for other RK types.
         self.stateModels = None
-        if self.rkType == 662775840:
-            if rktData[0] == 698733036:
-                if rktData in virtualDAT.atcsDict:
-                    self.viewingData.append(virtualDAT.atcsDict[rktData])
-            elif rktData in virtualDAT.otherModelsDict:
-                self.viewingData.append(virtualDAT.otherModelsDict[rktData])
-            else:
-                what = SC4ModelMesh(rktData[1], rktData[2], virtualDAT)
-                if not what.is_valid:
-                    return None
-                virtualDAT.otherModels.append(
-                    StandardModel(virtualDAT.getEntry(rktData[0], rktData[1], rktData[2]), what))
-                virtualDAT.otherModelsDict[rktData] = what
-                self.viewingData.append(what)
-        if self.rkType == 662775841 or self.rkType == 662775845:
-            if rktData in virtualDAT.standardModelsDict:
-                self.viewingData.append(virtualDAT.standardModelsDict[rktData])
-            else:
-                what = SC4Model(rktData[1], rktData[2], virtualDAT)
-                if not what.is_valid:
-                    return None
-                virtualDAT.standardModels.append(
-                    StandardModel(virtualDAT.getEntry(rktData[0], rktData[1], rktData[2]), what))
-                virtualDAT.standardModelsDict[rktData] = what
-                self.viewingData.append(what)
-        if self.rkType == 662775843:
-            if rktData[0:3] in virtualDAT.otherModelsDict:
-                self.viewingData.append(virtualDAT.otherModelsDict[rktData[0:3]])
-            else:
-                what = SC4Model1MeshPerZoom(rktData[0], rktData[1], rktData[2:], virtualDAT)
-                if not what.bValid:
-                    return None
-                virtualDAT.otherModels.append(
-                    StandardModel(virtualDAT.getEntry(rktData[0], rktData[1], rktData[2]), what))
-                virtualDAT.otherModelsDict[rktData[0:3]] = what
-                self.viewingData.append(what)
-        if self.rkType == 662775844:
-            # Each 8-value record is (stateIndex, offX, offY, offZ, innerRKType,
-            # T, G, I). data[0] is the model state index: the game's
-            # cSC4ModelMakerUtility::GetAllModelInstanceIDs selects the record
-            # whose first value matches the requested state, so records may be
-            # stored out of order (e.g. CP semiseasonal props list state 1
-            # before state 0). Collect (stateIndex, model) and sort, otherwise
-            # the dormant/winter model renders for state 0.
+        # BuildingModelRotation (0xE83A081D): the model turns in the world instead of facing the camera
+        self.full_geometry = False
+        # AppearanceZoomsFlag (0x0ABFC024): bit n set = shown at zoom n + 1
+        self.zoom_mask = 0x1F
+        if rkType == RKT4:
+            # Records are (state, x, y, z, inner RKT, values...). The value count depends on the
+            # inner RKT, and the game draws the records whose state equals the occupant's state.
             groups = {}
             flat = []
-            for line in range(len(rktData) // 8):
-                data = rktData[line * 8:line * 8 + 8]
-                state_index = data[0]
-                # RKT4 reps after the state index are (X, Y, Z) with Y vertical,
-                # already matching the renderer's translate(x, y_vertical, z).
-                offset = (data[1], data[2], data[3])
-                model = None
-                if data[4] == 662775840:
-                    if data[5] == 698733036:
-                        if data[5:] in virtualDAT.atcsDict:
-                            model = virtualDAT.atcsDict[data[5:]]
-                    elif data[5:] in virtualDAT.otherModelsDict:
-                        model = virtualDAT.otherModelsDict[data[5:]]
-                    else:
-                        what = SC4ModelMesh(data[6], data[7], virtualDAT)
-                        if what.is_valid:
-                            virtualDAT.otherModels.append(
-                                StandardModel(virtualDAT.getEntry(data[5], data[6], data[7]), what))
-                            virtualDAT.otherModelsDict[data[5:]] = what
-                            model = what
-                if data[4] == 662775841:
-                    if data[5:] in virtualDAT.standardModelsDict:
-                        model = virtualDAT.standardModelsDict[data[5:]]
-                    else:
-                        what = SC4Model(data[6], data[7], virtualDAT)
-                        if what.is_valid:
-                            virtualDAT.standardModels.append(
-                                StandardModel(virtualDAT.getEntry(data[5], data[6], data[7]), what))
-                            virtualDAT.standardModelsDict[data[5:]] = what
-                            model = what
+            i = 0
+            while i + 5 <= len(rktData):
+                state, x, y, z, inner = rktData[i:i + 5]
+                size = _RKT4_PAYLOAD.get(inner)
+                if size is None or i + 5 + size > len(rktData):
+                    break
+                model = _rkt_model(inner, rktData[i + 5:i + 5 + size], virtualDAT)
+                i += 5 + size
                 if model is not None:
                     flat.append(model)
-                    groups.setdefault(state_index, []).append((model, offset))
-            # viewingData stays a flat per-record list (every model, in authored
-            # order) for the per-model state browser and PreLoad; stateModels
-            # groups the models by their state index for the lot renderer, which
-            # draws all of a state's models together (e.g. a lamppost's night
-            # pole + light cone).
+                    # offsets are (X, Y, Z) with Y vertical, as the renderer's translate expects
+                    groups.setdefault(state, []).append((model, (x, y, z)))
             self.viewingData = flat
-            self.stateModels = [groups[idx] for idx in sorted(groups)]
-
+            self.stateModels = [groups.get(state, []) for state in range(max(groups) + 1)] if groups else []
+        elif rkType == RKT5:
+            # RKT1 whose IID moves 0x10000 per occupant state
+            for state in range(16):
+                model = _rkt_model(RKT1, rktData[:2] + ((rktData[2] + state * 0x10000) & 0xFFFFFFFF,), virtualDAT)
+                if model is None:
+                    break
+                self.viewingData.append(model)
+        else:
+            model = _rkt_model(rkType, rktData, virtualDAT)
+            if model is not None:
+                self.viewingData.append(model)
         return None
 
     @property
@@ -916,15 +867,11 @@ class SC4Model1MeshPerZoom():
         self.GID = GID
         self.IID = IIDs[0]
         self.virtualDAT = virtualDAT
-        self.s3dMeshes = [S3D(virtualDAT.getEntry(1523640343, GID, x)) for x in IIDs]
-        self.mainMesh = self.s3dMeshes[0]
-        self.bValid = True
+        IIDs = tuple(IIDs[:5]) + (0,) * (5 - len(IIDs[:5]))
+        self.s3dMeshes = [S3D(virtualDAT.getEntry(S3D_TYPE, GID, x) if x else None) for x in IIDs]
+        self.mainMesh = next((m for m in self.s3dMeshes if m.entry is not None), self.s3dMeshes[0])
+        self.is_valid = self.bValid = self.mainMesh.entry is not None
         self.descName = self.name
-        for mesh in self.s3dMeshes:
-            if mesh.entry is None:
-                self.bValid = False
-
-        return
 
     def PreLoad(self, virtualDAT, s3DTexturesHolder):
         for mesh in self.s3dMeshes:
@@ -1002,7 +949,8 @@ class SC4ModelMesh():
 
 class SC4Model():
 
-    def __init__(self, GID, IID, virtualDAT):
+    def __init__(self, GID, IID, virtualDAT, iids=None):
+        """iids: 5 zooms x 4 views of instance ids (RKT2); default is the RKT1 layout from IID."""
         self.name = '0x%08X-0x%08X' % (GID, IID)
         # Always define descName; an xml SC4PLUGINDESC entry overrides it below
         # when present. Without this default, models lacking that xml raise
@@ -1011,41 +959,14 @@ class SC4Model():
         self.GID = GID
         self.IID = IID
         self.virtualDAT = virtualDAT
-        mainMesh = virtualDAT.getEntry(1523640343, GID, IID + 0)
-        self.s3dMeshes = [None, None, None, None, None]
-        self.s3dMeshes[0] = [mainMesh, virtualDAT.getEntry(1523640343, GID, IID + 48) or mainMesh,
-                             virtualDAT.getEntry(1523640343, GID, IID + 32) or mainMesh,
-                             virtualDAT.getEntry(1523640343, GID, IID + 16) or mainMesh]
-        self.s3dMeshes[1] = [
-            virtualDAT.getEntry(1523640343, GID, IID + 256) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 304) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 288) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 272) or mainMesh]
-        self.s3dMeshes[2] = [
-            virtualDAT.getEntry(1523640343, GID, IID + 512) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 560) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 544) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 528) or mainMesh]
-        self.s3dMeshes[3] = [
-            virtualDAT.getEntry(1523640343, GID, IID + 768) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 816) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 800) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 784) or mainMesh]
-        self.s3dMeshes[4] = [
-            virtualDAT.getEntry(1523640343, GID, IID + 1024) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 1072) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 1056) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 1040) or mainMesh]
-        nbrInit = 0
-        for zoom in self.s3dMeshes:
-            for rot in zoom:
-                if rot == mainMesh:
-                    nbrInit += 1
-
-        if nbrInit > 1:
-            self.is_valid = False
+        if iids is None:
+            iids = [[(IID + zoom * 0x100 + slot * 0x10) & 0xFFFFFFFF for slot in _VIEW_SLOTS] for zoom in range(5)]
+        entries = [[virtualDAT.getEntry(S3D_TYPE, GID, i) if i else None for i in row] for row in iids]
+        # complete: every zoom and view exists, which is how the model catalog tells RKT1 from single meshes
+        self.complete = all(e is not None for row in entries for e in row)
+        self.is_valid = any(e is not None for row in entries for e in row)
+        if not self.is_valid:
             return
-        self.is_valid = True
         xmlEntry = virtualDAT.getEntry(2289530369, GID, IID)
         if xmlEntry:
             xmlEntry.read_file(None, True, True)
@@ -1071,11 +992,8 @@ class SC4Model():
         else:
             self.name = self.name + xmlNotFound
             self.descName = self.name
-        for zoom in range(0, 5):
-            self.s3dMeshes[zoom] = [S3D(entry) for entry in self.s3dMeshes[zoom]]
-
-        self.mainMesh = self.s3dMeshes[0][0]
-        return
+        self.s3dMeshes = [[S3D(entry) for entry in row] for row in entries]
+        self.mainMesh = next(m for row in self.s3dMeshes for m in row if m.entry is not None)
 
     def draw(self, viewer, fileNameStatic, nZoom=-1, nRot=0, state=0):
         viewer.pre_angle = 0

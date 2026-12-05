@@ -18,6 +18,7 @@ from typing import Dict, List, Optional, Tuple
 from PIL import Image, ImageDraw
 
 from . import FSHConverter
+from .SC4Data import RKT4, first_rkt
 from .SC4DatTools import SC4Entry, SC4Exemplar, snapshot_entry_content
 from .SC4PathReader import SC4PATH_GIDS, SC4PATH_TYPE, SC4PathParseError, parse_sc4path
 
@@ -29,11 +30,6 @@ S3D_TYPE = 0x5AD0E817
 NETWORK_S3D_GROUP = 0xBADB57F1
 EXEMPLAR_TYPE = 0x6534284A
 NETWORK_TILE_EXEMPLAR_GROUP = 0xA8434037
-
-RKT0_PROP = 0x27812820
-RKT1_PROP = 0x27812821
-RKT3_PROP = 0x27812823
-RKT4_PROP = 0x27812824
 
 MAX_THUMB_CACHE = 512
 MAX_ASSET_CACHE = 512
@@ -49,7 +45,8 @@ class NetworkTileAsset:
     available_variations: Tuple[int, ...] = ()
     tile_exemplar_entry: Optional[object] = None
     s3d_tgi: Optional[Tuple[int, int, int]] = None
-    s3d_is_rkt1: bool = False
+    # (RKT property, values) the game draws the tile model from
+    s3d_rkt: Optional[Tuple[int, Tuple[int, ...]]] = None
     sc4path_info: Dict[str, object] = field(default_factory=dict)
     source_file: str = ""
     label: str = ""
@@ -91,7 +88,6 @@ class NetworkTileResolver:
         self._fsh_net: Dict[int, object] = {}
         self._fsh_fallback: Dict[int, object] = {}
         self._tile_exemplars: Dict[int, object] = {}
-        self._s3d_net: Dict[int, object] = {}
         self._sc4path_by_iid: Dict[int, object] = {}
         self._asset_cache: OrderedDict[int, NetworkTileAsset] = OrderedDict()
         self._thumb_cache: OrderedDict[Tuple[int, int, int], Image.Image] = OrderedDict()
@@ -103,7 +99,6 @@ class NetworkTileResolver:
             self._fsh_net.clear()
             self._fsh_fallback.clear()
             self._tile_exemplars.clear()
-            self._s3d_net.clear()
             self._sc4path_by_iid.clear()
             self._asset_cache.clear()
             self._thumb_cache.clear()
@@ -125,8 +120,6 @@ class NetworkTileResolver:
                         self._fsh_fallback[i] = entry
                 elif t == EXEMPLAR_TYPE and g == NETWORK_TILE_EXEMPLAR_GROUP:
                     self._tile_exemplars[i] = entry
-                elif t == S3D_TYPE and g == NETWORK_S3D_GROUP:
-                    self._s3d_net[i] = entry
                 elif t == SC4PATH_TYPE:
                     if g in SC4PATH_GIDS or i not in self._sc4path_by_iid:
                         self._sc4path_by_iid[i] = entry
@@ -174,13 +167,13 @@ class NetworkTileResolver:
         """
         entry = self._tile_exemplars.get(tile_id)
         if entry is None:
-            return None, None, False
+            return None, None
         try:
             ex = getattr(entry, "exemplar", None)
             if ex is None:
                 content = snapshot_entry_content(entry)
                 if content is None:
-                    return entry, None, False
+                    return entry, None
                 t, g, i = entry.tgi
                 tmp_hdr = struct.pack("IIIII", t, g, i, 0, len(content))
                 tmp_entry = SC4Entry(tmp_hdr, 0, getattr(entry, "fileName", "") or "")
@@ -188,16 +181,12 @@ class NetworkTileResolver:
                 tmp_entry.rawContent = content
                 tmp_entry.virtual_dat = self.virtual_dat
                 ex = SC4Exemplar(tmp_entry, self.virtual_dat)
-            for pid, is_rkt1 in ((RKT1_PROP, True), (RKT0_PROP, False), (RKT3_PROP, False)):
-                vals = ex.GetProp(pid)
-                if vals and len(vals) >= 3:
-                    return entry, (int(vals[0]), int(vals[1]), int(vals[2])), is_rkt1
-            rkt4 = ex.GetProp(RKT4_PROP)
-            if rkt4 and len(rkt4) >= 8:
-                return entry, (int(rkt4[5]), int(rkt4[6]), int(rkt4[7])), True
+            rkt = first_rkt(ex)
+            if rkt is not None and len(rkt[1]) >= (8 if rkt[0] == RKT4 else 3):
+                return entry, rkt
         except Exception:
             logger.debug("Failed reading AutoTileBase exemplar 0x%08X", tile_id, exc_info=True)
-        return entry, None, False
+        return entry, None
 
     def resolve(self, tile_id: int) -> NetworkTileAsset:
         """Resolve FSH, S3D, and SC4Path resources for *tile_id* (LRU-cached)."""
@@ -209,7 +198,7 @@ class NetworkTileResolver:
                 self._asset_cache.move_to_end(tid)
                 return cached
 
-        tile_ex_entry, s3d_tgi, s3d_is_rkt1 = self._resolve_tile_exemplar_s3d(tid)
+        tile_ex_entry, s3d_rkt = self._resolve_tile_exemplar_s3d(tid)
 
         # Collect FSH entries across variations 0..7 and zooms 0..4
         fsh_entries: Dict[Tuple[int, int], object] = {}
@@ -225,23 +214,10 @@ class NetworkTileResolver:
             if found_any:
                 avail_vars.append(var)
 
-        # Direct S3D fallback if no AutoTileBase RKT and no FSH.
-        # SC4 S3D models use +0x000..+0x400 zoom offsets (and +0x00/+0x10/+0x20/+0x30 rotation slots).
-        if s3d_tgi is None and not fsh_entries:
-            for zoom in (4, 3, 2, 1, 0):
-                s3d_entry = self._s3d_net.get((tid + zoom * 0x100) & 0xFFFFFFFF)
-                if s3d_entry is not None:
-                    has_rot_slots = ((tid + zoom * 0x100 + 0x10) & 0xFFFFFFFF) in self._s3d_net
-                    s3d_tgi = (S3D_TYPE, NETWORK_S3D_GROUP, tid) if has_rot_slots else tuple(s3d_entry.tgi)
-                    s3d_is_rkt1 = has_rot_slots
-                    break
-        if s3d_tgi is None and not fsh_entries:
-            for zoom in (4, 3, 2, 1, 0):
-                s3d_entry = self._s3d_net.get((tid + zoom) & 0xFFFFFFFF)
-                if s3d_entry is not None:
-                    s3d_tgi = tuple(s3d_entry.tgi)
-                    s3d_is_rkt1 = False
-                    break
+        # The game draws a model only for a tile whose AutoTileBase exemplar has an RKT, else the FSH quad.
+        s3d_tgi = None
+        if s3d_rkt is not None:
+            s3d_tgi = tuple(int(v) for v in (s3d_rkt[1][5:8] if s3d_rkt[0] == RKT4 else s3d_rkt[1][:3]))
 
         if s3d_tgi is not None:
             kind = "s3d"
@@ -273,7 +249,7 @@ class NetworkTileResolver:
             available_variations=tuple(avail_vars),
             tile_exemplar_entry=tile_ex_entry,
             s3d_tgi=s3d_tgi,
-            s3d_is_rkt1=s3d_is_rkt1,
+            s3d_rkt=s3d_rkt,
             sc4path_info=sc4path_info,
             source_file=source_file,
             label=label,
@@ -433,16 +409,6 @@ class NetworkTileResolver:
                     }
                 else:
                     rec["kind"] = "s3d"
-
-            # Collapse 5-zoom (+0x000..+0x400) x 4-rot (+0x00..+0x30) S3Ds into base IID
-            for iid, entry in self._s3d_net.items():
-                base_s3d = iid & 0xFFFFF000
-                if base_s3d not in bases:
-                    bases[base_s3d] = {
-                        "kind": "s3d",
-                        "source_file": getattr(entry, "fileName", "") or "",
-                        "variations": set(),
-                    }
 
             items: List[BrowseableNetworkTile] = []
             for tid in sorted(bases.keys()):
