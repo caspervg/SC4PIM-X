@@ -255,8 +255,10 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
         if pick:
             hits = sorted((d for d in descs if pick.lower() in os.path.basename(d.fileName).lower()),
                           key=lambda d: -d.prop_count)
-            print(f"{len(hits)} T21s match --pick, files: {sorted({d.fileName for d in descs})[-8:]}", flush=True)
-            for d in hits[:4]:
+            print(f"{len(hits)} T21s match --pick", flush=True)
+            resolver = vdat.GetNetworkTileResolver()
+            models = [d for d in hits if resolver.resolve(d.primary_tile_id).kind == "s3d"]
+            for d in models[:2] + [d for d in hits if d not in models][:2]:
                 exercise(d)
             return
 

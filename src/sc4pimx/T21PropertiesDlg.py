@@ -193,34 +193,35 @@ class T21PropertiesDialog(sc.SizedDialog):
         left_box = wx.BoxSizer(wx.VERTICAL)
 
         id_box = wx.StaticBoxSizer(wx.VERTICAL, pane, "Identity & Network Tile")
+        sb = id_box.GetStaticBox()
         name_row = wx.BoxSizer(wx.HORIZONTAL)
-        name_row.Add(wx.StaticText(pane, label="Exemplar Name:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-        self.name_ctrl = wx.TextCtrl(pane, value=self.cfg.name)
+        name_row.Add(wx.StaticText(sb, label="Exemplar Name:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.name_ctrl = wx.TextCtrl(sb, value=self.cfg.name)
         name_row.Add(self.name_ctrl, 1, wx.EXPAND)
         id_box.Add(name_row, 0, wx.EXPAND | wx.ALL, 4)
 
         tile_row = wx.BoxSizer(wx.HORIZONTAL)
-        tile_row.Add(wx.StaticText(pane, label="Tile ID(s):"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        tile_row.Add(wx.StaticText(sb, label="Tile ID(s):"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         tile_text = ", ".join("0x%08X" % t for t in self.cfg.tile_ids)
-        self.tile_ctrl = wx.TextCtrl(pane, value=tile_text)
+        self.tile_ctrl = wx.TextCtrl(sb, value=tile_text)
         self.tile_ctrl.Bind(wx.EVT_TEXT, self._on_tile_text_change)
         tile_row.Add(self.tile_ctrl, 1, wx.EXPAND | wx.RIGHT, 4)
-        self.pick_btn = wx.Button(pane, label="Pick Tile...")
+        self.pick_btn = wx.Button(sb, label="Pick Tile...")
         self.pick_btn.Bind(wx.EVT_BUTTON, self._on_pick_tile)
         tile_row.Add(self.pick_btn, 0)
         id_box.Add(tile_row, 0, wx.EXPAND | wx.ALL, 4)
 
         preview_row = wx.BoxSizer(wx.HORIZONTAL)
-        self.thumb_bmp = wx.StaticBitmap(pane, size=(64, 64))
+        self.thumb_bmp = wx.StaticBitmap(sb, size=(64, 64))
         preview_row.Add(self.thumb_bmp, 0, wx.RIGHT, 8)
         info_col = wx.BoxSizer(wx.VERTICAL)
-        self.tile_kind_lbl = wx.StaticText(pane, label="Kind: -")
-        self.tile_path_lbl = wx.StaticText(pane, label="SC4Path: -")
+        self.tile_kind_lbl = wx.StaticText(sb, label="Kind: -")
+        self.tile_path_lbl = wx.StaticText(sb, label="SC4Path: -")
         info_col.Add(self.tile_kind_lbl, 0, wx.BOTTOM, 2)
         info_col.Add(self.tile_path_lbl, 0, wx.BOTTOM, 4)
         var_row = wx.BoxSizer(wx.HORIZONTAL)
-        var_row.Add(wx.StaticText(pane, label="Preview Var:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
-        self.var_choice = wx.Choice(pane, choices=[str(v) for v in range(8)])
+        var_row.Add(wx.StaticText(sb, label="Preview Var:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        self.var_choice = wx.Choice(sb, choices=[str(v) for v in range(8)])
         self.var_choice.SetSelection(0)
         self.var_choice.Bind(wx.EVT_CHOICE, lambda _e: self._refresh_tile_preview())
         var_row.Add(self.var_choice, 0)
@@ -231,28 +232,30 @@ class T21PropertiesDialog(sc.SizedDialog):
 
         # Rotations
         rot_box = wx.StaticBoxSizer(wx.VERTICAL, pane, "Rotations Allowed (0xEC3BD470)")
+        sb = rot_box.GetStaticBox()
         rot_row = wx.BoxSizer(wx.HORIZONTAL)
         self.rot_checks = []
         for idx, lbl in enumerate(("0 (N)", "1 (E)", "2 (S)", "3 (W)")):
-            cb = wx.CheckBox(pane, label=lbl)
+            cb = wx.CheckBox(sb, label=lbl)
             cb.SetValue(bool((self.cfg.rotations >> idx) & 1))
             cb.Bind(wx.EVT_CHECKBOX, self._on_rot_change)
             self.rot_checks.append(cb)
             rot_row.Add(cb, 0, wx.RIGHT, 8)
         rot_box.Add(rot_row, 0, wx.ALL, 4)
-        self.rot_mask_lbl = wx.StaticText(pane, label="Mask: 0x%02X" % self.cfg.rotations)
+        self.rot_mask_lbl = wx.StaticText(sb, label="Mask: 0x%02X" % self.cfg.rotations)
         rot_box.Add(self.rot_mask_lbl, 0, wx.LEFT | wx.BOTTOM, 4)
         left_box.Add(rot_box, 0, wx.EXPAND | wx.BOTTOM, 6)
 
         # Flips (RE-verified semantics)
         flip_box = wx.StaticBoxSizer(wx.VERTICAL, pane, "Flips Allowed (0xCC3E4755)")
+        sb = flip_box.GetStaticBox()
         self.flip_radios = {}
         for val, label, style in (
             (FLIP_ANY, "0: Any (Flipped & Unflipped)", wx.RB_GROUP),
             (FLIP_FLIPPED_ONLY, "1: Flipped Tiles Only", 0),
             (FLIP_UNFLIPPED_ONLY, "2: Unflipped Tiles Only", 0),
         ):
-            rb = wx.RadioButton(pane, label=label, style=style)
+            rb = wx.RadioButton(sb, label=label, style=style)
             rb.SetValue(self.cfg.flips == val)
             self.flip_radios[val] = rb
             flip_box.Add(rb, 0, wx.ALL, 2)
@@ -262,20 +265,21 @@ class T21PropertiesDialog(sc.SizedDialog):
 
         # --- Right column: Placement Pattern Grid ---
         pat_box = wx.StaticBoxSizer(wx.VERTICAL, pane, "Placement Pattern (0x49D55951)")
+        sb = pat_box.GetStaticBox()
         size_row = wx.BoxSizer(wx.HORIZONTAL)
-        size_row.Add(wx.StaticText(pane, label="Grid Size (0xCA81B8D4):"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-        self.size_choice = wx.Choice(pane, choices=["1 x 1", "2 x 2", "3 x 3", "4 x 4 (default)"])
+        size_row.Add(wx.StaticText(sb, label="Grid Size (0xCA81B8D4):"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.size_choice = wx.Choice(sb, choices=["1 x 1", "2 x 2", "3 x 3", "4 x 4 (default)"])
         self.size_choice.SetSelection(normalize_pattern_size(self.cfg.pattern_size) - 1)
         self.size_choice.Bind(wx.EVT_CHOICE, self._on_grid_size_change)
         size_row.Add(self.size_choice, 0)
         pat_box.Add(size_row, 0, wx.ALL, 4)
         if self.cfg.pattern_size == 0:
-            warn = wx.StaticText(pane, label=LEXT21SizeZeroWarning)
+            warn = wx.StaticText(sb, label=LEXT21SizeZeroWarning)
             warn.SetForegroundColour(wx.Colour(220, 65, 65))
             warn.Wrap(260)
             pat_box.Add(warn, 0, wx.ALL, 4)
 
-        self.pattern_grid = PatternGridControl(pane, self.cfg.pattern, self.cfg.pattern_size)
+        self.pattern_grid = PatternGridControl(sb, self.cfg.pattern, self.cfg.pattern_size)
         pat_box.Add(self.pattern_grid, 0, wx.ALL, 2)
         top_row.Add(pat_box, 0, wx.EXPAND)
 
@@ -285,8 +289,9 @@ class T21PropertiesDialog(sc.SizedDialog):
         bot_row = wx.BoxSizer(wx.HORIZONTAL)
 
         zone_box = wx.StaticBoxSizer(wx.VERTICAL, pane, "Zones (0x88EDC793)")
+        sb = zone_box.GetStaticBox()
         zone_labels = [f"0x{z:02X} - {ZONE_NAMES[z]}" for z in sorted(ZONE_NAMES.keys())]
-        self.zone_list = wx.CheckListBox(pane, choices=zone_labels, size=(-1, 130))
+        self.zone_list = wx.CheckListBox(sb, choices=zone_labels, size=(-1, 130))
         zone_set = set(self.cfg.zones)
         for idx, z in enumerate(sorted(ZONE_NAMES.keys())):
             self.zone_list.Check(idx, z in zone_set)
@@ -298,7 +303,7 @@ class T21PropertiesDialog(sc.SizedDialog):
             ("None Only", [0]),
             ("Clear", []),
         ):
-            b = wx.Button(pane, label=lbl, size=(-1, 22))
+            b = wx.Button(sb, label=lbl, size=(-1, 22))
             b.Bind(wx.EVT_BUTTON, lambda _e, vals=zvals: self._set_zones(vals))
             z_btns.Add(b, 0, wx.RIGHT, 4)
         zone_box.Add(z_btns, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 4)
@@ -307,11 +312,12 @@ class T21PropertiesDialog(sc.SizedDialog):
         ws_col = wx.BoxSizer(wx.VERTICAL)
 
         wealth_box = wx.StaticBoxSizer(wx.VERTICAL, pane, "Wealth (0x88EDC795)")
+        sb = wealth_box.GetStaticBox()
         w_row = wx.BoxSizer(wx.HORIZONTAL)
         self.wealth_checks = {}
         wealth_set = set(self.cfg.wealths)
         for w in (0, 1, 2, 3):
-            cb = wx.CheckBox(pane, label=WEALTH_NAMES[w])
+            cb = wx.CheckBox(sb, label=WEALTH_NAMES[w])
             cb.SetValue(w in wealth_set)
             self.wealth_checks[w] = cb
             w_row.Add(cb, 0, wx.RIGHT, 10)
@@ -319,19 +325,20 @@ class T21PropertiesDialog(sc.SizedDialog):
         ws_col.Add(wealth_box, 0, wx.EXPAND | wx.BOTTOM, 6)
 
         slope_box = wx.StaticBoxSizer(wx.VERTICAL, pane, "Slope Limits (m rise per tile)")
+        sb = slope_box.GetStaticBox()
         s_row = wx.BoxSizer(wx.HORIZONTAL)
-        s_row.Add(wx.StaticText(pane, label="Min:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
-        self.min_slope_ctrl = wx.SpinCtrlDouble(pane, min=0.0, max=64.0, initial=self.cfg.min_slope, inc=1.0)
+        s_row.Add(wx.StaticText(sb, label="Min:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        self.min_slope_ctrl = wx.SpinCtrlDouble(sb, min=0.0, max=64.0, initial=self.cfg.min_slope, inc=1.0)
         self.min_slope_ctrl.SetDigits(1)
         s_row.Add(self.min_slope_ctrl, 0, wx.RIGHT, 12)
-        s_row.Add(wx.StaticText(pane, label="Max:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
-        self.max_slope_ctrl = wx.SpinCtrlDouble(pane, min=0.0, max=64.0, initial=self.cfg.max_slope, inc=1.0)
+        s_row.Add(wx.StaticText(sb, label="Max:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        self.max_slope_ctrl = wx.SpinCtrlDouble(sb, min=0.0, max=64.0, initial=self.cfg.max_slope, inc=1.0)
         self.max_slope_ctrl.SetDigits(1)
         s_row.Add(self.max_slope_ctrl, 0)
         slope_box.Add(s_row, 0, wx.ALL, 4)
 
         self.slope_kind_choice = wx.Choice(
-            pane,
+            sb,
             choices=[
                 "None (game default 0-64)",
                 "Network Lot Slope (0xAA120972 / 0xAA120973)",

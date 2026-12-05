@@ -1158,6 +1158,7 @@ class LotEditorWin(wx.Frame):
         self._t21_sim_text = ""
         self._t21_view = 0
         self._t21_desc_props = {}
+        self._t21_tile_viewers = {}
         self._t21_user_view_rot = 0
         self.t21Bar = self._build_t21_bar(panel)
         self.t21Bar.Hide()
@@ -5216,10 +5217,10 @@ class LotEditorWin(wx.Frame):
         turn_btn = wx.Button(bar, label=LEXT21SimTurn, size=(-1, 24))
         turn_btn.Bind(wx.EVT_BUTTON, self._on_t21_sim_turn)
         sim.Add(turn_btn, 0, ctr, 2)
-        ring_btn = wx.Button(bar, label=LEXT21SimRing, size=(-1, 24))
-        ring_btn.SetToolTip(LEXT21SimRingTip)
-        ring_btn.Bind(wx.EVT_BUTTON, self._on_t21_sim_ring)
-        sim.Add(ring_btn, 0, ctr, 4)
+        self._t21_ring_btn = wx.Button(bar, label=LEXT21SimRing, size=(-1, 24))
+        self._t21_ring_btn.SetToolTip(LEXT21SimRingTip)
+        self._t21_ring_btn.Bind(wx.EVT_BUTTON, self._on_t21_sim_ring)
+        sim.Add(self._t21_ring_btn, 0, ctr, 4)
         self._t21_piece_name = wx.StaticText(bar, label="")
         sim.Add(self._t21_piece_name, 0, ctr, 6)
         sim.Add(wx.StaticText(bar, label=LEXT21SimOrigin), 0, ctr, 2)
@@ -5330,21 +5331,28 @@ class LotEditorWin(wx.Frame):
         self._t21_tile_asset = asset
 
         self._release_t21_gl_textures()
-        self._t21_s3d_viewer = None
         if asset.fsh_entries:
             self._t21_tex_key = self._t21_fsh_key(tid, self._t21_variation)
-
-        if asset.kind == "s3d" and asset.s3d_tgi is not None:
-            try:
-                rkt_prop = 662775841 if asset.s3d_is_rkt1 else 662775840
-                viewer = ResourceViewer(rkt_prop, asset.s3d_tgi, self.virtualDAT, None)
-                viewer.PreLoad(self.virtualDAT, self.s3DTexturesHolder)
-                self._t21_s3d_viewer = viewer
-            except Exception:
-                logger.debug("Failed preloading T21 S3D tile 0x%08X", tid, exc_info=True)
+        self._t21_s3d_viewer = self._t21_tile_viewer(tid)
 
         self._t21_sim_rebuild()
         self._sync_t21_bar()
+
+    def _t21_tile_viewer(self, tid):
+        """Preloaded S3D viewer of a network tile that is a 3D model, else None; cached."""
+        if tid not in self._t21_tile_viewers:
+            viewer = None
+            asset = self.virtualDAT.GetNetworkTileResolver().resolve(tid)
+            if asset.kind == "s3d" and asset.s3d_tgi is not None:
+                try:
+                    rkt_prop = 662775841 if asset.s3d_is_rkt1 else 662775840
+                    viewer = ResourceViewer(rkt_prop, asset.s3d_tgi, self.virtualDAT, None)
+                    viewer.PreLoad(self.virtualDAT, self.s3DTexturesHolder)
+                except Exception:
+                    logger.debug("Failed preloading T21 S3D tile 0x%08X", tid, exc_info=True)
+                    viewer = None
+            self._t21_tile_viewers[tid] = viewer
+        return self._t21_tile_viewers[tid]
 
     def _t21_desc_props_for(self, desc):
         """Prop/flora rows of another T21 with their viewers, cached by TGI."""
@@ -5456,6 +5464,7 @@ class LotEditorWin(wx.Frame):
                 tile=c.tile_id, has_pick=r.pick is not None, live=live,
                 flag=cell_texture_flag(cv, c.flipped, v),
                 key=self._t21_fsh_key(c.tile_id, r.variation) if c.tile_id is not None else None,
+                model=self._t21_tile_viewer(c.tile_id) if c.tile_id is not None else None,
                 props=None if live or r.pick is None else self._t21_desc_props_for(r.pick),
             ))
         colours = {1: (0.3, 0.8, 0.3), 2: (0.3, 0.8, 0.3), 3: (0.3, 0.8, 0.3), 4: (0.3, 0.5, 0.95),
@@ -5519,10 +5528,12 @@ class LotEditorWin(wx.Frame):
         for sp, val in zip(self._t21_origin_spins, self._t21_sim_origin):
             sp.SetValue(val)
         self._t21_sim_lbl.SetLabel(self._t21_sim_text)
-        rule = None
-        if self._t21_sim and self._t21_sim_piece is not None and self._t21_rules()[0] is not None:
-            rule = self._t21_rules()[0].rules.get(self._t21_sim_piece[0])
-        self._t21_piece_name.SetLabel((rule and piece_name(self.virtualDAT, rule)) or "")
+        rul0 = self._t21_rules()[0] if self._t21_sim and self._t21_sim_piece is not None else None
+        rule = rul0.rules.get(self._t21_sim_piece[0]) if rul0 else None
+        name = (rule and piece_name(self.virtualDAT, rule)) or ""
+        self._t21_piece_name.SetLabel(name.splitlines()[0] if name else "")
+        self._t21_piece_name.SetToolTip(name)
+        self._t21_ring_btn.Enable(bool(rul0 and next_in_ring(rul0, self._t21_sim_piece[0]) is not None))
         rows = self.t21Bar.GetSizer()
         if rows.IsShown(self._t21_sim_row) != bool(self._t21_sim):
             rows.Show(self._t21_sim_row, bool(self._t21_sim))
@@ -5720,34 +5731,32 @@ class LotEditorWin(wx.Frame):
 
     def _t21_draw_fsh_backdrop_3d(self):
         """Draw T21 network FSH backdrop BEFORE shadows so prop shadows darken the road."""
-        if self._t21_tex_key is None:
+        records = [[c.tx, c.tz, c.flag, c.key, 0] for c in self._t21_draw_cells() if c.key is not None]
+        if not records:
             return
         glEnable(GL_POLYGON_OFFSET_FILL)
         glPolygonOffset(1.0, 1.0)
-        records = [[c.tx, c.tz, c.flag, c.key, 0] for c in self._t21_draw_cells() if c.key is not None]
         self.DrawQuads3D(records, True)
         glDisable(GL_POLYGON_OFFSET_FILL)
 
     def _t21_draw_s3d_backdrop_3d(self, rot2D, rotation, rotMapping, assetZoom, viewZoom, model_batches):
         """Submit S3D network tile backdrop into model_batches."""
-        if self._t21_s3d_viewer is None or not self._t21_s3d_viewer.viewingData:
-            return
-        tid = self._t21_cfg.primary_tile_id if self._t21_cfg else None
-        # ponytail: model tiles only repeat where they face the same way; turned copies need a pivot check
         for c in self._t21_draw_cells():
-            if not c.centre and (c.tile != tid or c.view != self._t21_view or c.flipped != self._t21_tile_flip):
+            viewer = self._t21_s3d_viewer if c.centre else c.model
+            # ponytail: DrawModel cannot mirror, so a model tile flipped unlike the edited one is left out
+            if viewer is None or not viewer.viewingData or (not c.centre and c.flipped != self._t21_tile_flip):
                 continue
-            tx, tz = c.tx, c.tz
+            o = 0 if c.centre else (c.view - self._t21_view) & 3
             self.DrawModel(
                 (0, 0, 0),
-                self._t21_s3d_viewer,
+                viewer,
                 rot2D,
-                (rotation + rotMapping[0]) % 4,
-                0,
+                (rotation + rotMapping[o]) % 4,
+                o,
                 assetZoom,
                 viewZoom,
                 model_batches,
-                anchor=(tx * 16.0, -0.02, tz * 16.0),
+                anchor=(c.tx * 16.0, -0.02, c.tz * 16.0),
             )
 
     def _t21_draw_paths_3d(self):
@@ -5814,6 +5823,7 @@ class LotEditorWin(wx.Frame):
             self._t21_user_view_rot = 0
             self._t21_sync_camera()
             self._t21_desc_props = {}
+            self._t21_tile_viewers = {}
             self._t21_sim_layout = default_layout(self._t21_cfg.primary_tile_id)
             self._t21_sim_piece = None
             self._t21_piece_txt.ChangeValue("")
