@@ -5741,23 +5741,32 @@ class LotEditorWin(wx.Frame):
 
     def _t21_draw_s3d_backdrop_3d(self, rot2D, rotation, rotMapping, assetZoom, viewZoom, model_batches):
         """Submit S3D network tile backdrop into model_batches."""
+        render = self._render_context
         for c in self._t21_draw_cells():
             viewer = self._t21_s3d_viewer if c.centre else c.model
-            # ponytail: DrawModel cannot mirror, so a model tile flipped unlike the edited one is left out
-            if viewer is None or not viewer.viewingData or (not c.centre and c.flipped != self._t21_tile_flip):
+            if viewer is None or not viewer.viewingData:
                 continue
             o = 0 if c.centre else (c.view - self._t21_view) & 3
-            self.DrawModel(
-                (0, 0, 0),
-                viewer,
-                rot2D,
-                (rotation + rotMapping[o]) % 4,
-                o,
-                assetZoom,
-                viewZoom,
-                model_batches,
-                anchor=(c.tx * 16.0, -0.02, c.tz * 16.0),
-            )
+            anchor = (c.tx * 16.0, -0.02, c.tz * 16.0)
+            if not (self._t21_tile_flip if c.centre else c.flipped):
+                self.DrawModel(
+                    (0, 0, 0), viewer, rot2D, (rotation + rotMapping[o]) % 4, o,
+                    assetZoom, viewZoom, model_batches, anchor=anchor,
+                )
+                continue
+            # Like the game, mirror a flipped tile on x after its turn: turn(o) then mirror = mirror then turn(-o)
+            o = -o & 3
+            with render.pushed():
+                render.translate(*anchor)
+                render.scale(-1.0, 1.0, 1.0)
+                self._draw_mirrored = True
+                try:
+                    self.DrawModel(
+                        (0, 0, 0), viewer, rot2D, (rotation + rotMapping[o]) % 4, o,
+                        assetZoom, viewZoom, None,
+                    )
+                finally:
+                    self._draw_mirrored = False
 
     def _t21_draw_paths_3d(self):
         """Draw T21 SC4Path overlay in the final depth-cleared 3D pass."""
@@ -7072,6 +7081,7 @@ class LotEditorWin(wx.Frame):
             mvp,
             normal_mat,
             frame_time=getattr(self, "_animation_frame_time", None),
+            mirrored=getattr(self, "_draw_mirrored", False),
         )
 
     def DrawModel(

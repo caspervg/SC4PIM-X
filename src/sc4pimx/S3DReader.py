@@ -11,6 +11,7 @@ from OpenGL.GL import (
     GL_BACK,
     GL_BLEND,
     GL_CCW,
+    GL_CW,
     GL_CULL_FACE,
     GL_DEPTH_TEST,
     GL_DST_COLOR,
@@ -533,15 +534,16 @@ class S3D(object):
         return buffer
 
     def draw(self, s3DTexturesHolder, shader_program, lighting_state, mvp, normal_matrix,
-             shadow=False, shadow_projection=None, frame_time=None):
+             shadow=False, shadow_projection=None, frame_time=None, mirrored=False):
         return self.draw_instanced(
             s3DTexturesHolder, shader_program, lighting_state, [mvp], [normal_matrix],
             shadow=shadow, shadow_projection=shadow_projection, frame_time=frame_time,
+            mirrored=mirrored,
         )
 
     def draw_instanced(self, s3DTexturesHolder, shader_program, lighting_state,
                        mvps, normal_matrices=None, shadow=False, shadow_projection=None,
-                       frame_time=None, keep_bound=False):
+                       frame_time=None, keep_bound=False, mirrored=False):
         instance_count = len(mvps)
         if (
             instance_count == 0
@@ -745,7 +747,7 @@ class S3D(object):
             if flags & 4:
                 glEnable(GL_CULL_FACE)
                 glCullFace(GL_BACK)
-                glFrontFace(GL_CCW)
+                glFrontFace(GL_CW if mirrored else GL_CCW)
             else:
                 glDisable(GL_CULL_FACE)
             if flags & 16:
