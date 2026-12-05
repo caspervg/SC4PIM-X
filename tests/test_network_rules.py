@@ -58,3 +58,10 @@ def test_place_rule_solves_stubs():
     assert R.solve_crossing(rul1, R.CheckNet(1, 0x00020002), R.CheckNet(0, 0x02000200)) == (0x5D300000, 1, False)
     assert R.solve_single(R.CheckNet(0, 0x00020002)) == (0x00004B00, 1, False)
     assert R.turn(0x80, 1) == 0x83 and R.turn(0x03, 2) == 0x01
+
+
+def test_next_in_ring_cycles_and_wraps():
+    rul0 = R.parse_rul0("[Ordering]\nRotationRing = BB14, 1BB14, BB64 ;loop\n")
+    assert R.next_in_ring(rul0, 0xBB14) == 0x1BB14
+    assert R.next_in_ring(rul0, 0xBB64) == 0xBB14
+    assert R.next_in_ring(rul0, 0x1234) is None

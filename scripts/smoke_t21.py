@@ -9,6 +9,12 @@ our calls or from wx event handlers) is collected; exit code = number of errors.
 Usage::
 
     uv run python scripts/smoke_t21.py [--maxis-dir PATH] [--keep-open]
+        [--plugins PATH ...] [--pick TEXT] [--shots DIR]
+
+--plugins hard-links the given files and folders into a temp plugin folder (copies when
+linking fails), so a few plugins load without the whole Plugins folder. --pick exercises
+the T21s whose file name contains TEXT instead of the base-game picks. --shots saves the
+editor window for every simulate layout and piece turn.
 """
 
 from __future__ import annotations
@@ -16,13 +22,14 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from capture_manual_screenshots import SRC_DIR, _find_maxis_dir, _pump  # noqa: E402
+from capture_manual_screenshots import SRC_DIR, _composite_gl_canvases, _find_maxis_dir, _pump  # noqa: E402
 
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
@@ -50,19 +57,41 @@ def step(name, fn, *args, **kwargs):
         return None
 
 
-def run(maxis_dir: Path, keep_open: bool) -> int:
+def _link(src, dst):
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def _stage_plugins(paths, dest: Path) -> None:
+    for p in map(Path, paths):
+        if p.is_dir():
+            shutil.copytree(p, dest / p.name, copy_function=_link)
+        else:
+            _link(p, dest / p.name)
+
+
+def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> int:
     tmp = Path(tempfile.mkdtemp(prefix="sc4pimx_t21_smoke_"))
     appdata = tmp / "appdata"
     (appdata / "sc4pimx").mkdir(parents=True)
-    empty_plugins = tmp / "EmptyPlugins"
+    empty_plugins = tmp / "Plugins"
     empty_plugins.mkdir()
+    _stage_plugins(plugins, empty_plugins)
     out_dir = tmp / "out"
     out_dir.mkdir()
+    if shots:
+        shots = Path(shots)
+        shots.mkdir(parents=True, exist_ok=True)
     esc = lambda p: str(p).replace("\\", "\\\\")  # noqa: E731
+    folders = f'[[Folders]]\nPath = "{esc(maxis_dir)}"\nRecurse = false\n'
+    # The app never recurses the plugins root, so each subfolder gets its own entry.
+    for sub in [empty_plugins] + sorted((p for p in empty_plugins.iterdir() if p.is_dir()), key=lambda p: p.name.lower()):
+        folders += f'\n[[Folders]]\nPath = "{esc(sub)}"\nRecurse = true\n'
     (appdata / "sc4pimx" / "config.toml").write_text(
         'Appearance = "light"\n[Startup]\nShowFileConfigurationAtStartup = false\n\n'
-        f'[Paths]\nUserPluginsRoot = "{esc(empty_plugins)}"\n\n'
-        f'[[Folders]]\nPath = "{esc(maxis_dir)}"\nRecurse = false\n',
+        f'[Paths]\nUserPluginsRoot = "{esc(empty_plugins)}"\n\n' + folders,
         encoding="utf-8",
     )
     os.environ["APPDATA"] = str(appdata)
@@ -126,17 +155,41 @@ def run(maxis_dir: Path, keep_open: bool) -> int:
                     le.on_draw()
                     _pump(app, 30)
 
+        def shot(tag):
+            if shots:
+                _pump(app, 60)
+                img = Image.new("RGB", tuple(le.GetSize()))
+                _composite_gl_canvases(le, img)
+                img.save(shots / ("%08X_%s.png" % (desc.tgi[2], tag)))
+
         def simulate():
-            le._t21_sim_cb.SetValue(True)
+            le._t21_sim_cb.SetValue(False)
+            le._t21_layout_choice.SetSelection(0)
+            le._t21_piece_txt.ChangeValue("")
+            le._on_t21_sim_change(None)
             le._on_t21_rot_select(next(r for r in range(4) if (le._t21_cfg.rotations >> r) & 1))
             le._t21_flip_cb.SetValue(False)
             le._on_t21_flip_toggle(None)
+            le._t21_sim_cb.SetValue(True)
             le._on_t21_sim_change(None)
-            print("    sim default %s:" % le._t21_sim_layout, le._t21_sim_lbl.GetLabel())
+            le.SetZoom(5)
+            print("    sim default %s:" % le._t21_sim_layout, le._t21_sim_lbl.GetLabel(),
+                  le._t21_piece_txt.GetValue())
+            if le._t21_sim_layout == "piece":
+                for turn in range(4):
+                    shot("piece_t%d" % turn)
+                    print("    sim piece turn %d:" % turn, le._t21_sim_piece, le._t21_sim_lbl.GetLabel())
+                    le._on_t21_sim_turn(None)
+                for _ in range(3):
+                    le._on_t21_sim_ring(None)
+                    print("    sim ring:", le._t21_piece_txt.GetValue(), le._t21_piece_name.GetLabel(),
+                          le._t21_sim_lbl.GetLabel())
+                shot("ring")
             for layout in range(le._t21_layout_choice.GetCount()):
                 le._t21_layout_choice.SetSelection(layout)
                 le._on_t21_sim_change(None)
                 le.on_draw()
+                shot(le._t21_sim_layout)
                 print("    sim %s:" % le._t21_sim_layout, le._t21_sim_lbl.GetLabel())
             le._t21_side_ctrls[1][0].SetSelection(9)
             le._t21_origin_spins[0].SetValue(1)
@@ -199,6 +252,14 @@ def run(maxis_dir: Path, keep_open: bool) -> int:
         frame.OnT21ScopeChange(True)
         step("global conflict inspector", frame.OnOpenT21ConflictInspector, None)
 
+        if pick:
+            hits = sorted((d for d in descs if pick.lower() in os.path.basename(d.fileName).lower()),
+                          key=lambda d: -d.prop_count)
+            print(f"{len(hits)} T21s match --pick, files: {sorted({d.fileName for d in descs})[-8:]}", flush=True)
+            for d in hits[:4]:
+                exercise(d)
+            return
+
         # Representative picks: most siblings, avenue straight, 3x3 pattern, flip-only, rotation-masked, no props.
         by_tile = vdat.t21TileIndex
         busiest = max(by_tile.items(), key=lambda kv: len(kv[1]))[1][0]
@@ -250,12 +311,15 @@ def main() -> None:
     ap.add_argument("--maxis-dir")
     ap.add_argument("--keep-open", action="store_true", help="leave the app running after the scenario")
     ap.add_argument("--skip", action="append", default=[], help="skip steps whose name contains this text")
+    ap.add_argument("--plugins", action="append", default=[], help="plugin file or folder to load (repeatable)")
+    ap.add_argument("--pick", help="exercise the T21s whose file name contains this text")
+    ap.add_argument("--shots", help="folder for editor screenshots of each simulate layout")
     args = ap.parse_args()
     SKIP.extend(args.skip)
     maxis = _find_maxis_dir(args.maxis_dir)
     if maxis is None:
         raise SystemExit("SimCity 4 install not found; pass --maxis-dir")
-    raise SystemExit(min(run(maxis, args.keep_open), 255))
+    raise SystemExit(min(run(maxis, args.keep_open, args.plugins, args.pick, args.shots), 255))
 
 
 if __name__ == "__main__":

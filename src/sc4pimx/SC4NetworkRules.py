@@ -12,10 +12,14 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
+from .textutil import decode_sc4_text
+
 RUL_TYPE = 0x0A5BCF4B
 RUL_GROUP = 0xAA5BCF57
 RUL0_IID = 0x10000000
 RUL1_IID = 0x10000001
+LTEXT_TYPE = 0x2026960B
+PIECE_NAME_GROUP = 0x2A592FD1
 
 NETWORKS = (
     "road", "rail", "highway", "street", "pipe", "powerline", "avenue",
@@ -359,6 +363,23 @@ def rotated(rule: Rule, quarter_turns: int) -> Rule:
     r = rule.clone()
     r.rotate(quarter_turns)
     return r
+
+
+def piece_name(virtual_dat, rule: Rule) -> Optional[str]:
+    """In-game name of a piece: the LTEXT of its PlaceQueryID."""
+    if rule.place_query_id is None:
+        return None
+    entry = virtual_dat.getEntry(LTEXT_TYPE, PIECE_NAME_GROUP, rule.place_query_id)
+    if entry is None:
+        return None
+    entry.read_file(None, True, True)
+    return decode_sc4_text(entry.content[4:])
+
+
+def next_in_ring(rul0: Rul0, rule_id: int) -> Optional[int]:
+    """The piece after *rule_id* in its RotationRing (Home/End in the game)."""
+    ring = next((r for r in rul0.rings if rule_id in r), None)
+    return None if ring is None else ring[(ring.index(rule_id) + 1) % len(ring)]
 
 
 def load_rul_text(virtual_dat, instance: int) -> Optional[str]:

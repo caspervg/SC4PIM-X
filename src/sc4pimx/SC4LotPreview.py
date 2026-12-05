@@ -114,7 +114,17 @@ from .SC4DataFunctions import (
 )
 from .SC4LETools import *
 from .SC4LightingProfiles import lighting_profile, lighting_profiles
-from .SC4NetworkRules import RUL0_IID, RUL1_IID, load_rul_text, parse_rul0, parse_rul1, place_rule, rotated
+from .SC4NetworkRules import (
+    RUL0_IID,
+    RUL1_IID,
+    load_rul_text,
+    next_in_ring,
+    parse_rul0,
+    parse_rul1,
+    piece_name,
+    place_rule,
+    rotated,
+)
 from .SC4OpenGL import MyCanvasBase
 from .SC4PathReader import (
     SC4PATH_GIDS,
@@ -5205,7 +5215,13 @@ class LotEditorWin(wx.Frame):
         sim.Add(self._t21_piece_txt, 0, ctr, 2)
         turn_btn = wx.Button(bar, label=LEXT21SimTurn, size=(-1, 24))
         turn_btn.Bind(wx.EVT_BUTTON, self._on_t21_sim_turn)
-        sim.Add(turn_btn, 0, ctr, 6)
+        sim.Add(turn_btn, 0, ctr, 2)
+        ring_btn = wx.Button(bar, label=LEXT21SimRing, size=(-1, 24))
+        ring_btn.SetToolTip(LEXT21SimRingTip)
+        ring_btn.Bind(wx.EVT_BUTTON, self._on_t21_sim_ring)
+        sim.Add(ring_btn, 0, ctr, 4)
+        self._t21_piece_name = wx.StaticText(bar, label="")
+        sim.Add(self._t21_piece_name, 0, ctr, 6)
         sim.Add(wx.StaticText(bar, label=LEXT21SimOrigin), 0, ctr, 2)
         self._t21_origin_spins = []
         for _ in range(2):
@@ -5392,9 +5408,11 @@ class LotEditorWin(wx.Frame):
         piece = ()
         if self._t21_sim_layout == "piece" and self._t21_sim_piece is None:
             found = self._t21_rules()[2].get(tid)
-            if found:
-                self._t21_sim_piece = (found[0], 0)
-                self._t21_piece_txt.ChangeValue("0x%X" % found[0])
+            if not found:
+                self._t21_sim_text = LEXT21SimNoPieceFor % tid
+                return
+            self._t21_sim_piece = (found[0], 0)
+            self._t21_piece_txt.ChangeValue("0x%X" % found[0])
         if self._t21_sim_layout == "piece" and self._t21_sim_piece is not None:
             piece = self._t21_piece_cells(*self._t21_sim_piece)
             if piece is None:
@@ -5501,6 +5519,10 @@ class LotEditorWin(wx.Frame):
         for sp, val in zip(self._t21_origin_spins, self._t21_sim_origin):
             sp.SetValue(val)
         self._t21_sim_lbl.SetLabel(self._t21_sim_text)
+        rule = None
+        if self._t21_sim and self._t21_sim_piece is not None and self._t21_rules()[0] is not None:
+            rule = self._t21_rules()[0].rules.get(self._t21_sim_piece[0])
+        self._t21_piece_name.SetLabel((rule and piece_name(self.virtualDAT, rule)) or "")
         rows = self.t21Bar.GetSizer()
         if rows.IsShown(self._t21_sim_row) != bool(self._t21_sim):
             rows.Show(self._t21_sim_row, bool(self._t21_sim))
@@ -5563,6 +5585,14 @@ class LotEditorWin(wx.Frame):
     def _on_t21_sim_turn(self, _evt):
         if self._t21_sim_piece is not None:
             self._t21_sim_piece = (self._t21_sim_piece[0], (self._t21_sim_piece[1] + 1) % 4)
+            self._t21_sim_refresh()
+
+    def _on_t21_sim_ring(self, _evt):
+        rul0 = self._t21_rules()[0]
+        nxt = next_in_ring(rul0, self._t21_sim_piece[0]) if rul0 and self._t21_sim_piece else None
+        if nxt is not None:
+            self._t21_sim_piece = (nxt, 0)
+            self._t21_piece_txt.ChangeValue("0x%X" % nxt)
             self._t21_sim_refresh()
 
     def _on_t21_sim_reroll(self, _evt):
