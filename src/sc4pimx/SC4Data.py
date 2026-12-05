@@ -401,10 +401,14 @@ def CreateAPropFromString(prop, value):
     else:
         value = str(value)
     count = prop.Count
-    if count == 1:
+    if prop.Type != 'String':
+        parts = [p for p in value.split(',') if p.strip() != '']
+        if count == 1 and len(parts) <= 1:
+            count = 0
+        else:
+            count = len(parts)
+    elif count == 1:
         count = 0
-    elif prop.Type != 'String':
-        count = len(value.split(','))
     if prop.Type == 'Bool':
         value = ','.join(_normalize_bool_text_value(v) for v in value.split(','))
     if prop.Type == 'String':

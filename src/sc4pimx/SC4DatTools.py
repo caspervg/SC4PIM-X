@@ -43,7 +43,7 @@ def format_float_value(v):
 
 def CreateAProp(prop, values):
     count = prop.Count
-    if count == 1:
+    if count == 1 and len(values) <= 1:
         count = 0
     else:
         count = len(values)
@@ -128,8 +128,10 @@ def hex2str(v, size=32, upper=False):
 # thing the loader can do. 0x28 (Submenu Button) is on the list not because the
 # browser shows those exemplars, but because SC4MenuScanner needs their
 # parent/order/name props to build the submenu tree, and there are only ever a
-# handful of them.
-PARSED_EXEMPLAR_KINDS = (30, 2, 17, 15, 16, 0x28)
+# handful of them. 0x21 (Type 21 / Network Lot) is parsed for T21Desc metadata
+# extraction (with heavy Prop trees released immediately after indexing).
+T21_EXEMPLAR_KIND = 0x21
+PARSED_EXEMPLAR_KINDS = (30, 2, 17, 15, 16, T21_EXEMPLAR_KIND, 0x28)
 SUBMENU_BUTTON_KIND = 0x28
 
 
@@ -450,6 +452,10 @@ class SC4Exemplar():
         self.buffer = None
         return
 
+    def IsT21(self):
+        kind = self.GetProp(16)
+        return bool(kind is not None and len(kind) > 0 and kind[0] == T21_EXEMPLAR_KIND)
+
     def ReindexLotConfig(self, renum=False):
         lotObjects = []
         removeIds = []
@@ -550,6 +556,20 @@ class SC4Exemplar():
         calcsize = struct.calcsize
         new_prop = Prop.__new__
         translate = translationTable
+        try:
+            self._decode_props_loop(buf, pos, nbrProp, props, valid_format,
+                                    calcsize, new_prop, translate)
+        except (struct.error, IndexError):
+            # Truncated/corrupt exemplar: keep the props decoded so far.
+            logger.warning('Truncated exemplar 0x%X-0x%X-0x%X in %s; keeping partial properties',
+                           self.entry.TGI['t'], self.entry.TGI['g'],
+                           self.entry.TGI['i'], self.entry.fileName)
+            self.props = [p for p in props if p is not None]
+        return
+
+    def _decode_props_loop(self, buf, pos, nbrProp, props, valid_format,
+                           calcsize, new_prop, translate):
+        unpack_from = struct.unpack_from
         for i in range(nbrProp):
             p = new_prop(Prop)
             p.exemplar = self

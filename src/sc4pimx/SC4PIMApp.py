@@ -50,6 +50,22 @@ from .SC4DataFunctions import (
 )
 from .SC4LotPreview import *
 from .SC4MenuScanner import EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP, invalidate_menu_cache
+from .SC4T21Data import (
+    EXEMPLAR_TYPE_T21,
+    T21_CATEGORY_ID,
+    T21_GROUP_ID,
+    T21Desc,
+    analyze_tile_conflicts,
+    build_cancellation_t21,
+    build_complementary_t21,
+    build_override_t21,
+    build_variant_t21,
+    format_tile_ids,
+    is_protected_archive,
+    swap_prop_iid_in_exemplar,
+    t21_display_name,
+    write_t21_entries_to_dat,
+)
 from .settings import *
 from .TablerIcons import dialog_button, dialog_button_sizer, icon_bitmap, icon_button, set_button_icon
 from .textutil import decode_sc4_string_prop, decode_sc4_text, decode_unicode_escape, encode_sc4_text
@@ -759,7 +775,7 @@ def _remove_descriptors_for_tgis(virtual_dat, tgis):
     for category in virtual_dat.categories.values():
         category.descriptors[:] = [
             desc for desc in category.descriptors
-            if desc.exemplar.entry.tgi not in tgis
+            if (desc.tgi if isinstance(desc, T21Desc) else desc.exemplar.entry.tgi) not in tgis
         ]
 
 
@@ -1485,10 +1501,12 @@ def _current_local_prop_map(exemplar):
 
 def _recompute_scope(virtual_dat, exemplar, category, app_gid, filling_degree):
     IID = exemplar.entry.tgi[2]
-    Height = height = exemplar.GetProp(662775824)[1]
-    Width = width = exemplar.GetProp(662775824)[0]
-    Depth = depth = exemplar.GetProp(662775824)[2]
-    exemplarName = exemplar.GetProp(32)[0]
+    _occ = exemplar.GetProp(662775824) or (0.0, 0.0, 0.0)
+    Height = height = _occ[1]
+    Width = width = _occ[0]
+    Depth = depth = _occ[2]
+    _nm = exemplar.GetProp(32)
+    exemplarName = _nm[0] if _nm else ""
     LotSizeX = 1
     LotSizeY = 1
     if IsFromCategory(virtual_dat.categories[210746197], exemplar):
@@ -2598,6 +2616,38 @@ class MyTreeCtrl(wx.TreeCtrl):
                 entry.rawContent = None
                 entry.content = None
                 exemplar = entry.exemplar
+        # Index base-game Maxis T21s (canonical group 0x89AC5643) compactly so
+        # the unified T21 browser can display and clone them as safe overrides
+        # without parsing unrelated SimCity_1..5.dat exemplars.
+        if is_standard and entry.tgi[0] == 1697917002 and entry.tgi[1] == T21_GROUP_ID:
+            if 'exemplar' not in entry.__dict__:
+                try:
+                    entry.read_file(None, True, True)
+                except OSError as exc:
+                    logger.warning('Skipping unreadable entry %s in %s: %s',
+                                   entry.tgi, entry.fileName, exc)
+                    return
+                exemplar = SC4Exemplar(entry, virtual_dat)
+                entry.exemplar = exemplar
+                entry.rawContent = None
+                entry.content = None
+            else:
+                entry.rawContent = None
+                entry.content = None
+                exemplar = entry.exemplar
+            _0x10 = exemplar.GetProp(16)
+            if _0x10 is not None and _0x10[0] == EXEMPLAR_TYPE_T21:
+                maxis_dir = getattr(self.parent, 'maxisFolder', None)
+                desc = T21Desc(entry, virtual_dat, maxis_folder=maxis_dir, release_exemplar=True)
+                virtual_dat.RegisterT21Descriptor(desc)
+                t21_cat = virtual_dat.categories.get(T21_CATEGORY_ID)
+                if t21_cat is not None:
+                    t21_cat.descriptors.append(desc)
+                    desc.cats.append(t21_cat.ID)
+            else:
+                entry.exemplar.free()
+                del entry.exemplar
+            return
         if not is_standard and entry.tgi[0] == 1697917002:
             if 'exemplar' not in entry.__dict__:
                 try:
@@ -2617,8 +2667,15 @@ class MyTreeCtrl(wx.TreeCtrl):
                 exemplar = entry.exemplar
             desc = None
             _0x10 = exemplar.GetProp(16)
-            if _0x10 is not None and _0x10[0] == 33:
-                desc = PropDesc(entry)
+            if _0x10 is not None and _0x10[0] == EXEMPLAR_TYPE_T21:
+                maxis_dir = getattr(self.parent, 'maxisFolder', None)
+                desc = T21Desc(entry, virtual_dat, maxis_folder=maxis_dir, release_exemplar=True)
+                virtual_dat.RegisterT21Descriptor(desc)
+                t21_cat = virtual_dat.categories.get(T21_CATEGORY_ID)
+                if t21_cat is not None:
+                    t21_cat.descriptors.append(desc)
+                    desc.cats.append(t21_cat.ID)
+                return
             if _0x10 is not None and _0x10[0] == 30:
                 desc = PropDesc(entry)
             if _0x10 is not None and _0x10[0] == 2:
@@ -2656,6 +2713,7 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
         self.all_datas = []
         self.list_datas = []
         self.filter_text = ''
+        self.scope_filter = None
         self.on_filter_change = None
         # Active column layout; FillItemsList* sets the appropriate keys.
         self.columns = ['name', 'file']
@@ -2737,6 +2795,13 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
         tgi = self._column_value(data, 'tgi')
         if tgi:
             parts.append(tgi)
+        if isinstance(data, T21Desc):
+            for tid in data.tile_ids:
+                parts.append('0x%08X' % tid)
+            for pid in data.prop_iids:
+                parts.append('0x%08X' % pid)
+            parts.append(data.rules_summary())
+            parts.append(data.status_badge())
         file_name = getattr(data, 'fileName', '') or ''
         if file_name:
             parts.append(file_name)
@@ -2749,11 +2814,14 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
         return ' '.join(parts).lower()
 
     def _refilter(self):
+        rows = self.all_datas
+        if self.scope_filter is not None:
+            rows = [d for d in rows if self.scope_filter(d)]
         if self.filter_text:
             needle = self.filter_text
-            self.list_datas = [d for d in self.all_datas if needle in self._haystack(d)]
+            self.list_datas = [d for d in rows if needle in self._haystack(d)]
         else:
-            self.list_datas = self.all_datas
+            self.list_datas = rows
         self.DeleteAllItems()
         self.SetItemCount(len(self.list_datas))
         if self.on_filter_change is not None:
@@ -2765,11 +2833,18 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
                 return data.name or ''
             if key == 'file':
                 return data.fileName or ''
+            if key == 'tile_id':
+                return format_tile_ids(getattr(data, 'tile_ids', ()))
+            if key == 'rules':
+                return data.rules_summary() if isinstance(data, T21Desc) else ''
+            if key == 'status':
+                return data.status_badge() if isinstance(data, T21Desc) else ''
             if key == 'tgi':
-                tgi = data.exemplar.entry.tgi
+                tgi = data.tgi if isinstance(data, T21Desc) else data.exemplar.entry.tgi
                 return '%08X-%08X-%08X' % (tgi[0], tgi[1], tgi[2])
             if key == 'date':
-                return time.ctime(data.exemplar.entry.dateUpdated)
+                entry = data.entry if isinstance(data, T21Desc) else data.exemplar.entry
+                return time.ctime(entry.dateUpdated)
         except Exception:
             return ''
         return ''
@@ -2798,12 +2873,13 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
         def sort_key(data):
             if key == 'tgi':
                 try:
-                    return tuple(data.exemplar.entry.tgi)
+                    return tuple(data.tgi if isinstance(data, T21Desc) else data.exemplar.entry.tgi)
                 except Exception:
                     return ()
             if key == 'date':
                 try:
-                    return data.exemplar.entry.dateUpdated
+                    entry = data.entry if isinstance(data, T21Desc) else data.exemplar.entry
+                    return entry.dateUpdated
                 except Exception:
                     return 0
             return self._column_value(data, key).upper()
@@ -3112,6 +3188,12 @@ class NoteBookPanel(wx.Panel):
         self.view = view
         return
 
+    def _safe_exemplar_name(self):
+        name_prop = self.exemplar.GetProp(32)
+        if name_prop and len(name_prop) > 0 and str(name_prop[0]).strip():
+            return name_prop[0]
+        return t21_display_name(self.exemplar, self.exemplar.entry)
+
     def UndoInCaseModified(self):
         instance_id = self.exemplar.entry.tgi[2]
         tex_entry = VirtualDat.this.getEntry(2238569388, 1782082854, instance_id)
@@ -3119,8 +3201,11 @@ class NoteBookPanel(wx.Panel):
             tex_entry.content = tex_entry.rawContent = None
         if self.exemplar.modified:
             self.exemplar.Reread()
-            self.descriptor.name = self.exemplar.GetProp(32)[0]
-            self.parent.parent.tree.Recategorize(self.descriptor)
+            self.descriptor.name = self._safe_exemplar_name()
+            if isinstance(self.descriptor, T21Desc):
+                self.virtual_dat.RefreshT21Descriptor(self.descriptor, self.exemplar)
+            else:
+                self.parent.parent.tree.Recategorize(self.descriptor)
             self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
             self.parent.parent.listItems.Refresh()
             self.listProperties.DeleteAllItems()
@@ -3140,6 +3225,11 @@ class NoteBookPanel(wx.Panel):
 
     def OnClose(self):
         self.UndoInCaseModified()
+        # Child window: page destruction would skip its EVT_CLOSE teardown.
+        editor = getattr(self, 'lotEditorWin', None)
+        if editor:
+            editor.Close(True)
+        self.lotEditorWin = None
 
     def Change(self, descriptor):
         self.UndoInCaseModified()
@@ -3374,7 +3464,7 @@ class NoteBookPanel(wx.Panel):
 
             self.listProperties.DeleteAllItems()
             self.bSave.Enable(True)
-            self.descriptor.name = self.exemplar.GetProp(32)[0]
+            self.descriptor.name = self._safe_exemplar_name()
             self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
             self.parent.parent.listItems.Refresh()
             self.parent.parent.tree.Recategorize(self.descriptor)
@@ -3457,7 +3547,7 @@ class NoteBookPanel(wx.Panel):
                     self.listProperties.DeleteAllItems()
                     self.FillTheList()
             return
-        title = self.exemplar.GetProp(32)[0]
+        title = self._safe_exemplar_name()
         prop = self.exemplar.props[idx - 3]
         if not bAdvancedUser:
             if prop.id not in allowedPropEdit:
@@ -3510,7 +3600,7 @@ class NoteBookPanel(wx.Panel):
                 listItems.SetItem(idx, 3, '%d' % newProp.count)
                 listItems.SetItem(idx, 4, '%s' % formatted)
                 self.bSave.Enable(True)
-                self.descriptor.name = self.exemplar.GetProp(32)[0]
+                self.descriptor.name = self._safe_exemplar_name()
                 self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
                 self.parent.parent.listItems.Refresh()
                 self.listProperties.DeleteAllItems()
@@ -3549,7 +3639,7 @@ class NoteBookPanel(wx.Panel):
                 listItems.SetItem(idx, 3, '%d' % newProp.count)
                 listItems.SetItem(idx, 4, '%s' % formatted)
                 self.bSave.Enable(True)
-                self.descriptor.name = self.exemplar.GetProp(32)[0]
+                self.descriptor.name = self._safe_exemplar_name()
                 self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
                 self.parent.parent.listItems.Refresh()
                 self.listProperties.DeleteAllItems()
@@ -3596,7 +3686,7 @@ class NoteBookPanel(wx.Panel):
             listItems.SetItem(idx, 3, '%d' % newProp.count)
             listItems.SetItem(idx, 4, '%s' % formatted)
             self.bSave.Enable(True)
-            self.descriptor.name = self.exemplar.GetProp(32)[0]
+            self.descriptor.name = self._safe_exemplar_name()
             self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
             self.parent.parent.listItems.Refresh()
             self.listProperties.DeleteAllItems()
@@ -3615,11 +3705,14 @@ class NoteBookPanel(wx.Panel):
         dlg.Destroy()
         return
 
+    def _maxis_folder(self):
+        try:
+            return getattr(self.parent.parent, 'maxisFolder', None)
+        except Exception:
+            return None
+
     def InternalSave(self, fileName):
-        preventFilename = ['simcity_%d.dat' % x for x in range(1, 6)]
-        preventFilename += ['ep1.dat', 'sounds.dat', 'intro.dat', 'loteditor.dat']
-        preventFilename = [x.upper() for x in preventFilename]
-        if os.path.split(fileName)[1].upper() in preventFilename:
+        if is_protected_archive(fileName, self._maxis_folder()):
             dlg = wx.MessageDialog(self, legacyFileErrorMsg % fileName, legacyFileErrorTitle,
                                    wx.OK | wx.ICON_INFORMATION)
             dlg.ShowModal()
@@ -3635,7 +3728,8 @@ class NoteBookPanel(wx.Panel):
             entry.read_file(None, True, False)
             if entry.tgi[0] == 1697917002 and entry.tgi[1] == 2835075954:
                 nbrOfLots += 1
-                lotName = entry.exemplar.GetProp(32)[0]
+                name_prop = entry.exemplar.GetProp(32) if getattr(entry, 'exemplar', None) else None
+                lotName = name_prop[0] if (name_prop and len(name_prop) > 0) else ('0x%08X' % entry.tgi[2])
                 lotID = entry.tgi[2]
 
         if os.path.splitext(fileName)[1] == '.SC4Lot' and nbrOfLots == 1:
@@ -3647,22 +3741,22 @@ class NoteBookPanel(wx.Panel):
             for entry in entries:
                 entry.fileName = fileName
 
-        WriteADat(fileName, entries, None, False)
+        _write_entries_atomic(fileName, entries, bRecompress=False)
         if b2Remove:
             os.remove(oldFileName)
         return True
 
     def OnSaveTab(self, event):
         filename = self.exemplar.entry.fileName
-        preventFilename = ['simcity_%d.dat' % x for x in range(1, 6)]
-        preventFilename += ['ep1.dat', 'sounds.dat', 'intro.dat', 'loteditor.dat']
-        preventFilename = [x.upper() for x in preventFilename]
-        if os.path.split(filename)[1].upper() in preventFilename:
-            dlg = wx.MessageDialog(self, legacyFileErrorMsg % filename, legacyFileErrorTitle,
-                                   wx.OK | wx.ICON_INFORMATION)
+        if is_protected_archive(filename, self._maxis_folder()):
+            msg = LEXT21ReadOnlyBaseMsg if self.exemplar.IsT21() else (legacyFileErrorMsg % filename)
+            title = LEXT21ReadOnlyBaseTitle if self.exemplar.IsT21() else legacyFileErrorTitle
+            dlg = wx.MessageDialog(self, msg, title, wx.OK | wx.ICON_INFORMATION)
             dlg.ShowModal()
             dlg.Destroy()
             return
+        if self.exemplar.IsT21():
+            self.exemplar.ReindexLotConfig(False)
         self.exemplar.entry.compressOnSave = self.cbCompressOnSave.GetValue()
         self.exemplar.Maj()
         if not self.InternalSave(self.exemplar.entry.fileName):
@@ -3676,7 +3770,13 @@ class NoteBookPanel(wx.Panel):
         texEntry = self.virtual_dat.getEntry(2238569388, 1782082854, IID)
         if texEntry is not None:
             texEntry.content = texEntry.rawContent = None
-        self.descriptor.name = self.exemplar.GetProp(32)[0]
+        name_prop = self.exemplar.GetProp(32)
+        if name_prop and len(name_prop) > 0 and str(name_prop[0]).strip():
+            self.descriptor.name = name_prop[0]
+        else:
+            self.descriptor.name = t21_display_name(self.exemplar, self.exemplar.entry)
+        if isinstance(self.descriptor, T21Desc):
+            self.virtual_dat.RefreshT21Descriptor(self.descriptor, self.exemplar)
         self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
         self.parent.parent.listItems.Refresh()
         self.listProperties.DeleteAllItems()
@@ -3729,6 +3829,14 @@ class NoteBookPanel(wx.Panel):
             self.popupID40 = wx.NewIdRef()
             self.popupID41 = wx.NewIdRef()
             self.popupID43 = wx.NewIdRef()
+            self.popupID_t21_editor = wx.NewIdRef()
+            self.popupID_t21_props = wx.NewIdRef()
+            self.popupID_t21_conflicts = wx.NewIdRef()
+            self.popupID_t21_override = wx.NewIdRef()
+            self.popupID_t21_variant = wx.NewIdRef()
+            self.popupID_t21_complement = wx.NewIdRef()
+            self.popupID_t21_cancel = wx.NewIdRef()
+            self.popupID_t21_bulk_swap = wx.NewIdRef()
             self.popupID1 = wx.NewIdRef()
             self.popupID2 = wx.NewIdRef()
             self.popupID3 = wx.NewIdRef()
@@ -3784,6 +3892,14 @@ class NoteBookPanel(wx.Panel):
             self.Bind(wx.EVT_MENU, self.OnEditBuildingSubmenus, id=self.popupID40)
             self.Bind(wx.EVT_MENU, self.OnPatchIntoSubmenu, id=self.popupID43)
             self.Bind(wx.EVT_MENU, self.OnConvertLotBuilding, id=self.popupID41)
+            self.Bind(wx.EVT_MENU, self.OnOpenT21Editor, id=self.popupID_t21_editor)
+            self.Bind(wx.EVT_MENU, self.OnEditT21Properties, id=self.popupID_t21_props)
+            self.Bind(wx.EVT_MENU, self.OnInspectT21Conflicts, id=self.popupID_t21_conflicts)
+            self.Bind(wx.EVT_MENU, self.OnCloneT21Override, id=self.popupID_t21_override)
+            self.Bind(wx.EVT_MENU, self.OnCloneT21Variant, id=self.popupID_t21_variant)
+            self.Bind(wx.EVT_MENU, self.OnGenerateComplementaryT21, id=self.popupID_t21_complement)
+            self.Bind(wx.EVT_MENU, self.OnCreateCancellationT21, id=self.popupID_t21_cancel)
+            self.Bind(wx.EVT_MENU, self.OnBulkSwapT21Props, id=self.popupID_t21_bulk_swap)
         menu = wx.Menu()
         if self.exemplar.GetProp(16)[0] == 16:
             menu.Append(self.selectLotObjectsID, popupPropertyMenuSelectLotObjects)
@@ -3957,7 +4073,7 @@ class NoteBookPanel(wx.Panel):
                 menu.AppendSeparator()
             menu.Append(self.popupID14, popupPropertyMenuItem14 % includedCats[0][0])
         bSep = False
-        if self.exemplar.GetProp(16)[0] != 16:
+        if self.exemplar.GetProp(16)[0] not in (16, EXEMPLAR_TYPE_T21):
             if self.exemplar.GetProp(662775840) is None and self.exemplar.GetProp(662775843) is None:
                 if not bSep:
                     bSep = True
@@ -4014,6 +4130,18 @@ class NoteBookPanel(wx.Panel):
             if _tp.has_transit_presets(self.virtual_dat):
                 menu.AppendSeparator()
                 menu.Append(self.popupID39, LEXTransitPresetMenuItem)
+        if self.exemplar.GetProp(16)[0] == EXEMPLAR_TYPE_T21:
+            menu.AppendSeparator()
+            menu.Append(self.popupID_t21_editor, LEXT21VisualEditorMenuItem)
+            menu.Append(self.popupID_t21_props, LEXT21PropertiesMenuItem)
+            menu.Append(self.popupID_t21_conflicts, LEXT21ConflictInspectorMenuItem)
+            menu.AppendSeparator()
+            menu.Append(self.popupID_t21_override, LEXT21CloneOverrideMenuItem)
+            menu.Append(self.popupID_t21_variant, LEXT21CloneVariantMenuItem)
+            menu.Append(self.popupID_t21_complement, LEXT21GenerateComplementaryMenuItem)
+            menu.Append(self.popupID_t21_cancel, LEXT21CreateCancellationMenuItem)
+            menu.AppendSeparator()
+            menu.Append(self.popupID_t21_bulk_swap, LEXT21BulkPropSwapMenuItem)
         self.PopupMenu(menu)
         menu.Destroy()
         return
@@ -4308,7 +4436,7 @@ class NoteBookPanel(wx.Panel):
         self.listProperties.DeleteAllItems()
         self.FillTheList()
         self.bSave.Enable(True)
-        self.descriptor.name = self.exemplar.GetProp(32)[0]
+        self.descriptor.name = self._safe_exemplar_name()
         self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
         self.parent.parent.listItems.Refresh()
 
@@ -4331,7 +4459,7 @@ class NoteBookPanel(wx.Panel):
         self.listProperties.DeleteAllItems()
         self.FillTheList()
         self.bSave.Enable(True)
-        self.descriptor.name = self.exemplar.GetProp(32)[0]
+        self.descriptor.name = self._safe_exemplar_name()
         self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
         self.parent.parent.listItems.Refresh()
 
@@ -4356,7 +4484,7 @@ class NoteBookPanel(wx.Panel):
             self.listProperties.DeleteAllItems()
             self.FillTheList()
             self.bSave.Enable(True)
-            self.descriptor.name = self.exemplar.GetProp(32)[0]
+            self.descriptor.name = self._safe_exemplar_name()
             self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
             self.parent.parent.listItems.Refresh()
 
@@ -4816,6 +4944,258 @@ class NoteBookPanel(wx.Panel):
         self.exemplar.modified = True
         self.bSave.Enable(True)
 
+    def OnOpenT21Editor(self, event):
+        if not self.exemplar.IsT21():
+            return
+        frame = LotEditorWin(self, -1, 'T21 Editor - ' + self.descriptor.name, size=(960, 820))
+        frame.descPage = self
+        frame.Display(self.exemplar, self.virtual_dat)
+        frame.Show()
+        self.lotEditorWin = frame
+
+    def OnEditT21Properties(self, event):
+        if not self.exemplar.IsT21():
+            return
+        from .T21PropertiesDlg import T21PropertiesDialog
+
+        read_only = is_protected_archive(self.exemplar.entry.fileName, self._maxis_folder())
+        dlg = T21PropertiesDialog(self, self.exemplar, self.virtual_dat, read_only=read_only)
+        try:
+            if dlg.ShowModal() == wx.ID_OK and not read_only:
+                if dlg.apply_to_exemplar():
+                    self.descriptor.name = self._safe_exemplar_name()
+                    if isinstance(self.descriptor, T21Desc):
+                        self.virtual_dat.RefreshT21Descriptor(self.descriptor, self.exemplar)
+                    self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
+                    self.listProperties.DeleteAllItems()
+                    self.FillTheList()
+                    self.MarkDirty()
+                    self.parent.parent.listItems.Refresh()
+                    ed = getattr(self, 'lotEditorWin', None)
+                    if ed is not None and bool(ed):
+                        try:
+                            ed.RefreshT21State()
+                        except Exception:
+                            pass
+        finally:
+            dlg.Destroy()
+
+    def OnInspectT21Conflicts(self, event):
+        from .T21ManagerDlg import ConflictInspectorDlg
+
+        tile_id = self.descriptor.primary_tile_id if isinstance(self.descriptor, T21Desc) else None
+        dlg = ConflictInspectorDlg(
+            self,
+            self.virtual_dat,
+            initial_tile_id=tile_id,
+            on_open_t21=self._open_t21_desc_from_inspector,
+            on_make_complement=self._make_complement_for_desc,
+            on_create_cancel=self._create_cancel_for_desc,
+        )
+        try:
+            dlg.ShowModal()
+        finally:
+            dlg.Destroy()
+
+    def _open_t21_desc_from_inspector(self, desc):
+        self.parent.AddNewDesc(desc, self.virtual_dat, False)
+        page = self.parent.GetPage(self.parent.GetSelection())
+        frame = LotEditorWin(page, -1, 'T21 Editor - ' + desc.name, size=(960, 820))
+        frame.descPage = page
+        frame.Display(desc.exemplar, self.virtual_dat)
+        frame.Show()
+        page.lotEditorWin = frame
+
+    def _choose_t21_output_path(self, default_name, allow_append_current=False):
+        src_path = self.exemplar.entry.fileName or ''
+        src_protected = is_protected_archive(src_path, self._maxis_folder())
+        if allow_append_current and src_path and not src_protected and os.path.splitext(src_path)[1].lower() == '.dat':
+            choice = wx.MessageBox(
+                f"Append the new T21 to the current file?\n\n{src_path}\n\n"
+                "Choose 'No' to save to a new .dat file instead.",
+                "Destination .dat",
+                wx.YES_NO | wx.CANCEL | wx.ICON_QUESTION,
+                self,
+            )
+            if choice == wx.CANCEL:
+                return None, False
+            if choice == wx.YES:
+                return src_path, True
+
+        default_dir = os.path.dirname(src_path) if (src_path and not src_protected) else (
+            getattr(self.parent.parent, 'pluginsFolder', '') or os.getcwd()
+        )
+        dlg = wx.FileDialog(
+            self,
+            "Save T21 to .dat file",
+            defaultDir=default_dir,
+            defaultFile=default_name,
+            wildcard="SC4 DAT files (*.dat)|*.dat",
+            style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
+        )
+        try:
+            if dlg.ShowModal() != wx.ID_OK:
+                return None, False
+            out_path = dlg.GetPath()
+            append_existing = os.path.exists(out_path)
+            return out_path, append_existing
+        finally:
+            dlg.Destroy()
+
+    def _publish_new_t21_entry(self, entry, is_override=False):
+        tgi = tuple(entry.tgi)
+        if is_override:
+            # Move superseded active T21(s) with the same TGI into shadowed descriptors
+            superseded = [d for d in list(self.virtual_dat.t21Descriptors) if d.tgi == tgi]
+            for old_desc in superseded:
+                self.virtual_dat.UnregisterT21Descriptor(old_desc)
+                old_desc.is_shadowed = True
+                self.virtual_dat.RegisterT21Descriptor(old_desc, shadowed=True)
+            _remove_descriptors_for_tgis(self.virtual_dat, (tgi,))
+        self.virtual_dat.addEntries([entry], None, False, False)
+        desc = T21Desc(entry, self.virtual_dat, maxis_folder=self._maxis_folder(), release_exemplar=False)
+        self.virtual_dat.RegisterT21Descriptor(desc)
+        t21_cat = self.virtual_dat.categories.get(T21_CATEGORY_ID)
+        if t21_cat is not None:
+            # Re-add shadowed ancestor(s) for unified browser visibility if overridden
+            if is_override:
+                for sh in self.virtual_dat.t21ShadowedDescriptors:
+                    if sh.tgi == tgi and sh not in t21_cat.descriptors:
+                        t21_cat.descriptors.append(sh)
+            if desc not in t21_cat.descriptors:
+                t21_cat.descriptors.append(desc)
+                desc.cats.append(t21_cat.ID)
+        if is_override:
+            self.parent.RefreshOpenDescriptor(desc, self.virtual_dat)
+        self.parent.AddNewDesc(desc, self.virtual_dat, False)
+        if self.parent.parent.listItemsCat is t21_cat:
+            self.parent.parent.FillItemsList(t21_cat)
+        self.parent.parent.tree.RefreshCounts()
+        return desc
+
+    def OnCloneT21Override(self, event):
+        safe_stem = _safe_conversion_file_stem(self.descriptor.name)
+        out_path, append = self._choose_t21_output_path(f"zzz_{safe_stem}_Override.dat", allow_append_current=False)
+        if not out_path:
+            return
+        try:
+            entry, _ex = build_override_t21(
+                self.exemplar.entry, self.virtual_dat, out_path,
+                append_existing=append, maxis_folder=self._maxis_folder(),
+            )
+            self._publish_new_t21_entry(entry, is_override=True)
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Clone Override Failed", wx.OK | wx.ICON_ERROR, self)
+
+    def OnCloneT21Variant(self, event):
+        safe_stem = _safe_conversion_file_stem(self.descriptor.name)
+        out_path, append = self._choose_t21_output_path(f"{safe_stem}_Variant.dat", allow_append_current=True)
+        if not out_path:
+            return
+        try:
+            entry, _ex = build_variant_t21(
+                self.exemplar.entry, self.virtual_dat, out_path,
+                append_existing=append, maxis_folder=self._maxis_folder(),
+            )
+            self._publish_new_t21_entry(entry, is_override=False)
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Clone Variant Failed", wx.OK | wx.ICON_ERROR, self)
+
+    def _make_complement_for_desc(self, desc):
+        safe_stem = _safe_conversion_file_stem(desc.name)
+        out_path, append = self._choose_t21_output_path(f"{safe_stem}_Complement.dat", allow_append_current=True)
+        if not out_path:
+            return
+        try:
+            entry, _ex = build_complementary_t21(
+                desc.entry, self.virtual_dat, out_path,
+                append_existing=append, maxis_folder=self._maxis_folder(),
+            )
+            self._publish_new_t21_entry(entry, is_override=False)
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Complementary T21 Failed", wx.OK | wx.ICON_ERROR, self)
+
+    def OnGenerateComplementaryT21(self, event):
+        if isinstance(self.descriptor, T21Desc):
+            self._make_complement_for_desc(self.descriptor)
+
+    def _create_cancel_for_desc(self, desc):
+        safe_stem = _safe_conversion_file_stem(desc.name)
+        out_path, append = self._choose_t21_output_path(f"zzz_Cancel_{safe_stem}.dat", allow_append_current=False)
+        if not out_path:
+            return
+        try:
+            entry, _ex = build_cancellation_t21(
+                desc.entry, self.virtual_dat, out_path,
+                append_existing=append, maxis_folder=self._maxis_folder(),
+            )
+            self._publish_new_t21_entry(entry, is_override=True)
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Cancellation T21 Failed", wx.OK | wx.ICON_ERROR, self)
+
+    def OnCreateCancellationT21(self, event):
+        if isinstance(self.descriptor, T21Desc):
+            self._create_cancel_for_desc(self.descriptor)
+
+    def OnBulkSwapT21Props(self, event):
+        from .T21ManagerDlg import BulkPropSwapDlg
+
+        src_file = self.exemplar.entry.fileName
+        if is_protected_archive(src_file, self._maxis_folder()):
+            wx.MessageBox(LEXT21ReadOnlyBaseMsg, LEXT21ReadOnlyBaseTitle, wx.OK | wx.ICON_INFORMATION, self)
+            return
+        # Scope bulk swap to all editable T21s in the same .dat file
+        same_file_descs = [
+            d for d in self.virtual_dat.t21Descriptors
+            if d.fileName == src_file and not d.is_base_game
+        ]
+        if not same_file_descs and isinstance(self.descriptor, T21Desc):
+            same_file_descs = [self.descriptor]
+        dlg = BulkPropSwapDlg(self, self.virtual_dat, same_file_descs)
+        try:
+            if dlg.ShowModal() != wx.ID_OK:
+                return
+            params = dlg.get_swap_params()
+            if params is None:
+                return
+            old_iid, new_iid, recalc = params
+        finally:
+            dlg.Destroy()
+
+        new_size = None
+        if recalc:
+            target_prop = self.virtual_dat.FindPropFromID(new_iid)
+            if target_prop is not None:
+                occ = target_prop.exemplar.GetProp(0x27812810)
+                if occ and len(occ) >= 3:
+                    new_size = (float(occ[0]), float(occ[2]))
+
+        modified_entries = []
+        total_swaps = 0
+        for desc in same_file_descs:
+            ex = desc.exemplar
+            cnt = swap_prop_iid_in_exemplar(ex, old_iid, new_iid, new_footprint_size=new_size, reindex=True)
+            if cnt > 0:
+                total_swaps += cnt
+                ex.Maj()
+                modified_entries.append(desc.entry)
+                self.virtual_dat.RefreshT21Descriptor(desc, ex)
+
+        if modified_entries:
+            write_t21_entries_to_dat(
+                src_file, modified_entries, self.virtual_dat,
+                append_existing=True, maxis_folder=self._maxis_folder(),
+            )
+            self.listProperties.DeleteAllItems()
+            self.FillTheList()
+            self.parent.parent.listItems.Refresh()
+            wx.MessageBox(
+                f"Replaced {total_swaps} prop placement(s) across {len(modified_entries)} T21 exemplar(s) in:\n{src_file}",
+                LEXT21BulkSwapTitle, wx.OK | wx.ICON_INFORMATION, self,
+            )
+        else:
+            wx.MessageBox("No matching prop placements were found.", LEXT21BulkSwapTitle, wx.OK | wx.ICON_INFORMATION, self)
+
     def OnConvertReward(self, event):
         ogs = list(self.exemplar.GetProp(2854081430))
         ogs.append(5387)
@@ -4866,7 +5246,7 @@ class NoteBookPanel(wx.Panel):
         self.listProperties.DeleteAllItems()
         self.FillTheList()
         self.bSave.Enable(True)
-        self.descriptor.name = self.exemplar.GetProp(32)[0]
+        self.descriptor.name = self._safe_exemplar_name()
         self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
         self.parent.parent.listItems.Refresh()
         return
@@ -4896,7 +5276,7 @@ class NoteBookPanel(wx.Panel):
         self.listProperties.DeleteAllItems()
         self.FillTheList()
         self.bSave.Enable(True)
-        self.descriptor.name = self.exemplar.GetProp(32)[0]
+        self.descriptor.name = self._safe_exemplar_name()
         self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
         self.parent.parent.listItems.Refresh()
         return
@@ -4926,7 +5306,7 @@ class NoteBookPanel(wx.Panel):
         self.listProperties.DeleteAllItems()
         self.FillTheList()
         self.bSave.Enable(True)
-        self.descriptor.name = self.exemplar.GetProp(32)[0]
+        self.descriptor.name = self._safe_exemplar_name()
         self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
         self.parent.parent.listItems.Refresh()
         return
@@ -5053,7 +5433,7 @@ class NoteBookPanel(wx.Panel):
         self.listProperties.DeleteAllItems()
         self.FillTheList()
         self.bSave.Enable(True)
-        self.descriptor.name = self.exemplar.GetProp(32)[0]
+        self.descriptor.name = self._safe_exemplar_name()
         self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
         self.parent.parent.listItems.Refresh()
         self.OnOpenLotWithBuilding(event)
@@ -5083,7 +5463,7 @@ class NoteBookPanel(wx.Panel):
             self.listProperties.DeleteAllItems()
             self.FillTheList()
             self.bSave.Enable(True)
-            self.descriptor.name = self.exemplar.GetProp(32)[0]
+            self.descriptor.name = self._safe_exemplar_name()
             self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
             self.parent.parent.listItems.Refresh()
         return None
@@ -5341,7 +5721,7 @@ class NoteBookPanel(wx.Panel):
         self.FillTheList()
         if propid2add:
             self.bSave.Enable(True)
-        self.descriptor.name = self.exemplar.GetProp(32)[0]
+        self.descriptor.name = self._safe_exemplar_name()
         self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
         self.parent.parent.listItems.Refresh()
         return
@@ -5422,7 +5802,7 @@ class NoteBookPanel(wx.Panel):
         self.listProperties.DeleteAllItems()
         self.FillTheList()
         self.bSave.Enable(True)
-        self.descriptor.name = self.exemplar.GetProp(32)[0]
+        self.descriptor.name = self._safe_exemplar_name()
         self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
         self.parent.parent.listItems.Refresh()
         return None
@@ -5439,7 +5819,7 @@ class NoteBookPanel(wx.Panel):
         self.listProperties.DeleteAllItems()
         self.FillTheList()
         self.bSave.Enable(True)
-        self.descriptor.name = self.exemplar.GetProp(32)[0]
+        self.descriptor.name = self._safe_exemplar_name()
         self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
         self.parent.parent.listItems.Refresh()
         return None
@@ -5472,7 +5852,7 @@ class NoteBookPanel(wx.Panel):
                     self.listProperties.DeleteAllItems()
                     self.FillTheList()
                     self.bSave.Enable(True)
-                    self.descriptor.name = self.exemplar.GetProp(32)[0]
+                    self.descriptor.name = self._safe_exemplar_name()
                     self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
                     self.parent.parent.tree.Recategorize(self.descriptor)
                     self.parent.parent.listItems.Refresh()
@@ -5533,7 +5913,7 @@ class NoteBookPanel(wx.Panel):
             self.listProperties.DeleteAllItems()
             self.FillTheList()
             self.bSave.Enable(True)
-            self.descriptor.name = self.exemplar.GetProp(32)[0]
+            self.descriptor.name = self._safe_exemplar_name()
             self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
             self.parent.parent.tree.Recategorize(self.descriptor)
             self.parent.parent.listItems.Refresh()
@@ -5561,7 +5941,7 @@ class NoteBookPanel(wx.Panel):
             self.listProperties.DeleteAllItems()
             self.FillTheList()
             self.bSave.Enable(True)
-            self.descriptor.name = self.exemplar.GetProp(32)[0]
+            self.descriptor.name = self._safe_exemplar_name()
             self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
             self.parent.parent.tree.Recategorize(self.descriptor)
             self.parent.parent.listItems.Refresh()
@@ -6085,6 +6465,9 @@ class MainFrame(wx.Frame):
         submenuMenu.AppendSeparator()
         self.submenuTreeMenuItem = submenuMenu.Append(wx.ID_ANY, LEXSubmenuTreeMenuItem)
         menuBar.Append(submenuMenu, LEXSubmenuMenuTitle)
+        t21Menu = wx.Menu()
+        self.t21ConflictInspectorMenuItem = t21Menu.Append(wx.ID_ANY, LEXT21ToolsConflictInspectorMenuItem)
+        menuBar.Append(t21Menu, "T21")
         helpMenu = wx.Menu()
         self.userGuideMenuItem = helpMenu.Append(wx.ID_HELP, 'User Guide...')
         helpMenu.AppendSeparator()
@@ -6099,6 +6482,7 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_MENU, self.OnNewSubmenu, self.newSubmenuMenuItem)
         self.Bind(wx.EVT_MENU, self.OnBatchEditSubmenuExemplars, self.exemplarBatchMenuItem)
         self.Bind(wx.EVT_MENU, self.OnPatchIntoSubmenu, self.patchSubmenuMenuItem)
+        self.Bind(wx.EVT_MENU, self.OnOpenT21ConflictInspector, self.t21ConflictInspectorMenuItem)
         # Every one of these reads the plugins index, so they stay off until
         # the scan has finished (see _set_core_ready).
         self._set_submenu_tools_enabled(False)
@@ -6177,6 +6561,19 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_COMBOBOX, self.EvtComboBoxState, self.cbStateChoice)
         self.SetModelStateChoices([])
         self.staticFileName = wx.StaticText(leftPanel, -1, '', style=wx.ST_ELLIPSIZE_MIDDLE)
+        self.t21ScopeChoice = wx.Choice(
+            rightUpPanel,
+            choices=[
+                LEXT21ScopeAll,
+                LEXT21ScopeBaseGame,
+                LEXT21ScopePlugins,
+                LEXT21ScopeOverrides,
+                LEXT21ScopeConflicts,
+            ],
+        )
+        self.t21ScopeChoice.SetSelection(0)
+        self.t21ScopeChoice.Bind(wx.EVT_CHOICE, self.OnT21ScopeChange)
+        self.t21ScopeChoice.Hide()
         self.listSearch = wx.SearchCtrl(rightUpPanel, -1, style=wx.TE_PROCESS_ENTER)
         self.listSearch.SetDescriptiveText(listSearchHint)
         self.listSearch.ShowCancelButton(True)
@@ -6212,6 +6609,7 @@ class MainFrame(wx.Frame):
         leftPanel.SetSizer(boxLeft)
         boxRight = wx.BoxSizer(wx.VERTICAL)
         listBar = wx.BoxSizer(wx.HORIZONTAL)
+        listBar.Add(self.t21ScopeChoice, 0, wx.ALIGN_CENTRE_VERTICAL | wx.RIGHT, 6)
         listBar.Add(self.listSearch, 1, wx.ALIGN_CENTRE_VERTICAL | wx.RIGHT, 6)
         listBar.Add(self.listCount, 0, wx.ALIGN_CENTRE_VERTICAL)
         boxRight.Add(listBar, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 5)
@@ -7151,8 +7549,65 @@ class MainFrame(wx.Frame):
 
     def _set_submenu_tools_enabled(self, enabled):
         for item in (self.submenuTreeMenuItem, self.newSubmenuMenuItem,
-                     self.exemplarBatchMenuItem, self.patchSubmenuMenuItem):
+                     self.exemplarBatchMenuItem, self.patchSubmenuMenuItem,
+                     self.t21ConflictInspectorMenuItem):
             item.Enable(enabled)
+
+    def OnOpenT21ConflictInspector(self, _event):
+        from .T21ManagerDlg import ConflictInspectorDlg
+
+        def _open_desc(desc):
+            self.nb.AddNewDesc(desc, self.virtualDAT, False)
+            page = self.nb.GetPage(self.nb.GetSelection())
+            frame = LotEditorWin(page, -1, 'T21 Editor - ' + desc.name, size=(960, 820))
+            frame.descPage = page
+            frame.Display(desc.exemplar, self.virtualDAT)
+            frame.Show()
+            page.lotEditorWin = frame
+
+        def _make_comp(desc):
+            self.nb.AddNewDesc(desc, self.virtualDAT, False)
+            page = self.nb.GetPage(self.nb.GetSelection())
+            page._make_complement_for_desc(desc)
+
+        def _make_cancel(desc):
+            self.nb.AddNewDesc(desc, self.virtualDAT, False)
+            page = self.nb.GetPage(self.nb.GetSelection())
+            page._create_cancel_for_desc(desc)
+
+        dlg = ConflictInspectorDlg(
+            self,
+            self.virtualDAT,
+            on_open_t21=_open_desc,
+            on_make_complement=_make_comp,
+            on_create_cancel=_make_cancel,
+        )
+        try:
+            dlg.ShowModal()
+        finally:
+            dlg.Destroy()
+
+    def OnT21ScopeChange(self, _event):
+        idx = self.t21ScopeChoice.GetSelection()
+        if idx == 1:
+            self.listItems.scope_filter = lambda d: isinstance(d, T21Desc) and d.is_base_game
+        elif idx == 2:
+            self.listItems.scope_filter = lambda d: isinstance(d, T21Desc) and not d.is_base_game
+        elif idx == 3:
+            self.listItems.scope_filter = lambda d: isinstance(d, T21Desc) and (d.is_override or d.is_shadowed)
+        elif idx == 4:
+            conflicting_descs = set()
+            for tid, descs in self.virtualDAT.t21TileIndex.items():
+                if len(descs) >= 2:
+                    rep = analyze_tile_conflicts(descs, tile_id=tid)
+                    for pair in rep.overlapping_pairs:
+                        conflicting_descs.add(pair.left)
+                        conflicting_descs.add(pair.right)
+            self.listItems.scope_filter = lambda d: d in conflicting_descs
+        else:
+            self.listItems.scope_filter = None
+        if _event is not None:
+            self.listItems._refilter()
 
     def OnShowSubmenuTree(self, _event):
         open_submenu_tree_view(self, self.virtualDAT)
@@ -7265,7 +7720,32 @@ class MainFrame(wx.Frame):
     def FillItemsList(self, cat):
         self.backupCat = cat.ID
         self.listItemsCat = cat
-        if self.listItems.GetColumnCount() == 4:
+        if cat.ID == T21_CATEGORY_ID:
+            if not self.t21ScopeChoice.IsShown():
+                self.t21ScopeChoice.Show()
+                self.t21ScopeChoice.GetParent().Layout()
+            self.listItems.ClearAll()
+            self.listItems.InsertColumn(0, itemColumName)
+            self.listItems.InsertColumn(1, LEXT21ColTileId)
+            self.listItems.InsertColumn(2, LEXT21ColRules)
+            self.listItems.InsertColumn(3, itemColumFilename)
+            self.listItems.InsertColumn(4, LEXT21ColStatus)
+            self.listItems.SetColumnWidth(0, self._resource_name_col_width())
+            self.listItems.SetColumnWidth(1, 110)
+            self.listItems.SetColumnWidth(2, 165)
+            self.listItems.SetColumnWidth(3, int(self._mw_settings['ColFile']))
+            self.listItems.SetColumnWidth(4, 115)
+            self.listItems.columns = ['name', 'tile_id', 'rules', 'file', 'status']
+            self.listItems.SetThumbnailProvider(None)
+            self.OnT21ScopeChange(None)
+            self.listItems.SetData(cat.descriptors)
+            return
+
+        if self.t21ScopeChoice.IsShown():
+            self.t21ScopeChoice.Hide()
+            self.t21ScopeChoice.GetParent().Layout()
+        self.listItems.scope_filter = None
+        if self.listItems.GetColumnCount() == 4 and self.listItems.columns == ['name', 'tgi', 'file', 'date']:
             self.listItems.DeleteAllItems()
         else:
             self.listItems.ClearAll()
@@ -7278,7 +7758,14 @@ class MainFrame(wx.Frame):
             self.listItems.SetColumnWidth(2, int(self._mw_settings['ColFile']))
         self.listItems.columns = ['name', 'tgi', 'file', 'date']
         self.listItems.SetThumbnailProvider(None)
-        cat.descriptors.sort(key=functools.cmp_to_key(lambda d1, d2: basic_cmp(d2.exemplar.entry.dateUpdated, d1.exemplar.entry.dateUpdated)))
+        cat.descriptors.sort(
+            key=functools.cmp_to_key(
+                lambda d1, d2: basic_cmp(
+                    (d2.entry if isinstance(d2, T21Desc) else d2.exemplar.entry).dateUpdated,
+                    (d1.entry if isinstance(d1, T21Desc) else d1.exemplar.entry).dateUpdated,
+                )
+            )
+        )
         self.listItems.SetData(cat.descriptors)
 
     def FillItemsListModel(self, what):

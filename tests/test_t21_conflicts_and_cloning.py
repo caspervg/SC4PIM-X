@@ -1,0 +1,293 @@
+"""Unit tests for T21 conflict detection, heatmap, cloning, cancellation, and bulk prop swap."""
+
+import struct
+
+import pytest
+
+from sc4pimx.SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, ToCoord, ToUnsigned
+from sc4pimx.SC4DatTools import CreateAProp, DatFile, SC4Entry, SC4Exemplar
+from sc4pimx.SC4T21Data import (
+    CONFLICT_COMPLEMENTARY,
+    CONFLICT_OVERLAPPING,
+    CONFLICT_OVERRIDDEN,
+    EXEMPLAR_TYPE_ID,
+    EXEMPLAR_TYPE_T21,
+    FLIP_ANY,
+    FLIP_FLIPPED_ONLY,
+    FLIP_UNFLIPPED_ONLY,
+    PROP_EXEMPLAR_ID,
+    PROP_EXEMPLAR_NAME,
+    PROP_EXEMPLAR_TYPE,
+    PROP_FLIPS,
+    PROP_NET_MAX_SLOPE,
+    PROP_NET_MIN_SLOPE,
+    PROP_NETWORK_TILE_ID,
+    PROP_PATTERN,
+    PROP_PATTERN_SIZE,
+    PROP_ROTATIONS,
+    PROP_WEALTH,
+    PROP_ZONES,
+    T21_GROUP_ID,
+    T21Desc,
+    analyze_tile_conflicts,
+    build_cancellation_t21,
+    build_complementary_t21,
+    build_override_t21,
+    build_variant_t21,
+    compare_t21_pair,
+    compute_pattern_heatmap,
+    parse_t21_config,
+    swap_prop_iid_in_exemplar,
+    write_t21_entries_to_dat,
+)
+from sc4pimx.SC4VirtualDat import VirtualDat
+
+
+def _make_t21(
+    vdat,
+    iid,
+    *,
+    name="T21",
+    tile_id=0x00004B00,
+    pattern=(0x0F, 0x0F, 0x0F, 0x0F),
+    pattern_size=4,
+    rotations=0x0F,
+    flips=FLIP_ANY,
+    zones=(0x00,),
+    wealths=(0x00,),
+    min_slope=0.0,
+    max_slope=64.0,
+    props=(),
+    file_name="mod.dat",
+):
+    body = b"EQZB1###" + struct.pack("IIII", 0, 0, 0, 0)
+    tgi = (EXEMPLAR_TYPE_ID, T21_GROUP_ID, iid)
+    header = struct.pack("IIIII", tgi[0], tgi[1], tgi[2], 0, len(body))
+    entry = SC4Entry(header, 0, file_name)
+    entry.content = body
+    entry.rawContent = body
+    entry.virtual_dat = vdat
+    ex = SC4Exemplar(entry, vdat)
+    entry.exemplar = ex
+    ex.AddTextProp(CreateAProp(vdat.properties[PROP_EXEMPLAR_TYPE], [EXEMPLAR_TYPE_T21]))
+    ex.AddTextProp(CreateAProp(vdat.properties[PROP_EXEMPLAR_NAME], [name]))
+    ex.AddTextProp(CreateAProp(vdat.properties[PROP_EXEMPLAR_ID], [iid]))
+    ex.AddTextProp(CreateAProp(vdat.properties[PROP_NETWORK_TILE_ID], [tile_id]))
+    ex.AddTextProp(CreateAProp(vdat.properties[PROP_PATTERN], list(pattern)))
+    if pattern_size != 4:
+        ex.AddTextProp(CreateAProp(vdat.properties[PROP_PATTERN_SIZE], [pattern_size]))
+    ex.AddTextProp(CreateAProp(vdat.properties[PROP_ROTATIONS], [rotations]))
+    ex.AddTextProp(CreateAProp(vdat.properties[PROP_FLIPS], [flips]))
+    ex.AddTextProp(CreateAProp(vdat.properties[PROP_ZONES], list(zones)))
+    ex.AddTextProp(CreateAProp(vdat.properties[PROP_WEALTH], list(wealths)))
+    ex.AddTextProp(CreateAProp(vdat.properties[PROP_NET_MIN_SLOPE], [min_slope]))
+    ex.AddTextProp(CreateAProp(vdat.properties[PROP_NET_MAX_SLOPE], [max_slope]))
+    for idx, prop_iid in enumerate(props):
+        row = [
+            1, 0, 0,
+            ToUnsigned(int(8.0 * 65536)),
+            0,
+            ToUnsigned(int(8.0 * 65536)),
+            ToUnsigned(int(7.0 * 65536)),
+            ToUnsigned(int(7.0 * 65536)),
+            ToUnsigned(int(9.0 * 65536)),
+            ToUnsigned(int(9.0 * 65536)),
+            0, idx, prop_iid,
+        ]
+        ex.AddTextProp(CreateAProp(vdat.properties[LOT_CONFIG_PROPERTY_FIRST + idx], row))
+    ex.Maj()
+    return entry, T21Desc(entry, vdat)
+
+
+def _make_vdat():
+    vdat = VirtualDat.__new__(VirtualDat)
+    vdat.allEntries = []
+    vdat.shadowed = {}
+    vdat.shadowed_entries = {}
+    vdat.t21TileIndex = {}
+    vdat.t21Descriptors = []
+    vdat.t21ShadowedDescriptors = []
+    vdat._networkTileResolver = None
+    vdat.cohorts = []
+    vdat.TGIIndex = {}
+    vdat.properties = {}
+    vdat.categories = {}
+    vdat.builtin_family_names = {}
+    vdat.lotStages = {}
+    vdat.baseTex = {}
+    vdat.zoning = {}
+    vdat.rootCategory = None
+    vdat.ReadProperties()
+    return vdat
+
+
+def test_conflict_detection_dimensions_and_lcm():
+    vdat = _make_vdat()
+    _, a = _make_t21(vdat, 0x1001, name="A", pattern=(0x01, 0x02, 0x04, 0x08), flips=FLIP_UNFLIPPED_ONLY, wealths=(1,))
+    _, b_comp_pat = _make_t21(vdat, 0x1002, name="B_pat", pattern=(0x0E, 0x0D, 0x0B, 0x07), flips=FLIP_UNFLIPPED_ONLY, wealths=(1,))
+    _, b_comp_flip = _make_t21(vdat, 0x1003, name="B_flip", pattern=(0x01, 0x02, 0x04, 0x08), flips=FLIP_FLIPPED_ONLY, wealths=(1,))
+    _, b_comp_wealth = _make_t21(vdat, 0x1004, name="B_wealth", pattern=(0x01, 0x02, 0x04, 0x08), flips=FLIP_UNFLIPPED_ONLY, wealths=(2,))
+    _, b_comp_slope = _make_t21(vdat, 0x1005, name="B_slope", pattern=(0x01, 0x02, 0x04, 0x08), flips=FLIP_UNFLIPPED_ONLY, wealths=(1,), min_slope=15.0, max_slope=45.0)
+    _, a_flat = _make_t21(vdat, 0x1006, name="A_flat", pattern=(0x01, 0x02, 0x04, 0x08), flips=FLIP_UNFLIPPED_ONLY, wealths=(1,), min_slope=0.0, max_slope=10.0)
+    _, b_overlap = _make_t21(vdat, 0x1007, name="B_overlap", pattern=(0x0F, 0x0F, 0x0F, 0x0F), flips=FLIP_ANY, wealths=(1, 2))
+    _, b_same_tgi = _make_t21(vdat, 0x1001, name="A_override", pattern=(0x0F, 0x0F, 0x0F, 0x0F))
+
+    assert compare_t21_pair(0x4B00, a, b_comp_pat).status == CONFLICT_COMPLEMENTARY
+    assert compare_t21_pair(0x4B00, a, b_comp_flip).status == CONFLICT_COMPLEMENTARY
+    assert compare_t21_pair(0x4B00, a, b_comp_wealth).status == CONFLICT_COMPLEMENTARY
+    assert compare_t21_pair(0x4B00, a_flat, b_comp_slope).status == CONFLICT_COMPLEMENTARY
+    assert compare_t21_pair(0x4B00, a, b_same_tgi).status == CONFLICT_OVERRIDDEN
+
+    hit = compare_t21_pair(0x4B00, a, b_overlap)
+    assert hit.status == CONFLICT_OVERLAPPING
+    assert hit.witness is not None
+    assert hit.witness.wealths == (1,)
+    assert hit.witness.flips == (0,)
+    assert len(hit.witness.cells) == 4
+
+    # 3x3 vs 4x4 LCM(3, 4) = 12 overlap test
+    _, p3 = _make_t21(vdat, 0x2001, pattern=(0x01, 0x00, 0x00, 0x00), pattern_size=3)
+    _, p4 = _make_t21(vdat, 0x2002, pattern=(0x08, 0x00, 0x00, 0x00), pattern_size=4)
+    # Cell (3, 0): 3 % 3 == 0 (bit 0 active in p3) and 3 % 4 == 3 (bit 3 active in p4)!
+    lcm_hit = compare_t21_pair(0x4B00, p3, p4)
+    assert lcm_hit.status == CONFLICT_OVERLAPPING
+    assert (3, 0) in lcm_hit.witness.cells
+
+    # Heatmap check
+    rep = analyze_tile_conflicts([a, b_overlap], tile_id=0x4B00)
+    assert rep.conflict_count == 1
+    hm = compute_pattern_heatmap([a, b_overlap], zone=0, wealth=1, rotation=0, flipped=False, grid_size=4)
+    assert len(hm[0][0]) == 2  # both claim (0, 0)
+    assert len(hm[0][1]) == 1  # only b_overlap claims (1, 0)
+
+
+def test_clone_override_variant_complement_and_cancellation(tmp_path):
+    vdat = _make_vdat()
+    src_path = str(tmp_path / "source.dat")
+    src_entry, _src_desc = _make_t21(
+        vdat,
+        0x5EC4B100,
+        name="RHW-6C-Barrier",
+        tile_id=0x5C500000,
+        pattern=(0x01, 0x02, 0x04, 0x08),
+        props=(0xAABB0001,),
+        file_name=src_path,
+    )
+    write_t21_entries_to_dat(src_path, [src_entry], vdat)
+    vdat.addEntries([src_entry], None, False, False)
+
+    # 1. Override preserves exact TGI and 0x00000021
+    ov_path = str(tmp_path / "zzz_override.dat")
+    ov_entry, ov_ex = build_override_t21(src_entry, vdat, ov_path)
+    assert tuple(ov_entry.tgi) == tuple(src_entry.tgi)
+    assert ov_ex.GetProp(PROP_EXEMPLAR_ID) == [0x5EC4B100]
+    assert len(DatFile(ov_path, None, True).entries) == 1
+
+    # Refuses overriding onto same path
+    with pytest.raises(ValueError):
+        build_override_t21(src_entry, vdat, src_path)
+
+    # 2. Variant allocates new IID and syncs 0x00000021, preserving sibling when appended
+    var_entry, var_ex = build_variant_t21(src_entry, vdat, ov_path, new_iid=0x5EC4B101, append_existing=True)
+    assert var_entry.tgi[2] == 0x5EC4B101
+    assert var_ex.GetProp(PROP_EXEMPLAR_ID) == [0x5EC4B101]
+
+    # 3. Complementary pattern inverts active bits
+    comp_path = str(tmp_path / "comp.dat")
+    comp_entry, comp_ex = build_complementary_t21(src_entry, vdat, comp_path, new_iid=0x5EC4B102)
+    assert comp_entry.tgi[2] == 0x5EC4B102
+    assert parse_t21_config(comp_ex).pattern == (0x0E, 0x0D, 0x0B, 0x07)
+
+    # 4. Cancellation T21 strips all LotObject rows and keeps exact TGI
+    cancel_path = str(tmp_path / "zzz_cancel.dat")
+    can_entry, can_ex = build_cancellation_t21(src_entry, vdat, cancel_path)
+    assert tuple(can_entry.tgi) == tuple(src_entry.tgi)
+    assert can_ex.GetProp(LOT_CONFIG_PROPERTY_FIRST) is None
+    assert can_ex.GetProp(PROP_EXEMPLAR_NAME)[0].startswith("[Cancel] ")
+
+
+def test_bulk_prop_swap_and_footprint_recalc():
+    vdat = _make_vdat()
+    entry, desc = _make_t21(vdat, 0x7001, props=(0x11110001, 0x22220002, 0x11110001))
+    ex = desc.exemplar
+    swapped = swap_prop_iid_in_exemplar(ex, 0x11110001, 0x99990009, new_footprint_size=(4.0, 6.0))
+    assert swapped == 2
+    row0 = ex.GetProp(LOT_CONFIG_PROPERTY_FIRST)
+    row1 = ex.GetProp(LOT_CONFIG_PROPERTY_FIRST + 1)
+    assert row0[12] == 0x99990009
+    assert row1[12] == 0x22220002
+    # Center is (8, 8); footprint (4, 6) -> min (6, 5), max (10, 11)
+    assert abs(ToCoord(row0[6]) - 6.0) < 1e-4
+    assert abs(ToCoord(row0[7]) - 5.0) < 1e-4
+    assert abs(ToCoord(row0[8]) - 10.0) < 1e-4
+    assert abs(ToCoord(row0[9]) - 11.0) < 1e-4
+
+
+def test_append_existing_preserves_unloaded_and_shadowed_disk_entries(tmp_path):
+    vdat = _make_vdat()
+    dat_path = str(tmp_path / "pack.dat")
+    e1, _ = _make_t21(vdat, 0x9001, name="Sibling1", file_name=dat_path)
+    e2, _ = _make_t21(vdat, 0x9002, name="Sibling2", file_name=dat_path)
+    write_t21_entries_to_dat(dat_path, [e1, e2], None)
+
+    # Append e3 with virtual_dat=None (simulating shadowed/unloaded entries in pack.dat)
+    e3, _ = _make_t21(vdat, 0x9003, name="NewEntry", file_name=dat_path)
+    write_t21_entries_to_dat(dat_path, [e3], None, append_existing=True)
+
+    disk_iids = {e.tgi[2] for e in DatFile(dat_path, None, True).entries}
+    assert disk_iids == {0x9001, 0x9002, 0x9003}
+
+
+def test_cancellation_and_flatten_cohort_do_not_leak_cohort_props(tmp_path):
+    vdat = _make_vdat()
+    # Parent cohort carries ExemplarType=0x21, Pattern, AND a LotObject prop
+    cohort_tgi = (0x05342849, T21_GROUP_ID, 0x33334444)
+    c_body = b"CQZB1###" + struct.pack("IIII", 0, 0, 0, 0)
+    c_hdr = struct.pack("IIIII", cohort_tgi[0], cohort_tgi[1], cohort_tgi[2], 0, len(c_body))
+    c_entry = SC4Entry(c_hdr, 0, str(tmp_path / "cohort.dat"))
+    c_entry.content = c_body
+    c_entry.rawContent = c_body
+    c_ex = SC4Exemplar(c_entry, vdat)
+    c_ex.AddTextProp(CreateAProp(vdat.properties[PROP_EXEMPLAR_TYPE], [EXEMPLAR_TYPE_T21]))
+    c_ex.AddTextProp(CreateAProp(vdat.properties[PROP_PATTERN], [0x0A, 0x05, 0x0A, 0x05]))
+    c_row = [1, 0, 0, ToUnsigned(8 * 65536), 0, ToUnsigned(8 * 65536), ToUnsigned(7 * 65536), ToUnsigned(7 * 65536), ToUnsigned(9 * 65536), ToUnsigned(9 * 65536), 0, 0, 0xCAFEBABE]
+    c_ex.AddTextProp(CreateAProp(vdat.properties[LOT_CONFIG_PROPERTY_FIRST], c_row))
+    c_ex.Maj()
+    c_entry.exemplar = c_ex
+    vdat.addEntries([c_entry], None, False, False)
+    vdat.cohorts.append(c_entry)
+
+    # Child T21 linked to cohort
+    src_path = str(tmp_path / "src.dat")
+    body = b"EQZB1###" + struct.pack("IIII", cohort_tgi[0], cohort_tgi[1], cohort_tgi[2], 0)
+    hdr = struct.pack("IIIII", EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x55556666, 0, len(body))
+    child_entry = SC4Entry(hdr, 0, src_path)
+    child_entry.content = body
+    child_entry.rawContent = body
+    child_ex = SC4Exemplar(child_entry, vdat)
+    child_ex.AddTextProp(CreateAProp(vdat.properties[PROP_NETWORK_TILE_ID], [0x00004B00]))
+    child_ex.Maj()
+    child_entry.exemplar = child_ex
+
+    # Flatten cohort on variant clone
+    var_path = str(tmp_path / "var.dat")
+    _ve, var_ex = build_variant_t21(child_entry, vdat, var_path, new_iid=0x55556667, flatten_cohort=True)
+    assert var_ex.parentCohort == (0, 0, 0)
+    assert var_ex.GetProp(PROP_PATTERN) == [0x0A, 0x05, 0x0A, 0x05]
+    assert var_ex.GetProp(LOT_CONFIG_PROPERTY_FIRST) is not None
+
+    # Cancellation T21 must strip cohort-inherited LotObjects and unlink cohort
+    can_path = str(tmp_path / "zzz_cancel.dat")
+    _ce, can_ex = build_cancellation_t21(child_entry, vdat, can_path)
+    assert can_ex.parentCohort == (0, 0, 0)
+    assert can_ex.GetProp(PROP_PATTERN) == [0x0A, 0x05, 0x0A, 0x05]
+    assert can_ex.GetProp(LOT_CONFIG_PROPERTY_FIRST) is None
+
+
+def test_analyze_tile_conflicts_emits_overridden_pairs():
+    vdat = _make_vdat()
+    _, winner = _make_t21(vdat, 0x8001, name="Override", file_name="zzz_ov.dat")
+    _, old = _make_t21(vdat, 0x8001, name="Base", file_name="SimCity_1.dat")
+    old.is_shadowed = True
+    rep = analyze_tile_conflicts([winner], tile_id=0x4B00, shadowed_list=[old])
+    assert any(p.status == CONFLICT_OVERRIDDEN for p in rep.pairs)

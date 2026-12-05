@@ -186,7 +186,11 @@ def _capture_widget(widget: "wx.Window", dest: Path, app: "wx.App") -> None:
         return
     dest.parent.mkdir(parents=True, exist_ok=True)
     pil_img.save(dest, "PNG", optimize=True)
-    print(f"Captured {dest.relative_to(REPO_ROOT)} ({pil_img.width}x{pil_img.height})", flush=True)
+    try:
+        shown = dest.relative_to(REPO_ROOT)
+    except ValueError:
+        shown = dest
+    print(f"Captured {shown} ({pil_img.width}x{pil_img.height})", flush=True)
 
 
 def _capture_window(win: "wx.TopLevelWindow", dest: Path, app: "wx.App", use_screen_grab: bool = False) -> None:
@@ -556,19 +560,139 @@ def capture_all(maxis_dir: Path | None) -> None:
             _pump(app, 600)
             _capture_widget(le.assetBrowser, OUT_DIR / "le-catalog-groups.png", app)
 
-            # LE-X with City Context enabled + dusk/night lighting + swapped 2D/3D
+            # City context in the 3D view. Zoom out so the generated neighbourhood is
+            # inside the frame, and show only the 3D pane.
+            from PIL import Image
+
             le.assetBrowser.SetScope("current_lot")
-            le.OnSwap2D3D()
-            le.OnToggleCityContext(None)
-            le.previewTimeSlider.SetValue(21 * 60)
+            le.panel = 1
+            le.SetZoomPane("3d", 2)
+            if not le._is_layer_visible("3d", "city_context"):
+                le.OnToggleCityContext(None)
+            le.previewTimeSlider.SetValue(12 * 60)
             le.OnTemporalChange(None)
-            _pump(app, 800)
+            _pump(app, 1500)
             le.on_draw()
-            _pump(app, 500)
-            _capture_window(le, OUT_DIR / "lot-editor-context.png", app, use_screen_grab=True)
+            _pump(app, 800)
+            target = OUT_DIR / "lot-editor-context.png"
+            _capture_widget(le.glCanvas2D, target, app)
+
+            # Control frame with the context layer off, to prove the scene is in the shot.
+            control = Path(tempfile.gettempdir()) / "city-context-control.png"
+            le.visibleLayers3D["city_context"] = False
+            le.on_draw()
+            _pump(app, 600)
+            _capture_widget(le.glCanvas2D, control, app)
+            first, second = Image.open(target), Image.open(control)
+            if first.size == second.size:
+                g1, g2 = first.convert("L"), second.convert("L")
+                mean_diff = sum(abs(x - y) for x, y in zip(g1.getdata(), g2.getdata())) / (g1.width * g1.height)
+                print(f"city context visible check: mean difference {mean_diff:.1f}", flush=True)
+            le.visibleLayers3D["city_context"] = True
+
+            # Lot icon preview: the four states built from this lot render
+            from sc4pimx import SC4CurveEditor
+            from sc4pimx import SC4IconMakerDlg
+            from sc4pimx import SC4TransitPresets as transit_presets
+            from sc4pimx import SC4TransitSwitchTools as tsw
+            from sc4pimx.ConvertLotBuildingDlg import ConvertLotBuildingDialog
+            from sc4pimx.SC4Data import list_convertible_categories
+            from sc4pimx.SC4LotPreview import LotIconPreviewDlg
+            from sc4pimx.SC4PathPicker import SC4PathPickerDialog
+            from sc4pimx.translation import LEXTransitSwitchEditorTitle, propEditEntryTitle
+
+            icon_preview = LotIconPreviewDlg(
+                le, SC4IconMakerDlg.compose_lot_icon(le.Save()), le.CanUpdateIcon())
+            icon_preview.Show()
+            _pump(app, 400)
+            _capture_window(icon_preview, OUT_DIR / "lot-icon-preview.png", app)
+            icon_preview.Destroy()
 
             le.Close()
             _pump(app, 200)
+
+            # 18. Transit Switch editor + preset wizard on a real transit building
+            transit_ex = None
+            for cat in vdat.categories.values():
+                for desc in getattr(cat, "descriptors", ()):
+                    ex = desc.exemplar
+                    if ex.GetProp(tsw.PROP_TRANSIT_SWITCH_POINT):
+                        transit_ex = ex
+                        break
+                if transit_ex is not None:
+                    break
+
+            if transit_ex is not None:
+                tsec_dlg = wx.Dialog(frame, -1, LEXTransitSwitchEditorTitle,
+                                     style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+                panel = tsw.TSECTablePanel(tsec_dlg)
+                sizer = wx.BoxSizer(wx.VERTICAL)
+                sizer.Add(panel, 1, wx.EXPAND)
+                tsec_dlg.SetSizerAndFit(sizer)
+                cost_prop = transit_ex.GetProp(tsw.PROP_TRANSIT_SWITCH_ENTRY_COST)
+                cap_prop = transit_ex.GetProp(tsw.PROP_TRANSIT_SWITCH_TRAFFIC_CAPACITY)
+                panel.set_state(
+                    transit_ex.GetProp(tsw.PROP_TRANSIT_SWITCH_POINT) or [],
+                    cost_prop[0] if cost_prop else None,
+                    cap_prop[0] if cap_prop else None,
+                )
+                tsec_dlg.Show()
+                _pump(app, 400)
+                _capture_window(tsec_dlg, OUT_DIR / "transit-switch-editor.png", app)
+                tsec_dlg.Destroy()
+
+                preset_wiz = transit_presets.PresetWizardDialog(frame, vdat, transit_ex, frame.GID)
+                preset_wiz.Show()
+                _pump(app, 400)
+                _capture_window(preset_wiz, OUT_DIR / "transit-preset-wizard.png", app)
+                preset_wiz.Destroy()
+
+            # 19. SC4Path picker with the real loaded paths
+            path_dlg = SC4PathPickerDialog(frame, vdat)
+            path_dlg.Show()
+            _pump(app, 1500)
+            _capture_window(path_dlg, OUT_DIR / "sc4path-picker.png", app)
+            path_dlg.Destroy()
+
+            # 20. Convert lot and building wizard on the same sample pair
+            categories = list_convertible_categories(vdat.categories.get(0x0C8FBB55))
+            if categories:
+                conv_dlg = ConvertLotBuildingDialog(
+                    frame,
+                    categories,
+                    lot_desc.name,
+                    lot_desc.exemplar.entry.tgi,
+                    bldg_desc.name,
+                    bldg_desc.exemplar.entry.tgi,
+                    bldg_desc.name,
+                )
+                conv_dlg.Show()
+                _pump(app, 400)
+                _capture_window(conv_dlg, OUT_DIR / "convert-lot-building-wizard.png", app)
+                conv_dlg.Destroy()
+
+            # 21. Curve editor on a real Float32 x/y property
+            curve = None
+            for cat in vdat.categories.values():
+                for desc in getattr(cat, "descriptors", ()):
+                    ex = desc.exemplar
+                    for prop in getattr(ex, "props", ()):
+                        pdef = vdat.properties.get(prop.id)
+                        if pdef is not None and SC4CurveEditor.is_curve_property(prop, pdef):
+                            curve = (desc, prop, pdef)
+                            break
+                    if curve is not None:
+                        break
+                if curve is not None:
+                    break
+            if curve is not None:
+                curve_desc, curve_prop, curve_def = curve
+                curve_dlg = SC4CurveEditor.CurveEditorDialog(
+                    frame, propEditEntryTitle, curve_def.Name, list(curve_prop.values))
+                curve_dlg.Show()
+                _pump(app, 600)
+                _capture_window(curve_dlg, OUT_DIR / "curve-editor.png", app)
+                curve_dlg.Destroy()
 
         app.MainLoop()
         app.Destroy()

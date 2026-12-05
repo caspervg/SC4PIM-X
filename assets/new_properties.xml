@@ -6527,14 +6527,14 @@ Min Percentage (0.0-1.0) of fire team efficiency that will give the super, norma
 Speed of scrolling when arrow key is held down.
 </HELP>
   </PROPERTY>
-  <PROPERTY Name="NetworkLotConfigPropertyMaxSlopeAllowed" ID="0xaa120972" Type="Float32" Default="64" ShowAsHex="Y">
-    <HELP>
-The Max slope this lot will develop on
-</HELP>
-  </PROPERTY>
-  <PROPERTY Name="NetworkLotConfigPropertyMinSlopeAllowed" ID="0xaa120973" Type="Float32" Default="0" ShowAsHex="Y">
+  <PROPERTY Name="NetworkLotConfigPropertyMinSlopeAllowed" ID="0xaa120972" Type="Float32" Default="0" ShowAsHex="Y">
     <HELP>
 The Min slope this lot will develop on
+</HELP>
+  </PROPERTY>
+  <PROPERTY Name="NetworkLotConfigPropertyMaxSlopeAllowed" ID="0xaa120973" Type="Float32" Default="64" ShowAsHex="Y">
+    <HELP>
+The Max slope this lot will develop on
 </HELP>
   </PROPERTY>
   <PROPERTY Name="Crime Name" ID="0xaa12fcb0" Type="String" Default="Unknown Crime" ShowAsHex="Y">
@@ -8923,6 +8923,11 @@ Optional list of vertex altitude values corresponding to each cell in the lot fo
   <PROPERTY Name="Audio:ZoomDistances" ID="0xca359f17" Type="Float32" Count="5" Default="1336 667 333 145 73" ShowAsHex="Y">
     <HELP>
 Distance above ground or sea for microphone position
+</HELP>
+  </PROPERTY>
+  <PROPERTY Name="kPropertyID_NetworkPlacementPatternSize" ID="0xca81b8d4" Type="Uint8" Count="1" Default="0x04" ShowAsHex="N">
+    <HELP>
+Grid dimension N (1-4) for kPropertyID_NetworkPlacementPattern (default 4; e.g. 3 for diagonal/3x3 patterns).
 </HELP>
   </PROPERTY>
   <PROPERTY Name="ScrollingDeceleration" ID="0xca383ca2" Type="Float32" Default="1" ShowAsHex="Y">
@@ -18691,6 +18696,25 @@ This selection will filter the display to only show lots plug-ins.
 </HELP>
 <FILTERS>
 </FILTERS>
+</CATEGORY>
+
+<CATEGORY Name="Network Lots (T21)" ID="0x7a21c001" ParentID="0xec8fba75" img="img_lot.gif">
+<HELP>
+This selection will filter the display to only show Type 21 network lot exemplars.
+</HELP>
+<FILTERS>
+  <NEEDED ID="0x10" Value="0x21"/>
+</FILTERS>
+<PROPERTIES>
+  <PROPERTY ID="0x10" Value="0x21"/>
+  <PROPERTY ID="0x00000021" Set="IID"/>
+  <PROPERTY ID="0xc9a5a1be" Value="0x00000000"/>
+  <PROPERTY ID="0x49d55951" Value="0x0F,0x0F,0x0F,0x0F"/>
+  <PROPERTY ID="0xec3bd470" Value="0x0F"/>
+  <PROPERTY ID="0xcc3e4755" Value="0x00"/>
+  <PROPERTY ID="0x88edc793" Value="0x00"/>
+  <PROPERTY ID="0x88edc795" Value="0x00"/>
+</PROPERTIES>
 </CATEGORY>
 
 </CATEGORIES>
