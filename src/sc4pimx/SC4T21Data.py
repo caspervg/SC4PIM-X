@@ -14,7 +14,7 @@ import struct
 import tempfile
 import time
 from dataclasses import dataclass, field
-from typing import Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .SC4DataFunctions import (
     LOT_CONFIG_PROPERTY_FIRST,
@@ -107,9 +107,9 @@ WEALTH_NAMES = {
     0x03: "$$$",
 }
 
-CONFLICT_OVERLAPPING = "OVERLAPPING"
-CONFLICT_OVERRIDDEN = "OVERRIDDEN"
-CONFLICT_COMPLEMENTARY = "COMPLEMENTARY"
+PAIR_COMPETES = "COMPETES"
+PAIR_OVERRIDDEN = "OVERRIDDEN"
+PAIR_DISJOINT = "DISJOINT"
 
 
 def is_protected_archive(file_path: Optional[str], maxis_folder: Optional[str] = None) -> bool:
@@ -325,7 +325,8 @@ def parse_t21_config(exemplar) -> T21Config:
 
     raw_size = exemplar.GetProp(PROP_PATTERN_SIZE)
     has_size = raw_size is not None and len(raw_size) > 0
-    pattern_size = normalize_pattern_size(raw_size)
+    # Kept as 0 so it can be flagged: the game divides by it.
+    pattern_size = 0 if has_size and int(raw_size[0]) == 0 else normalize_pattern_size(raw_size)
 
     raw_rot = exemplar.GetProp(PROP_ROTATIONS)
     rotations = (int(raw_rot[0]) & 0x0F) if (raw_rot is not None and len(raw_rot) > 0) else 0x0F
@@ -727,64 +728,122 @@ class TileConflictPair:
     tile_id: int
     left: T21Desc
     right: T21Desc
-    status: str  # CONFLICT_OVERLAPPING | CONFLICT_OVERRIDDEN | CONFLICT_COMPLEMENTARY
+    status: str  # PAIR_COMPETES | PAIR_OVERRIDDEN | PAIR_DISJOINT
     witness: Optional[ConflictWitness] = None
 
 
 @dataclass
 class TileConflictReport:
-    """Aggregated conflict report for one network tile_id."""
+    """Per network tile_id: odds of each T21 and the ones that are broken.
+    Overlap is not a problem: the game picks one of the matching T21s at random."""
 
     tile_id: int
     active: List[T21Desc] = field(default_factory=list)
     shadowed: List[T21Desc] = field(default_factory=list)
     pairs: List[TileConflictPair] = field(default_factory=list)
+    odds: Dict[T21Desc, int] = field(default_factory=dict)
+    problems: Dict[T21Desc, List[str]] = field(default_factory=dict)
 
     @property
-    def overlapping_pairs(self) -> List[TileConflictPair]:
-        return [p for p in self.pairs if p.status == CONFLICT_OVERLAPPING]
+    def problem_count(self) -> int:
+        return len(self.problems)
 
     @property
-    def conflict_count(self) -> int:
-        return len(self.overlapping_pairs)
+    def max_odds(self) -> int:
+        return max(self.odds.values(), default=0)
+
+
+def t21_problems(d) -> List[str]:
+    """Why a T21 never appears in game, or crashes it. Empty when it is fine."""
+    out = []
+    if d.pattern_size == 0:
+        out.append("pattern size 0 causes the game to crash")
+    if getattr(d, "is_shadowed", False):
+        out.append("a file that loads later has the same TGI")
+    if not d.zones:
+        out.append("zone list is empty")
+    if not d.wealths:
+        out.append("wealth list is empty")
+    if not d.rotations & 0x0F:
+        out.append("no rotation is permitted")
+    n = normalize_pattern_size(d.pattern_size)
+    if not any(pattern_cell_active(d.pattern, n, x, z) for x in range(n) for z in range(n)):
+        out.append("pattern is empty")
+    if d.min_slope > d.max_slope:
+        out.append("slope range is empty")
+    return out
+
+
+def pick_odds(descs: Sequence) -> List[int]:
+    """Per T21, the largest n such that it shares some cell and scenario with n - 1 others,
+    i.e. where the game picks it 1 of n. 0 for broken T21s."""
+    ok = [not t21_problems(d) for d in descs]
+    live = [d for d, good in zip(descs, ok) if good]
+    if not live:
+        return [0] * len(descs)
+    period = math.lcm(*(d.pattern_size for d in live))
+
+    def masks(keys, test):
+        return {sum(1 << i for i, d in enumerate(live) if test(d, k)) for k in keys} - {0}
+
+    dims = (
+        masks(range(16), lambda d, z: z in d.zones),
+        masks(range(4), lambda d, w: w in d.wealths),
+        masks(range(4), lambda d, r: (d.rotations >> r) & 1),
+        masks((0, 1), lambda d, f: f in flips_to_states(d.flips)),
+        masks([(x, z) for x in range(period) for z in range(period)],
+              lambda d, c: pattern_cell_active(d.pattern, d.pattern_size, *c)),
+        masks({d.min_slope for d in live}, lambda d, s: d.min_slope <= s <= d.max_slope),
+    )
+    groups = {(1 << len(live)) - 1}
+    for dim in dims:
+        groups = {g & m for g in groups for m in dim} - {0}
+    odds = [0] * len(live)
+    for g in groups:
+        n = bin(g).count("1")
+        for i in range(len(live)):
+            if (g >> i) & 1 and n > odds[i]:
+                odds[i] = n
+    it = iter(odds)
+    return [next(it) if good else 0 for good in ok]
 
 
 def compare_t21_pair(tile_id: int, a: T21Desc, b: T21Desc) -> TileConflictPair:
     """Compare two T21Desc instances sharing *tile_id* across all 6 dimensions."""
     if a.tgi == b.tgi:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=CONFLICT_OVERRIDDEN)
+        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_OVERRIDDEN)
 
     zones = tuple(sorted(set(a.zones) & set(b.zones)))
     if not zones:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=CONFLICT_COMPLEMENTARY)
+        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_DISJOINT)
 
     wealths = tuple(sorted(set(a.wealths) & set(b.wealths)))
     if not wealths:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=CONFLICT_COMPLEMENTARY)
+        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_DISJOINT)
 
     rot_mask = a.rotations & b.rotations
     if rot_mask == 0:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=CONFLICT_COMPLEMENTARY)
+        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_DISJOINT)
     rotations = tuple(r for r in range(4) if (rot_mask >> r) & 1)
 
     flips = tuple(sorted(flips_to_states(a.flips) & flips_to_states(b.flips)))
     if not flips:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=CONFLICT_COMPLEMENTARY)
+        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_DISJOINT)
 
     s_lo = max(float(a.min_slope), float(b.min_slope))
     s_hi = min(float(a.max_slope), float(b.max_slope))
     if s_lo > s_hi:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=CONFLICT_COMPLEMENTARY)
+        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_DISJOINT)
 
     cells = pattern_intersection_cells(a.pattern, a.pattern_size, b.pattern, b.pattern_size)
     if not cells:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=CONFLICT_COMPLEMENTARY)
+        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_DISJOINT)
 
     return TileConflictPair(
         tile_id=tile_id,
         left=a,
         right=b,
-        status=CONFLICT_OVERLAPPING,
+        status=PAIR_COMPETES,
         witness=ConflictWitness(
             zones=zones,
             wealths=wealths,
@@ -799,10 +858,15 @@ def compare_t21_pair(tile_id: int, a: T21Desc, b: T21Desc) -> TileConflictPair:
 def analyze_tile_conflicts(
     t21_list: Sequence[T21Desc], tile_id: int = 0, shadowed_list: Sequence[T21Desc] = ()
 ) -> TileConflictReport:
-    """Compute pairwise conflict report for all T21s targeting *tile_id*."""
+    """Odds, problems and pairwise overlap of all T21s targeting *tile_id*."""
     active = [d for d in t21_list if not d.is_shadowed]
     shadowed = list(shadowed_list) + [d for d in t21_list if d.is_shadowed]
-    report = TileConflictReport(tile_id=int(tile_id), active=active, shadowed=shadowed)
+    report = TileConflictReport(tile_id=int(tile_id), active=active, shadowed=shadowed,
+                                odds=dict(zip(active, pick_odds(active))))
+    for d in active + shadowed:
+        found = t21_problems(d)
+        if found:
+            report.problems[d] = found
     for i in range(len(active)):
         for j in range(i + 1, len(active)):
             report.pairs.append(compare_t21_pair(int(tile_id), active[i], active[j]))
@@ -811,7 +875,7 @@ def analyze_tile_conflicts(
         winner = active_by_tgi.get(sh.tgi)
         if winner is not None and winner is not sh:
             report.pairs.append(
-                TileConflictPair(tile_id=int(tile_id), left=winner, right=sh, status=CONFLICT_OVERRIDDEN)
+                TileConflictPair(tile_id=int(tile_id), left=winner, right=sh, status=PAIR_OVERRIDDEN)
             )
     return report
 

@@ -12,9 +12,9 @@ import wx
 from . import UITheme
 from .SC4LETools import BitmapFromPIL
 from .SC4T21Data import (
-    CONFLICT_COMPLEMENTARY,
-    CONFLICT_OVERLAPPING,
-    CONFLICT_OVERRIDDEN,
+    PAIR_COMPETES,
+    PAIR_DISJOINT,
+    PAIR_OVERRIDDEN,
     ZONE_NAMES,
     T21Desc,
     analyze_tile_conflicts,
@@ -25,6 +25,8 @@ from .TablerIcons import dialog_button_sizer
 
 logger = logging.getLogger(__name__)
 
+PAIR_LABELS = {PAIR_COMPETES: "Overlap", PAIR_OVERRIDDEN: "Overridden", PAIR_DISJOINT: "Separate"}
+
 
 # ---------------------------------------------------------------------------
 # Phase 2.3: Conflict & Overlap Inspector Dialog
@@ -32,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 
 class _HeatmapPanel(wx.Panel):
-    """Visual 4x4 overlap heatmap (grey=0, green=1, red>=2 claiming T21s)."""
+    """4x4 heatmap of how many T21s claim each cell (the game picks 1 of n)."""
 
     def __init__(self, parent):
         super().__init__(parent, size=(180, 180))
@@ -62,7 +64,7 @@ class _HeatmapPanel(wx.Panel):
                 elif cnt == 1:
                     fill = wx.Colour(46, 158, 96)
                 else:
-                    fill = wx.Colour(214, 64, 69)
+                    fill = wx.Colour(52, 108, 176)
                 x0 = 4 + gx * cell_w
                 y0 = 4 + gz * cell_h
                 dc.SetBrush(wx.Brush(fill))
@@ -86,12 +88,12 @@ class _HeatmapPanel(wx.Panel):
                 tip = f"Cell ({gx}, {gz}): Unclaimed"
             else:
                 names = "\n".join(f"• {d.name} ({d.status_badge()})" for d in descs[:8])
-                tip = f"Cell ({gx}, {gz}): {len(descs)} T21(s)\n{names}"
+                tip = f"Cell ({gx}, {gz}): the game selects 1 of {len(descs)}\n{names}"
             self.SetToolTip(tip)
 
 
 class ConflictInspectorDlg(wx.Dialog):
-    """Inspect overlapping, overridden, and complementary T21s per Network Tile ID."""
+    """Per Network Tile ID: which T21 the game picks (1 of n) and which T21s are broken."""
 
     def __init__(
         self,
@@ -106,7 +108,7 @@ class ConflictInspectorDlg(wx.Dialog):
         super().__init__(
             parent,
             wx.ID_ANY,
-            "T21 Conflict & Overlap Inspector",
+            "T21 Overlap Inspector",
             size=(920, 620),
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER | wx.MAXIMIZE_BOX,
         )
@@ -126,7 +128,7 @@ class ConflictInspectorDlg(wx.Dialog):
         self.tile_choice.Bind(wx.EVT_CHOICE, lambda _e: self._load_selected_tile())
         top.Add(self.tile_choice, 0, wx.RIGHT, 10)
 
-        self.conflicts_only_cb = wx.CheckBox(self, label="Only tiles with conflicts")
+        self.conflicts_only_cb = wx.CheckBox(self, label="Only tiles with errors")
         self.conflicts_only_cb.SetValue(initial_tile_id is None)
         self.conflicts_only_cb.Bind(wx.EVT_CHECKBOX, lambda _e: self._populate_tile_choices(initial_tile_id))
         top.Add(self.conflicts_only_cb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 12)
@@ -143,7 +145,9 @@ class ConflictInspectorDlg(wx.Dialog):
         self.t21_list.InsertColumn(1, "IID", width=95)
         self.t21_list.InsertColumn(2, "Rules", width=165)
         self.t21_list.InsertColumn(3, "Status", width=110)
-        self.t21_list.InsertColumn(4, "File", width=160)
+        self.t21_list.InsertColumn(4, "Selected", width=70)
+        self.t21_list.InsertColumn(5, "Errors", width=220)
+        self.t21_list.InsertColumn(6, "File", width=160)
         self.t21_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_activate_t21)
         mid.Add(self.t21_list, 1, wx.EXPAND | wx.RIGHT, 8)
 
@@ -187,7 +191,7 @@ class ConflictInspectorDlg(wx.Dialog):
         self.pair_list.InsertColumn(0, "Status", width=120)
         self.pair_list.InsertColumn(1, "T21 A", width=180)
         self.pair_list.InsertColumn(2, "T21 B", width=180)
-        self.pair_list.InsertColumn(3, "Overlap Witness / Details", width=380)
+        self.pair_list.InsertColumn(3, "Where both apply (the game selects one at random)", width=380)
         pair_box.Add(self.pair_list, 1, wx.EXPAND | wx.ALL, 4)
         root.Add(pair_box, 1, wx.EXPAND | wx.ALL, 8)
 
@@ -221,16 +225,18 @@ class ConflictInspectorDlg(wx.Dialog):
         only_conflicts = self.conflicts_only_cb.IsChecked()
         self._tile_ids = []
         labels = []
-        total_conflicts = 0
+        total_problems = 0
 
         for tid in sorted(index.keys()):
             descs = index[tid]
             rep = analyze_tile_conflicts(descs, tile_id=tid)
-            total_conflicts += rep.conflict_count
-            if only_conflicts and rep.conflict_count == 0 and tid != select_tile_id:
+            total_problems += rep.problem_count
+            if only_conflicts and rep.problem_count == 0 and tid != select_tile_id:
                 continue
             self._tile_ids.append(tid)
-            suffix = f"  [{rep.conflict_count} conflict(s)]" if rep.conflict_count else ""
+            suffix = f"  [{rep.problem_count} error(s)]" if rep.problem_count else ""
+            if rep.max_odds > 1:
+                suffix += f"  [up to 1 of {rep.max_odds}]"
             labels.append(f"0x{tid:08X} ({len(descs)} T21s){suffix}")
 
         self.tile_choice.Clear()
@@ -240,7 +246,7 @@ class ConflictInspectorDlg(wx.Dialog):
             if select_tile_id is not None and select_tile_id in self._tile_ids:
                 sel = self._tile_ids.index(select_tile_id)
             self.tile_choice.SetSelection(sel)
-        self.summary_lbl.SetLabel(f"Total tile IDs: {len(index)}  |  Active conflict pairs: {total_conflicts}")
+        self.summary_lbl.SetLabel(f"Total tile IDs: {len(index)}  |  T21s with errors: {total_problems}")
         self._load_selected_tile()
 
     def _selected_t21(self) -> Optional[T21Desc]:
@@ -264,32 +270,32 @@ class ConflictInspectorDlg(wx.Dialog):
             d for d in getattr(self.virtual_dat, "t21ShadowedDescriptors", ()) if tid in getattr(d, "tile_ids", ())
         ]
         self._current_descs = list(active) + list(shadowed)
+        report = analyze_tile_conflicts(active, tile_id=tid, shadowed_list=shadowed)
 
         for desc in self._current_descs:
             row = self.t21_list.InsertItem(self.t21_list.GetItemCount(), desc.name)
             self.t21_list.SetItem(row, 1, "0x%08X" % desc.tgi[2])
             self.t21_list.SetItem(row, 2, desc.rules_summary())
             self.t21_list.SetItem(row, 3, desc.status_badge())
-            self.t21_list.SetItem(row, 4, os.path.basename(desc.fileName))
+            n = report.odds.get(desc)
+            self.t21_list.SetItem(row, 4, f"1 of {n}" if n else "never")
+            problems = report.problems.get(desc)
+            self.t21_list.SetItem(row, 5, ", ".join(problems or ()))
+            self.t21_list.SetItem(row, 6, os.path.basename(desc.fileName))
+            if problems:
+                self.t21_list.SetItemTextColour(row, wx.Colour(220, 65, 65))
 
-        report = analyze_tile_conflicts(active, tile_id=tid, shadowed_list=shadowed)
-        # Sort overlapping pairs first
-        ordered = sorted(
-            report.pairs,
-            key=lambda p: (0 if p.status == CONFLICT_OVERLAPPING else (1 if p.status == CONFLICT_OVERRIDDEN else 2)),
-        )
-        for pair in ordered:
-            row = self.pair_list.InsertItem(self.pair_list.GetItemCount(), pair.status)
+        order = {PAIR_COMPETES: 0, PAIR_OVERRIDDEN: 1, PAIR_DISJOINT: 2}
+        for pair in sorted(report.pairs, key=lambda p: order[p.status]):
+            row = self.pair_list.InsertItem(self.pair_list.GetItemCount(), PAIR_LABELS[pair.status])
             self.pair_list.SetItem(row, 1, pair.left.name)
             self.pair_list.SetItem(row, 2, pair.right.name)
             detail = pair.witness.describe() if pair.witness is not None else (
-                "Exact TGI override (load order)" if pair.status == CONFLICT_OVERRIDDEN else "Disjoint / Safe"
+                "Exact TGI override (load order)" if pair.status == PAIR_OVERRIDDEN else "Not on the same cell"
             )
             self.pair_list.SetItem(row, 3, detail)
-            if pair.status == CONFLICT_OVERLAPPING:
+            if pair.status == PAIR_OVERRIDDEN:
                 self.pair_list.SetItemTextColour(row, wx.Colour(220, 65, 65))
-            elif pair.status == CONFLICT_COMPLEMENTARY:
-                self.pair_list.SetItemTextColour(row, wx.Colour(55, 165, 100))
 
         self._refresh_heatmap()
 

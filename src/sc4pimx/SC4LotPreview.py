@@ -136,12 +136,14 @@ from .SC4T21Data import (
     FLIP_UNFLIPPED_ONLY,
     WEALTH_NAMES,
     ZONE_NAMES,
-    analyze_tile_conflicts,
     flip_lot_object_values,
     is_protected_archive,
+    normalize_pattern_size,
     parse_t21_config,
     pattern_cell_active,
+    pick_odds,
     t21_display_name,
+    t21_problems,
     t21_view_rotation,
 )
 from .SC4T21Sim import LAYOUTS, build_world, cell_texture_flag, default_layout, view_rotation, view_to_view, why_not
@@ -2310,7 +2312,7 @@ class LotEditorWin(wx.Frame):
             flip_lbl = {FLIP_ANY: "Any", FLIP_FLIPPED_ONLY: "Flipped only", FLIP_UNFLIPPED_ONLY: "Unflipped only"}.get(
                 cfg.flips, str(cfg.flips)
             )
-            warnings = []
+            warnings = ["Error: %s" % p for p in t21_problems(cfg)]
             for p_rec in getattr(self, "props", ()):
                 p_desc = self.virtualDAT.FindPropFromID(p_rec[12]) if hasattr(self, "virtualDAT") else None
                 if p_desc is None:
@@ -5444,7 +5446,9 @@ class LotEditorWin(wx.Frame):
             self._t21_sim_zones.append((*tile_at(dx, dz, v), colours.get(zone, (0.6, 0.6, 0.6))))
 
         ox, oz = world.origin
-        if cfg in here.candidates:
+        if cfg.pattern_size == 0:
+            verdict = LEXT21SimSizeZero
+        elif cfg in here.candidates:
             verdict = LEXT21SimHere % len(here.candidates)
         else:
             reasons = why_not(cfg, ox, oz, here.zone, here.wealth, self._t21_tile_rot, self._t21_tile_flip)
@@ -5501,9 +5505,14 @@ class LotEditorWin(wx.Frame):
         if rows.IsShown(self._t21_sim_row) != bool(self._t21_sim):
             rows.Show(self._t21_sim_row, bool(self._t21_sim))
             self.Layout()
-        descs = self.virtualDAT.FindT21sByTileId(cfg.primary_tile_id)
-        rep = analyze_tile_conflicts(descs, tile_id=cfg.primary_tile_id)
-        self._t21_conflicts_btn.SetLabel(LEXT21BarConflicts % rep.conflict_count)
+        problems = t21_problems(cfg)
+        if problems:
+            self._t21_conflicts_btn.SetLabel(LEXT21BarProblems % len(problems))
+        else:
+            tgi = tuple(self.exemplar.entry.tgi)
+            peers = [d for d in self.virtualDAT.FindT21sByTileId(cfg.primary_tile_id) if d.tgi != tgi]
+            self._t21_conflicts_btn.SetLabel(LEXT21BarConflicts % pick_odds(peers + [cfg])[-1])
+        self._t21_conflicts_btn.SetToolTip("\n".join(problems))
         self.t21Bar.Layout()
 
     def _on_t21_rot_select(self, rot):
@@ -5778,7 +5787,7 @@ class LotEditorWin(wx.Frame):
             self._t21_sim_layout = default_layout(self._t21_cfg.primary_tile_id)
             self._t21_sim_piece = None
             self._t21_piece_txt.ChangeValue("")
-            cfg, n = self._t21_cfg, max(1, self._t21_cfg.pattern_size)
+            cfg, n = self._t21_cfg, normalize_pattern_size(self._t21_cfg.pattern_size)
             self._t21_sim_origin = next(
                 ([x, z] for z in range(n) for x in range(n) if pattern_cell_active(cfg.pattern, n, x, z)), [0, 0]
             )

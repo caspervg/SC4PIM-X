@@ -52,10 +52,10 @@ from .SC4LotPreview import *
 from .SC4MenuScanner import EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP, invalidate_menu_cache
 from .SC4T21Data import (
     EXEMPLAR_TYPE_T21,
+    PROP_PATTERN_SIZE,
     T21_CATEGORY_ID,
     T21_GROUP_ID,
     T21Desc,
-    analyze_tile_conflicts,
     build_cancellation_t21,
     build_complementary_t21,
     build_override_t21,
@@ -64,6 +64,7 @@ from .SC4T21Data import (
     is_protected_archive,
     swap_prop_iid_in_exemplar,
     t21_display_name,
+    t21_problems,
     write_t21_entries_to_dat,
 )
 from .settings import *
@@ -3756,6 +3757,16 @@ class NoteBookPanel(wx.Panel):
             dlg.Destroy()
             return
         if self.exemplar.IsT21():
+            size = self.exemplar.GetProp(PROP_PATTERN_SIZE)
+            if size and int(size[0]) == 0:
+                if wx.MessageBox(LEXT21SizeZeroMsg, LEXT21SizeZeroTitle, wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
+                    return
+                self.exemplar.AddTextProp(CreateAProp(self.virtual_dat.properties[PROP_PATTERN_SIZE], [4]))
+                self.listProperties.DeleteAllItems()
+                self.FillTheList()
+                ed = getattr(self, 'lotEditorWin', None)
+                if ed is not None and bool(ed):
+                    ed.RefreshT21State()
             self.exemplar.ReindexLotConfig(False)
         self.exemplar.entry.compressOnSave = self.cbCompressOnSave.GetValue()
         self.exemplar.Maj()
@@ -7596,14 +7607,7 @@ class MainFrame(wx.Frame):
         elif idx == 3:
             self.listItems.scope_filter = lambda d: isinstance(d, T21Desc) and (d.is_override or d.is_shadowed)
         elif idx == 4:
-            conflicting_descs = set()
-            for tid, descs in self.virtualDAT.t21TileIndex.items():
-                if len(descs) >= 2:
-                    rep = analyze_tile_conflicts(descs, tile_id=tid)
-                    for pair in rep.overlapping_pairs:
-                        conflicting_descs.add(pair.left)
-                        conflicting_descs.add(pair.right)
-            self.listItems.scope_filter = lambda d: d in conflicting_descs
+            self.listItems.scope_filter = lambda d: isinstance(d, T21Desc) and bool(t21_problems(d))
         else:
             self.listItems.scope_filter = None
         if _event is not None:

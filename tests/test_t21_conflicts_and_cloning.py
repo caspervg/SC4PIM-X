@@ -7,9 +7,6 @@ import pytest
 from sc4pimx.SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, ToCoord, ToUnsigned
 from sc4pimx.SC4DatTools import CreateAProp, DatFile, SC4Entry, SC4Exemplar
 from sc4pimx.SC4T21Data import (
-    CONFLICT_COMPLEMENTARY,
-    CONFLICT_OVERLAPPING,
-    CONFLICT_OVERRIDDEN,
     EXEMPLAR_TYPE_ID,
     EXEMPLAR_TYPE_T21,
     FLIP_ANY,
@@ -27,6 +24,9 @@ from sc4pimx.SC4T21Data import (
     PROP_ROTATIONS,
     PROP_WEALTH,
     PROP_ZONES,
+    PAIR_COMPETES,
+    PAIR_DISJOINT,
+    PAIR_OVERRIDDEN,
     T21_GROUP_ID,
     T21Desc,
     analyze_tile_conflicts,
@@ -37,7 +37,9 @@ from sc4pimx.SC4T21Data import (
     compare_t21_pair,
     compute_pattern_heatmap,
     parse_t21_config,
+    pick_odds,
     swap_prop_iid_in_exemplar,
+    t21_problems,
     write_t21_entries_to_dat,
 )
 from sc4pimx.SC4VirtualDat import VirtualDat
@@ -132,14 +134,14 @@ def test_conflict_detection_dimensions_and_lcm():
     _, b_overlap = _make_t21(vdat, 0x1007, name="B_overlap", pattern=(0x0F, 0x0F, 0x0F, 0x0F), flips=FLIP_ANY, wealths=(1, 2))
     _, b_same_tgi = _make_t21(vdat, 0x1001, name="A_override", pattern=(0x0F, 0x0F, 0x0F, 0x0F))
 
-    assert compare_t21_pair(0x4B00, a, b_comp_pat).status == CONFLICT_COMPLEMENTARY
-    assert compare_t21_pair(0x4B00, a, b_comp_flip).status == CONFLICT_COMPLEMENTARY
-    assert compare_t21_pair(0x4B00, a, b_comp_wealth).status == CONFLICT_COMPLEMENTARY
-    assert compare_t21_pair(0x4B00, a_flat, b_comp_slope).status == CONFLICT_COMPLEMENTARY
-    assert compare_t21_pair(0x4B00, a, b_same_tgi).status == CONFLICT_OVERRIDDEN
+    assert compare_t21_pair(0x4B00, a, b_comp_pat).status == PAIR_DISJOINT
+    assert compare_t21_pair(0x4B00, a, b_comp_flip).status == PAIR_DISJOINT
+    assert compare_t21_pair(0x4B00, a, b_comp_wealth).status == PAIR_DISJOINT
+    assert compare_t21_pair(0x4B00, a_flat, b_comp_slope).status == PAIR_DISJOINT
+    assert compare_t21_pair(0x4B00, a, b_same_tgi).status == PAIR_OVERRIDDEN
 
     hit = compare_t21_pair(0x4B00, a, b_overlap)
-    assert hit.status == CONFLICT_OVERLAPPING
+    assert hit.status == PAIR_COMPETES
     assert hit.witness is not None
     assert hit.witness.wealths == (1,)
     assert hit.witness.flips == (0,)
@@ -150,12 +152,13 @@ def test_conflict_detection_dimensions_and_lcm():
     _, p4 = _make_t21(vdat, 0x2002, pattern=(0x08, 0x00, 0x00, 0x00), pattern_size=4)
     # Cell (3, 0): 3 % 3 == 0 (bit 0 active in p3) and 3 % 4 == 3 (bit 3 active in p4)!
     lcm_hit = compare_t21_pair(0x4B00, p3, p4)
-    assert lcm_hit.status == CONFLICT_OVERLAPPING
+    assert lcm_hit.status == PAIR_COMPETES
     assert (3, 0) in lcm_hit.witness.cells
 
     # Heatmap check
     rep = analyze_tile_conflicts([a, b_overlap], tile_id=0x4B00)
-    assert rep.conflict_count == 1
+    assert rep.problem_count == 0
+    assert rep.odds == {a: 2, b_overlap: 2}
     hm = compute_pattern_heatmap([a, b_overlap], zone=0, wealth=1, rotation=0, flipped=False, grid_size=4)
     assert len(hm[0][0]) == 2  # both claim (0, 0)
     assert len(hm[0][1]) == 1  # only b_overlap claims (1, 0)
@@ -290,4 +293,36 @@ def test_analyze_tile_conflicts_emits_overridden_pairs():
     _, old = _make_t21(vdat, 0x8001, name="Base", file_name="SimCity_1.dat")
     old.is_shadowed = True
     rep = analyze_tile_conflicts([winner], tile_id=0x4B00, shadowed_list=[old])
-    assert any(p.status == CONFLICT_OVERRIDDEN for p in rep.pairs)
+    assert any(p.status == PAIR_OVERRIDDEN for p in rep.pairs)
+
+
+def test_pick_odds_counts_the_most_t21s_sharing_a_cell():
+    vdat = _make_vdat()
+    _, diag = _make_t21(vdat, 0x9001, pattern=(0x01, 0x02, 0x04, 0x08), zones=(1,), wealths=(1,))
+    _, anti = _make_t21(vdat, 0x9002, pattern=(0x08, 0x04, 0x02, 0x01), zones=(1,), wealths=(1,))
+    _, full = _make_t21(vdat, 0x9003, zones=(1, 2), wealths=(1,))
+    _, other = _make_t21(vdat, 0x9004, zones=(2,), wealths=(1,))
+    # diag and anti never share a cell; each meets full, other meets full on zone 2 only.
+    assert pick_odds([diag, anti, full, other]) == [2, 2, 2, 2]
+    _, size3 = _make_t21(vdat, 0x9005, pattern=(0x01, 0x00, 0x00, 0x00), pattern_size=3, zones=(1,), wealths=(1,))
+    # (3, 3) is on diag (3 % 4) and size3 (3 % 3 == 0), and on full.
+    assert pick_odds([diag, size3, full]) == [3, 3, 3]
+
+
+def test_problems_flag_t21s_that_never_appear_or_crash():
+    vdat = _make_vdat()
+    _, ok = _make_t21(vdat, 0xA001, zones=(1,), wealths=(1,))
+    _, no_zone = _make_t21(vdat, 0xA002, zones=(), wealths=(1,))
+    _, masked = _make_t21(vdat, 0xA003, rotations=0, zones=(1,), wealths=(1,))
+    _, empty = _make_t21(vdat, 0xA004, pattern=(0, 0, 0, 0), zones=(1,), wealths=(1,))
+    _, size0 = _make_t21(vdat, 0xA005, pattern_size=0, zones=(1,), wealths=(1,))
+    assert size0.pattern_size == 0
+    assert parse_t21_config(size0.exemplar).pattern_size == 0
+    assert t21_problems(ok) == []
+    assert t21_problems(no_zone) == ["zone list is empty"]
+    assert t21_problems(masked) == ["no rotation is permitted"]
+    assert t21_problems(empty) == ["pattern is empty"]
+    assert t21_problems(size0) == ["pattern size 0 causes the game to crash"]
+    rep = analyze_tile_conflicts([ok, no_zone, masked, empty, size0], tile_id=0x4B00)
+    assert rep.problem_count == 4
+    assert rep.odds[ok] == 1 and rep.odds[size0] == 0

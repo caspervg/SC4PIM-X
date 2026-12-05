@@ -265,10 +265,15 @@ class T21PropertiesDialog(sc.SizedDialog):
         size_row = wx.BoxSizer(wx.HORIZONTAL)
         size_row.Add(wx.StaticText(pane, label="Grid Size (0xCA81B8D4):"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         self.size_choice = wx.Choice(pane, choices=["1 x 1", "2 x 2", "3 x 3", "4 x 4 (default)"])
-        self.size_choice.SetSelection(max(0, min(3, self.cfg.pattern_size - 1)))
+        self.size_choice.SetSelection(normalize_pattern_size(self.cfg.pattern_size) - 1)
         self.size_choice.Bind(wx.EVT_CHOICE, self._on_grid_size_change)
         size_row.Add(self.size_choice, 0)
         pat_box.Add(size_row, 0, wx.ALL, 4)
+        if self.cfg.pattern_size == 0:
+            warn = wx.StaticText(pane, label=LEXT21SizeZeroWarning)
+            warn.SetForegroundColour(wx.Colour(220, 65, 65))
+            warn.Wrap(260)
+            pat_box.Add(warn, 0, wx.ALL, 4)
 
         self.pattern_grid = PatternGridControl(pane, self.cfg.pattern, self.cfg.pattern_size)
         pat_box.Add(self.pattern_grid, 0, wx.ALL, 2)
