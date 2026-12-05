@@ -1,0 +1,66 @@
+from sc4pimx import SC4T21Sim as S
+from sc4pimx.SC4T21Data import T21Config, t21_view_rotation
+
+
+class FakeDesc(T21Config):
+    is_shadowed = False
+
+    def __init__(self, iid, **kw):
+        super().__init__(**kw)
+        self.tgi = (0x6534284A, 0x89AC5643, iid)
+
+
+class FakeDat:
+    def __init__(self, descs):
+        self.t21TileIndex = {}
+        for d in descs:
+            for t in d.tile_ids:
+                self.t21TileIndex.setdefault(t, []).append(d)
+
+
+def test_frames():
+    for r in range(4):
+        for lx, lz in ((1, 2), (15, 3), (8, 8)):
+            # A flipped tile at R is the mirrored lot frame at -R: what the editor shows.
+            assert S.lot_to_world(16 - lx, lz, S.view_rotation(r, True), False) == S.lot_to_world(lx, lz, r, True)
+            assert S.world_to_lot(*S.lot_to_world(lx, lz, r, True), r, True) == (lx, lz)
+        for f in (False, True):
+            v = S.view_rotation(r, f)
+            assert S.cell_texture_flag(v, f, v) == (0x80000000 if f else 0)
+    assert S.view_to_view(0, 0, 2, 1, 0, 2) == (16, 0)  # R2 lot frame is the world frame
+    assert t21_view_rotation(0, 1, True) == 3 and t21_view_rotation(0, 1) == 1
+
+
+def test_resolve_picks_and_reasons():
+    tile = 0x4B00
+    every = dict(tile_ids=(tile,), zones=(5,), wealths=(2,))
+    odd = FakeDesc(1, pattern=(0x0A, 0x0A, 0x0A, 0x0A), **every)  # columns 1 and 3
+    plain = FakeDesc(2, **every)
+    world = S.build_world("run", tile, 0, False, (5, 2), (5, 2))
+    res = world.resolve(FakeDat([odd, plain]))
+    assert res[(0, 0)].zone == 5 and res[(0, 0)].wealth == 2
+    assert res[(0, 0)].candidates == [plain]
+    world.origin = (1, 0)
+    assert len(world.resolve(FakeDat([odd, plain]))[(0, 0)].candidates) == 2
+
+    live = T21Config(tile_ids=(tile,), zones=(5,), wealths=(3,))
+    res = world.resolve(FakeDat([odd, plain]), live=(plain.tgi, live))
+    assert res[(0, 0)].candidates == [odd]
+    assert S.why_not(live, 1, 0, 5, 2, 0, False) == ["wealth $$ not listed"]
+
+    assert S.build_world("piece", tile, 0, False, (0, 0), (0, 0), ()) is None
+    assert S.variation_for(5, 2) == 5 and S.variation_for(0, 0) == 0
+
+
+def test_layouts_follow_the_tile():
+    run = S.build_world("run", 0x4B00, 1, False, (1, 1), (4, 2))
+    assert sorted(run.network) == [(x, 0) for x in range(-2, 3)]  # R1 runs east-west
+    assert run.zones[(0, -1)] == (1, 1) and run.zones[(0, 1)] == (4, 2)
+
+    ave = S.build_world("avenue", S.AVENUE_STRAIGHT, 0, False, (1, 3), (1, 1))
+    assert ave.network[(-1, 0)].rotation == 2 and ave.network[(0, 0)].rotation == 0  # median west at R0
+    assert all(S.AVENUE in c.nets for c in ave.network.values())
+    # Majority zone/wealth floods the whole avenue: west lots are $$$, east lots $.
+    res = ave.resolve(FakeDat([]))
+    assert len({(r.zone, r.wealth) for r in res.values()}) == 1
+    assert S.default_layout(S.AVENUE_STRAIGHT) == "avenue" and S.default_layout(0x4B00) == "run"

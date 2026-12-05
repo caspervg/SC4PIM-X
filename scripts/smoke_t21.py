@@ -72,6 +72,7 @@ def run(maxis_dir: Path, keep_open: bool) -> int:
     import wx
 
     from sc4pimx import SC4T21Data as T
+    from sc4pimx import SC4T21Sim as SIM
     from sc4pimx.paths import image_db_dir
     from sc4pimx.SC4PIMApp import MainFrame
 
@@ -114,18 +115,42 @@ def run(maxis_dir: Path, keep_open: bool) -> int:
         le = page.lotEditorWin
         _pump(app, 300)
         assert le.is_t21, "editor did not enter T21 mode"
-        for grid in (False, True):
-            for sib in (False, True):
-                le._t21_grid_cb.SetValue(grid)
-                le._t21_siblings_cb.SetValue(sib)
-                le._on_t21_overlay_toggle(None)
-                for rot in range(4):
-                    le._on_t21_rot_select(rot)
-                    for flip in (False, True):
-                        le._t21_flip_cb.SetValue(flip)
-                        le._on_t21_flip_toggle(None)
-                        le.on_draw()
-                        _pump(app, 30)
+        for sim in (False, True):
+            le._t21_sim_cb.SetValue(sim)
+            le._on_t21_sim_change(None)
+            for rot in range(4):
+                le._on_t21_rot_select(rot)
+                for flip in (False, True):
+                    le._t21_flip_cb.SetValue(flip)
+                    le._on_t21_flip_toggle(None)
+                    le.on_draw()
+                    _pump(app, 30)
+
+        def simulate():
+            le._t21_sim_cb.SetValue(True)
+            le._on_t21_rot_select(next(r for r in range(4) if (le._t21_cfg.rotations >> r) & 1))
+            le._t21_flip_cb.SetValue(False)
+            le._on_t21_flip_toggle(None)
+            le._on_t21_sim_change(None)
+            print("    sim default %s:" % le._t21_sim_layout, le._t21_sim_lbl.GetLabel())
+            for layout in range(le._t21_layout_choice.GetCount()):
+                le._t21_layout_choice.SetSelection(layout)
+                le._on_t21_sim_change(None)
+                le.on_draw()
+                print("    sim %s:" % le._t21_sim_layout, le._t21_sim_lbl.GetLabel())
+            le._t21_side_ctrls[1][0].SetSelection(9)
+            le._t21_origin_spins[0].SetValue(1)
+            le._on_t21_sim_change(None)
+            le._on_t21_sim_reroll(None)
+            for piece in ("0x0", "zz", ""):
+                le._t21_piece_txt.SetValue(piece)
+                le._on_t21_sim_change(None)
+                le._on_t21_sim_turn(None)
+                le.on_draw()
+                _pump(app, 30)
+                print("    sim piece %s:" % piece, le._t21_sim_lbl.GetLabel())
+
+        step("simulate layouts/pieces", simulate)
         for var in (0, 1, 3):
             le._t21_var_choice.SetSelection(var)
             le._on_t21_var_change(None)
@@ -174,11 +199,12 @@ def run(maxis_dir: Path, keep_open: bool) -> int:
         frame.OnT21ScopeChange(True)
         step("global conflict inspector", frame.OnOpenT21ConflictInspector, None)
 
-        # Representative picks: most siblings, 3x3 pattern, flip-only, rotation-masked, no props.
+        # Representative picks: most siblings, avenue straight, 3x3 pattern, flip-only, rotation-masked, no props.
         by_tile = vdat.t21TileIndex
         busiest = max(by_tile.items(), key=lambda kv: len(kv[1]))[1][0]
         picks = [busiest]
         for pred in (
+            lambda d: SIM.AVENUE_STRAIGHT in d.tile_ids,
             lambda d: d.pattern_size == 3,
             lambda d: d.flips == T.FLIP_FLIPPED_ONLY,
             lambda d: d.rotations != 0x0F,

@@ -136,9 +136,10 @@ def is_protected_archive(file_path: Optional[str], maxis_folder: Optional[str] =
 # ---------------------------------------------------------------------------
 
 
-def t21_view_rotation(user_view_rot: int, tile_rot: int) -> int:
-    """Effective LotEditorWin view rotation aligning FSH North, SC4Path, and RKT1."""
-    return (int(user_view_rot) + 2 - int(tile_rot)) % 4
+def t21_view_rotation(user_view_rot: int, tile_rot: int, flipped: bool = False) -> int:
+    """Effective LotEditorWin view rotation aligning FSH North, SC4Path, and RKT1.
+    The editor shows a flipped tile mirrored, which turns the other way round."""
+    return (int(user_view_rot) + 2 + (int(tile_rot) if flipped else -int(tile_rot))) % 4
 
 
 def flip_prop_coords(lx: float, lz: float, orient: int) -> Tuple[float, float, int]:
@@ -638,6 +639,10 @@ class T21Desc:
         """Game test (cSC4NetworkLotManager::IsLotCompatible) for world cell (x, z)."""
         return pattern_cell_active(self.pattern, self.pattern_size, x, z) and self.matches_scenario(
             zone=zone, wealth=wealth, rotation=rotation, flipped=flipped, slope=slope)
+
+
+T21Config.matches_scenario = T21Desc.matches_scenario
+T21Config.applies_at = T21Desc.applies_at
 
 
 # Game's network-cell zone/wealth reduction (GetZoneTypeForNetwork / GetWealthForNetwork).

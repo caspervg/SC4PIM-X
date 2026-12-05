@@ -1,0 +1,223 @@
+"""T21 simulator: which T21 the game puts on each network cell of a small world, and where.
+
+World cells: x east, z south. Tile placement follows cSC4NetworkLotManager
+(GetPositionForLotConfigurationObject, UpdateRoadStyle, UpdateAvenueStyle).
+"""
+
+from __future__ import annotations
+
+import random
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from .SC4NetworkRules import AVENUE, BASE_STRAIGHT, PlacedCell
+from .SC4T21Data import WEALTH_NAMES, ZONE_NAMES, cell_candidates, network_wealth, network_zone, pattern_cell_active
+
+Cell = Tuple[int, int]
+
+# Texture variation per zone * 3 + (wealth - 1, or 0 when no wealth).
+VARIATION = (
+    0, 0, 0, 1, 2, 3, 4, 5, 6, 4, 5, 6, 1, 2, 3, 4, 5, 6, 4, 5, 6, 7, 7, 7,
+    1, 1, 2, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 7, 7, 7, 1, 1, 1,
+)
+EDGES = ((-1, 0), (0, -1), (1, 0), (0, 1))  # W, N, E, S
+DIAGONALS = ((-1, -1), (-1, 1), (1, -1), (1, 1))
+
+
+def variation_for(zone: int, wealth: int) -> int:
+    return VARIATION[(zone & 15) * 3 + (wealth - 1 if wealth else 0)]
+
+
+def lot_to_world(ox: float, oz: float, rot: int, flipped: bool) -> Tuple[float, float]:
+    """T21 lot coordinates -> metres inside the tile (x east, z south)."""
+    x, z = ((16 - ox, 16 - oz), (oz, 16 - ox), (ox, oz), (16 - oz, ox))[rot & 3]
+    return (16 - x, z) if flipped else (x, z)
+
+
+def world_to_lot(x: float, z: float, rot: int, flipped: bool) -> Tuple[float, float]:
+    if flipped:
+        x = 16 - x
+    return ((16 - x, 16 - z), (16 - z, x), (x, z), (z, 16 - x))[rot & 3]
+
+
+def world_facing(o: int, rot: int, flipped: bool) -> int:
+    return (-(o + rot) if flipped else (o + rot)) & 3
+
+
+def view_rotation(rot: int, flipped: bool) -> int:
+    """Rotation of the unflipped lot frame the editor shows a (rot, flipped) tile in:
+    a flipped tile at R is the mirrored lot frame at -R."""
+    return (-rot if flipped else rot) & 3
+
+
+def view_to_view(px: float, pz: float, from_rot: int, dx: int, dz: int, to_rot: int) -> Tuple[float, float]:
+    """Point of a tile's view frame (from_rot) at world offset (dx, dz) -> the edited tile's view frame."""
+    wx, wz = lot_to_world(px, pz, from_rot, False)
+    return world_to_lot(wx + 16 * dx, wz + 16 * dz, to_rot, False)
+
+
+_QUAD = ((0, 16), (0, 0), (16, 0), (16, 16))
+
+
+def cell_texture_flag(view_rot: int, flipped: bool, to_rot: int) -> int:
+    """DrawQuad flag for a tile shown in its own view frame with flag 0 / mirror, redrawn in to_rot."""
+    from .SC4LotPreview import texture_coords_for_flag
+
+    own = texture_coords_for_flag(0x80000000 if flipped else 0)
+    uv_at = {tuple(round(v) for v in view_to_view(x, z, view_rot, 0, 0, to_rot)): uv for (x, z), uv in zip(_QUAD, own)}
+    want = [uv_at[c] for c in _QUAD]
+    return next(f for r in range(4) for f in (r, 0x80000000 | r) if texture_coords_for_flag(f) == want)
+
+
+def why_not(cfg, x: int, z: int, zone: int, wealth: int, rotation: int, flipped: bool) -> List[str]:
+    out = []
+    if not pattern_cell_active(cfg.pattern, cfg.pattern_size, x, z):
+        out.append("pattern off at (%d, %d)" % (x, z))
+    if zone not in cfg.zones:
+        out.append("zone %s not listed" % ZONE_NAMES.get(zone, zone))
+    if wealth not in cfg.wealths:
+        out.append("wealth %s not listed" % WEALTH_NAMES.get(wealth, wealth))
+    if not cfg.matches_scenario(rotation=rotation):
+        out.append("rotation %d masked" % rotation)
+    if not cfg.matches_scenario(flipped=flipped):
+        out.append("flipped" if flipped else "unflipped")
+    return out
+
+
+@dataclass
+class SimCell:
+    tile_id: Optional[int]
+    rotation: int = 0
+    flipped: bool = False
+    nets: Tuple[int, ...] = ()
+
+
+@dataclass
+class CellResult:
+    zone: int
+    wealth: int
+    variation: int
+    candidates: list
+    pick: object
+
+
+@dataclass
+class SimWorld:
+    origin: Cell = (0, 0)  # world cell of local (0, 0): patterns use absolute x % n, z % n
+    network: Dict[Cell, SimCell] = field(default_factory=dict)
+    zones: Dict[Cell, Tuple[int, int]] = field(default_factory=dict)  # (zone, wealth); wealth 0 = no lot
+    seed: int = 0
+
+    def place(self, cells: Sequence[PlacedCell]) -> None:
+        for c in cells:
+            self.zones.pop((c.x, c.z), None)
+            self.network[(c.x, c.z)] = SimCell(c.tile_id, c.rotation, c.flipped, tuple(c.nets))
+
+    def paint_zone(self, cell: Cell, zone: int, wealth: int) -> None:
+        if cell in self.network:
+            return
+        if zone:
+            self.zones[cell] = (zone, wealth)
+        else:
+            self.zones.pop(cell, None)
+
+    def _cell_zone_wealth(self, x: int, z: int) -> Tuple[int, int]:
+        def zone_at(dx, dz):
+            return self.zones.get((x + dx, z + dz), (0, 0))[0]
+
+        def lots(offsets):
+            return [w for w in (self.zones.get((x + dx, z + dz), (0, 0))[1] for dx, dz in offsets) if w]
+
+        zone = network_zone(0, [zone_at(*d) for d in EDGES], [zone_at(*d) for d in DIAGONALS])
+        return zone, network_wealth(lots(EDGES), lots(DIAGONALS))
+
+    def resolve(self, virtual_dat, live=None) -> Dict[Cell, CellResult]:
+        """*live*: (tgi, T21Config) of the T21 being edited, used instead of its indexed copy."""
+        zw = {c: self._cell_zone_wealth(*c) for c in self.network}
+        # Avenues take the most common zone and wealth of their whole connected run.
+        seen = set()
+        for start, cell in self.network.items():
+            if start in seen or AVENUE not in cell.nets:
+                continue
+            run, stack = [], [start]
+            seen.add(start)
+            while stack:
+                c = stack.pop()
+                run.append(c)
+                for dx, dz in EDGES:
+                    n = (c[0] + dx, c[1] + dz)
+                    if n not in seen and AVENUE in getattr(self.network.get(n), "nets", ()):
+                        seen.add(n)
+                        stack.append(n)
+            zone = Counter(zw[c][0] for c in run).most_common(1)[0][0]
+            wealth = Counter(zw[c][1] for c in run).most_common(1)[0][0]
+            for c in run:
+                zw[c] = (zone, wealth)
+
+        out = {}
+        ox, oz = self.origin
+        for (x, z), cell in self.network.items():
+            zone, wealth = zw[(x, z)]
+            cands = []
+            if cell.tile_id is not None:
+                args = (ox + x, oz + z, zone, wealth, cell.rotation, cell.flipped)
+                cands = cell_candidates(virtual_dat, cell.tile_id, *args)
+                if live is not None:
+                    cands = [d for d in cands if d.tgi != live[0]]
+                    if cell.tile_id in live[1].tile_ids and live[1].applies_at(*args):
+                        cands.append(live[1])
+            pick = random.Random(hash((self.seed, x, z))).choice(cands) if cands else None
+            out[(x, z)] = CellResult(zone, wealth, variation_for(zone, wealth), cands, pick)
+        return out
+
+
+LAYOUTS = ("single", "run", "avenue", "block", "piece")
+AVENUE_STRAIGHT = 0x04006100
+BASE_STRAIGHTS = frozenset(BASE_STRAIGHT.values())
+
+
+def default_layout(tile: int) -> str:
+    return "avenue" if tile == AVENUE_STRAIGHT else "run" if tile in BASE_STRAIGHTS else "single"
+
+
+def _lot_dir(lx: float, lz: float, rot: int, flipped: bool) -> Cell:
+    """World direction from the tile centre towards lot point (lx, lz), as a unit cell step."""
+    wx, wz = lot_to_world(lx, lz, rot, flipped)
+    return (round((wx - 8) / 8), round((wz - 8) / 8))
+
+
+def build_world(layout: str, tile: int, rot: int, flipped: bool, side_a: Tuple[int, int], side_b: Tuple[int, int],
+                piece_cells: Sequence[PlacedCell] = ()) -> Optional[SimWorld]:
+    """Network laid out around the edited tile at (0, 0), zoned side_a west/north and side_b east/south.
+    None when a piece has no cell of *tile*."""
+    world = SimWorld()
+    along = _lot_dir(8, 16, rot, flipped)  # straight tiles run along lot z
+    if layout == "piece":
+        at = next((c for c in piece_cells if c.tile_id == tile), None)
+        if at is None:
+            return None
+        world.place([PlacedCell(c.x - at.x, c.z - at.z, c.tile_id, c.rotation, c.flipped, c.nets, c.from_piece)
+                     for c in piece_cells])
+    elif layout == "block":
+        for c in ((x, z) for x in range(4) for z in range(4)):
+            world.network[c] = SimCell(tile, rot, flipped)
+    else:
+        run = [(along[0] * i, along[1] * i) for i in range(-2, 3)] if layout in ("run", "avenue") else [(0, 0)]
+        nets = (AVENUE,) if layout == "avenue" else ()
+        for c in run:
+            world.network[c] = SimCell(tile, rot, flipped, nets)
+        if layout == "avenue":
+            # The other half is the same tile turned round, across the median (the FSH's u = 0 edge).
+            mx, mz = _lot_dir(16, 8, rot, flipped)
+            for x, z in run:
+                world.network[(x + mx, z + mz)] = SimCell(tile, (rot + 2) & 3, flipped, nets)
+    axis = 0 if along[0] == 0 else 1
+    lo = min(c[axis] for c in world.network)
+    hi = max(c[axis] for c in world.network)
+    xs = [c[0] for c in world.network]
+    zs = [c[1] for c in world.network]
+    for x in range(min(xs) - 2, max(xs) + 3):
+        for z in range(min(zs) - 2, max(zs) + 3):
+            world.paint_zone((x, z), *(side_a if 2 * (x, z)[axis] < lo + hi else side_b))
+    return world

@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import time
+from types import SimpleNamespace
 
 import numpy
 import wx
@@ -113,6 +114,7 @@ from .SC4DataFunctions import (
 )
 from .SC4LETools import *
 from .SC4LightingProfiles import lighting_profile, lighting_profiles
+from .SC4NetworkRules import RUL0_IID, RUL1_IID, load_rul_text, parse_rul0, parse_rul1, place_rule, rotated
 from .SC4OpenGL import MyCanvasBase
 from .SC4PathReader import (
     SC4PATH_GIDS,
@@ -132,6 +134,8 @@ from .SC4T21Data import (
     FLIP_ANY,
     FLIP_FLIPPED_ONLY,
     FLIP_UNFLIPPED_ONLY,
+    WEALTH_NAMES,
+    ZONE_NAMES,
     analyze_tile_conflicts,
     flip_lot_object_values,
     is_protected_archive,
@@ -140,6 +144,7 @@ from .SC4T21Data import (
     t21_display_name,
     t21_view_rotation,
 )
+from .SC4T21Sim import LAYOUTS, build_world, cell_texture_flag, default_layout, view_rotation, view_to_view, why_not
 from .SC4TransitLotTools import (
     DEFAULT_TRANSIT_SETTINGS,
     TRANSIT_OBJECT_TYPE,
@@ -1129,9 +1134,18 @@ class LotEditorWin(wx.Frame):
         self._t21_tile_flip = False
         self._t21_variation = 0
         self._t21_show_paths = True
-        self._t21_show_grid = False
-        self._t21_show_siblings = False
-        self._t21_siblings = []
+        self._t21_tex_keys = set()
+        self._t21_sim = False
+        self._t21_sim_layout = "run_ns"
+        self._t21_sim_sides = [(1, 1), (1, 1)]
+        self._t21_sim_origin = [0, 0]
+        self._t21_sim_seed = 0
+        self._t21_sim_piece = None
+        self._t21_sim_cells = []
+        self._t21_sim_zones = []
+        self._t21_sim_text = ""
+        self._t21_view = 0
+        self._t21_desc_props = {}
         self._t21_user_view_rot = 0
         self.t21Bar = self._build_t21_bar(panel)
         self.t21Bar.Hide()
@@ -5156,15 +5170,9 @@ class LotEditorWin(wx.Frame):
         self._t21_paths_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_overlay_toggle)
         sizer.Add(self._t21_paths_cb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
 
-        self._t21_grid_cb = wx.CheckBox(bar, label=LEXT21BarGrid)
-        self._t21_grid_cb.SetValue(False)
-        self._t21_grid_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_overlay_toggle)
-        sizer.Add(self._t21_grid_cb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-
-        self._t21_siblings_cb = wx.CheckBox(bar, label=LEXT21BarSiblings)
-        self._t21_siblings_cb.SetValue(False)
-        self._t21_siblings_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_overlay_toggle)
-        sizer.Add(self._t21_siblings_cb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        self._t21_sim_cb = wx.CheckBox(bar, label=LEXT21BarSimulate)
+        self._t21_sim_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_sim_change)
+        sizer.Add(self._t21_sim_cb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
 
         self._t21_props_btn = wx.Button(bar, label=LEXT21BarProps, size=(-1, 24))
         self._t21_props_btn.Bind(wx.EVT_BUTTON, self.OnLotProperties)
@@ -5174,7 +5182,49 @@ class LotEditorWin(wx.Frame):
         self._t21_conflicts_btn.Bind(wx.EVT_BUTTON, self._on_t21_conflicts_click)
         sizer.Add(self._t21_conflicts_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
 
-        bar.SetSizer(sizer)
+        sim = wx.BoxSizer(wx.HORIZONTAL)
+        ctr = wx.ALIGN_CENTER_VERTICAL | wx.RIGHT
+        self._t21_layout_choice = wx.Choice(bar, choices=list(LEXT21SimLayouts))
+        self._t21_layout_choice.Bind(wx.EVT_CHOICE, self._on_t21_sim_change)
+        sim.Add(self._t21_layout_choice, 0, ctr | wx.LEFT, 4)
+        self._t21_side_ctrls = []
+        for label in (LEXT21SimSideA, LEXT21SimSideB):
+            sim.Add(wx.StaticText(bar, label=label), 0, ctr | wx.LEFT, 6)
+            zc = wx.Choice(bar, choices=[ZONE_NAMES[z] for z in range(16)])
+            wc = wx.Choice(bar, choices=[WEALTH_NAMES[w] for w in range(4)])
+            for c in (zc, wc):
+                c.Bind(wx.EVT_CHOICE, self._on_t21_sim_change)
+                sim.Add(c, 0, ctr, 2)
+            self._t21_side_ctrls.append((zc, wc))
+        sim.Add(wx.StaticText(bar, label=LEXT21SimPiece), 0, ctr | wx.LEFT, 6)
+        self._t21_piece_txt = wx.TextCtrl(bar, size=(90, -1), style=wx.TE_PROCESS_ENTER)
+        self._t21_piece_txt.SetToolTip(LEXT21SimPieceTip)
+        self._t21_piece_txt.Bind(wx.EVT_TEXT_ENTER, self._on_t21_sim_change)
+        sim.Add(self._t21_piece_txt, 0, ctr, 2)
+        turn_btn = wx.Button(bar, label=LEXT21SimTurn, size=(-1, 24))
+        turn_btn.Bind(wx.EVT_BUTTON, self._on_t21_sim_turn)
+        sim.Add(turn_btn, 0, ctr, 6)
+        sim.Add(wx.StaticText(bar, label=LEXT21SimOrigin), 0, ctr, 2)
+        self._t21_origin_spins = []
+        for _ in range(2):
+            sp = wx.SpinCtrl(bar, min=0, max=7, initial=0, size=(52, -1))
+            sp.SetToolTip(LEXT21SimOriginTip)
+            sp.Bind(wx.EVT_SPINCTRL, self._on_t21_sim_change)
+            sim.Add(sp, 0, ctr, 2)
+            self._t21_origin_spins.append(sp)
+        reroll = wx.Button(bar, label=LEXT21SimReroll, size=(-1, 24))
+        reroll.SetToolTip(LEXT21SimRerollTip)
+        reroll.Bind(wx.EVT_BUTTON, self._on_t21_sim_reroll)
+        sim.Add(reroll, 0, ctr | wx.LEFT, 4)
+        self._t21_sim_lbl = wx.StaticText(bar, label="")
+        sim.Add(self._t21_sim_lbl, 1, ctr | wx.LEFT, 6)
+
+        rows = wx.BoxSizer(wx.VERTICAL)
+        rows.Add(sizer, 0, wx.EXPAND)
+        rows.Add(sim, 0, wx.EXPAND | wx.TOP, 2)
+        self._t21_sim_row = sim
+        rows.Show(sim, False)
+        bar.SetSizer(rows)
         return bar
 
     def _apply_t21_toolbar_visibility(self):
@@ -5204,17 +5254,43 @@ class LotEditorWin(wx.Frame):
         self.Layout()
 
     def _release_t21_gl_textures(self):
-        old_key = getattr(self, "_t21_tex_key", None)
-        if old_key is not None and old_key in getattr(self, "textures", {}):
-            tex_list = self.textures.pop(old_key)[0]
+        tex_ids = []
+        for key in self._t21_tex_keys:
+            if key in self.textures:
+                tex_ids += [int(t) for t in self.textures.pop(key)[0] if t]
+        self._t21_tex_keys = set()
+        self._t21_tex_key = None
+        if tex_ids:
             try:
                 self.glCanvas2D.SetCurrent()
-                tex_ids = [int(t) for t in tex_list if t]
-                if tex_ids:
-                    glDeleteTextures(tex_ids)
+                glDeleteTextures(tex_ids)
             except Exception:
                 pass
-        self._t21_tex_key = None
+
+    def _t21_fsh_key(self, tid, variation):
+        """GL texture key of a network tile FSH, uploaded on first use."""
+        key = ("t21_fsh", tid, variation)
+        if key not in self._t21_tex_keys:
+            self._t21_tex_keys.add(key)
+            try:
+                layers = self.virtualDAT.GetNetworkTileResolver().load_fsh_zoom_layers(tid, variation=variation)
+            except Exception:
+                logger.debug("No FSH for network tile 0x%08X", tid, exc_info=True)
+                layers = None
+            if layers:
+                self.glCanvas2D.SetCurrent()
+                use_srgb = getattr(self.glCanvas2D, "srgb", False)
+                gl_texs = []
+                for img_size, img_bytes, alpha_bytes, has_alpha in layers:
+                    if has_alpha and alpha_bytes:
+                        rgb = Image.frombytes("RGB", img_size, img_bytes).convert("RGBA")
+                        rgb.putalpha(Image.frombytes("L", img_size, alpha_bytes))
+                        tex = create_texture_2d(img_size[0], img_size[1], rgb.tobytes(), channels=4, srgb=use_srgb)
+                    else:
+                        tex = create_texture_2d(img_size[0], img_size[1], img_bytes, channels=3, srgb=use_srgb)
+                    gl_texs.append(tex)
+                self.textures[key] = [gl_texs, True]
+        return key if key in self.textures else None
 
     def RefreshT21State(self):
         """Re-parse T21 config and reload backdrop/siblings after external property edits."""
@@ -5235,26 +5311,10 @@ class LotEditorWin(wx.Frame):
         asset = resolver.resolve(tid)
         self._t21_tile_asset = asset
 
-        # Release previous T21 GL textures before uploading new ones
         self._release_t21_gl_textures()
         self._t21_s3d_viewer = None
         if asset.fsh_entries:
-            zoom_layers = resolver.load_fsh_zoom_layers(tid, variation=self._t21_variation)
-            if zoom_layers:
-                self.glCanvas2D.SetCurrent()
-                use_srgb = getattr(self.glCanvas2D, "srgb", False)
-                gl_texs = []
-                for img_size, img_bytes, alpha_bytes, has_alpha in zoom_layers:
-                    if has_alpha and alpha_bytes:
-                        rgb = Image.frombytes("RGB", img_size, img_bytes).convert("RGBA")
-                        rgb.putalpha(Image.frombytes("L", img_size, alpha_bytes))
-                        tex = create_texture_2d(img_size[0], img_size[1], rgb.tobytes(), channels=4, srgb=use_srgb)
-                    else:
-                        tex = create_texture_2d(img_size[0], img_size[1], img_bytes, channels=3, srgb=use_srgb)
-                    gl_texs.append(tex)
-                tex_key = ("t21_fsh", tid, self._t21_variation)
-                self.textures[tex_key] = [gl_texs, True]
-                self._t21_tex_key = tex_key
+            self._t21_tex_key = self._t21_fsh_key(tid, self._t21_variation)
 
         if asset.kind == "s3d" and asset.s3d_tgi is not None:
             try:
@@ -5265,47 +5325,155 @@ class LotEditorWin(wx.Frame):
             except Exception:
                 logger.debug("Failed preloading T21 S3D tile 0x%08X", tid, exc_info=True)
 
-        self._load_t21_siblings()
+        self._t21_sim_rebuild()
         self._sync_t21_bar()
 
-    def _load_t21_siblings(self):
-        """Cache matching sibling T21 prop records/viewers on the same tile_id."""
-        self._t21_siblings = []
-        if not self.is_t21 or self._t21_cfg is None or not hasattr(self, "virtualDAT"):
+    def _t21_desc_props_for(self, desc):
+        """Prop/flora rows of another T21 with their viewers, cached by TGI."""
+        props = self._t21_desc_props.get(desc.tgi)
+        if props is not None:
+            return props
+        props = []
+        try:
+            lcp_map = desc.exemplar.GetPropRange(LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST + 1)
+        except Exception:
+            lcp_map = {}
+        for vals in lcp_map.values():
+            if not vals or vals[0] not in (1, 4) or len(vals) < 13:
+                continue
+            v = list(vals)
+            cache, load = (
+                (self._propViewerByModel, self.LoadPropModel) if v[0] == 1 else (self._floraViewerByModel, self.LoadFloraModel)
+            )
+            if v[12] not in cache:
+                cache[v[12]] = load(v[12])
+            props.append((v, cache[v[12]][0]))
+        self._t21_desc_props[desc.tgi] = props
+        return props
+
+    def _t21_rules(self):
+        """(RUL0, RUL1, tile id -> RUL0 pieces laying it) of the loaded plugins, parsed once."""
+        rules = getattr(self.virtualDAT, "_t21_network_rules", None)
+        if rules is None:
+            with wx.BusyCursor():
+                t0 = load_rul_text(self.virtualDAT, RUL0_IID)
+                t1 = load_rul_text(self.virtualDAT, RUL1_IID)
+                rul0 = parse_rul0(t0) if t0 else None
+                index = {}
+                for rid, rule in (rul0.rules.items() if rul0 else ()):
+                    if rule.auto_tile_base is not None:
+                        for off, _rf in rule.cells.values():
+                            index.setdefault(rule.auto_tile_base + off, []).append(rid)
+                rules = (rul0, parse_rul1(t1) if t1 else {}, index)
+            self.virtualDAT._t21_network_rules = rules
+        return rules
+
+    def _t21_piece_cells(self, rule_id, turns):
+        rul0, rul1, _index = self._t21_rules()
+        rule = rul0.rules.get(rule_id) if rul0 else None
+        return None if rule is None else place_rule(rotated(rule, turns), 0, 0, rul1)
+
+    def _t21_sync_camera(self):
+        eff = t21_view_rotation(self._t21_user_view_rot, self._t21_tile_rot, self._t21_tile_flip)
+        self.rotation2D = eff
+        self.rotation3D = eff
+
+    def _t21_sim_rebuild(self):
+        """Lay out the simulated world and resolve the T21 the game picks on each cell."""
+        self._t21_sim_cells = []
+        self._t21_sim_zones = []
+        self._t21_sim_text = ""
+        cfg = self._t21_cfg
+        if not (self.is_t21 and self._t21_sim and cfg is not None):
             return
-        tid = self._t21_cfg.primary_tile_id
-        my_tgi = tuple(self.exemplar.entry.tgi)
-        for desc in self.virtualDAT.FindT21sByTileId(tid):
-            if desc.tgi == my_tgi or desc.is_shadowed:
+        tid = cfg.primary_tile_id
+        piece = ()
+        if self._t21_sim_layout == "piece" and self._t21_sim_piece is None:
+            found = self._t21_rules()[2].get(tid)
+            if found:
+                self._t21_sim_piece = (found[0], 0)
+                self._t21_piece_txt.ChangeValue("0x%X" % found[0])
+        if self._t21_sim_layout == "piece" and self._t21_sim_piece is not None:
+            piece = self._t21_piece_cells(*self._t21_sim_piece)
+            if piece is None:
+                self._t21_sim_text = LEXT21SimNoPiece % self._t21_sim_piece[0]
+                return
+        world = build_world(
+            self._t21_sim_layout, tid, self._t21_tile_rot, self._t21_tile_flip, *self._t21_sim_sides, piece_cells=piece
+        )
+        if world is None:
+            self._t21_sim_text = LEXT21SimNoTile % tid
+            return
+        centre = world.network[(0, 0)]
+        if (centre.rotation, centre.flipped) != (self._t21_tile_rot, self._t21_tile_flip):
+            self._t21_tile_rot, self._t21_tile_flip = centre.rotation, centre.flipped
+            self._t21_sync_camera()
+        world.origin = tuple(self._t21_sim_origin)
+        world.seed = self._t21_sim_seed
+        res = world.resolve(self.virtualDAT, live=(tuple(self.exemplar.entry.tgi), cfg))
+        here = res[(0, 0)]
+        if here.variation != self._t21_variation:
+            self._t21_variation = here.variation
+            asset = self._t21_tile_asset
+            if asset is not None and asset.fsh_entries:
+                self._t21_tex_key = self._t21_fsh_key(tid, self._t21_variation)
+
+        v = self._t21_view = view_rotation(self._t21_tile_rot, self._t21_tile_flip)
+
+        def tile_at(dx, dz, cv):
+            pts = [view_to_view(x, z, cv, dx, dz, v) for x, z in ((0, 0), (16, 16))]
+            return int(min(p[0] for p in pts) // 16), int(min(p[1] for p in pts) // 16)
+
+        for (dx, dz), r in res.items():
+            if (dx, dz) == (0, 0):
                 continue
-            if not desc.matches_scenario(rotation=self._t21_tile_rot, flipped=self._t21_tile_flip):
-                continue
-            try:
-                ex = desc.exemplar
-                lcp_map = ex.GetPropRange(LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST + 1)
-                sib_props = []
-                for vals in lcp_map.values():
-                    if not vals or vals[0] not in (1, 4) or len(vals) < 13:
-                        continue
-                    v = list(vals)
-                    if vals[0] == 1:
-                        cached = self._propViewerByModel.get(v[12])
-                        if cached is None:
-                            viewer, name = self.LoadPropModel(v[12])
-                            self._propViewerByModel[v[12]] = (viewer, name)
-                        else:
-                            viewer, name = cached
-                    else:
-                        cached = self._floraViewerByModel.get(v[12])
-                        if cached is None:
-                            viewer, name = self.LoadFloraModel(v[12])
-                            self._floraViewerByModel[v[12]] = (viewer, name)
-                        else:
-                            viewer, name = cached
-                    sib_props.append((v, viewer, name))
-                self._t21_siblings.append((desc, sib_props))
-            except Exception:
-                continue
+            c = world.network[(dx, dz)]
+            cv = view_rotation(c.rotation, c.flipped)
+            tx, tz = tile_at(dx, dz, cv)
+            live = r.pick is cfg
+            self._t21_sim_cells.append(SimpleNamespace(
+                tx=tx, tz=tz, dx=dx, dz=dz, view=cv, flipped=c.flipped, centre=False,
+                tile=c.tile_id, has_pick=r.pick is not None, live=live,
+                flag=cell_texture_flag(cv, c.flipped, v),
+                key=self._t21_fsh_key(c.tile_id, r.variation) if c.tile_id is not None else None,
+                props=None if live or r.pick is None else self._t21_desc_props_for(r.pick),
+            ))
+        colours = {1: (0.3, 0.8, 0.3), 2: (0.3, 0.8, 0.3), 3: (0.3, 0.8, 0.3), 4: (0.3, 0.5, 0.95),
+                   5: (0.3, 0.5, 0.95), 6: (0.3, 0.5, 0.95), 7: (0.85, 0.75, 0.3), 8: (0.9, 0.8, 0.2), 9: (0.9, 0.8, 0.2)}
+        for (dx, dz), (zone, _w) in world.zones.items():
+            self._t21_sim_zones.append((*tile_at(dx, dz, v), colours.get(zone, (0.6, 0.6, 0.6))))
+
+        ox, oz = world.origin
+        if cfg in here.candidates:
+            verdict = LEXT21SimHere % len(here.candidates)
+        else:
+            reasons = why_not(cfg, ox, oz, here.zone, here.wealth, self._t21_tile_rot, self._t21_tile_flip)
+            verdict = LEXT21SimNotHere % "; ".join(reasons or ["-"])
+        placed = sum(1 for r in res.values() if r.pick is cfg)
+        self._t21_sim_text = "%s %s, var %d \u00b7 %s \u00b7 %s" % (
+            ZONE_NAMES.get(here.zone, here.zone), WEALTH_NAMES.get(here.wealth, here.wealth), here.variation,
+            verdict, LEXT21SimPlaced % (placed, len(res)),
+        )
+
+    def _t21_draw_cells(self):
+        centre = SimpleNamespace(tx=0, tz=0, centre=True, has_pick=True,
+                                 flag=0x80000000 if self._t21_tile_flip else 0, key=self._t21_tex_key)
+        return [centre] + self._t21_sim_cells
+
+    def _t21_sim_objects(self, c):
+        if c.live:
+            return zip(list(self.props) + list(self.floras), list(self.propViewers) + list(self.floraViewers))
+        return c.props or ()
+
+    def _t21_sim_place(self, c, rec):
+        """(row, x, z, orientation, bbox) of a lot object of sim cell *c*, in the edited tile's frame."""
+        rv = flip_lot_object_values(rec) if c.flipped else rec
+        v = self._t21_view
+        x, z = view_to_view(ToCoord(rv[3]), ToCoord(rv[5]), c.view, c.dx, c.dz, v)
+        a = view_to_view(ToCoord(rv[6]), ToCoord(rv[7]), c.view, c.dx, c.dz, v)
+        b = view_to_view(ToCoord(rv[8]), ToCoord(rv[9]), c.view, c.dx, c.dz, v)
+        box = (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
+        return rv, x, z, (rv[2] + c.view - v) & 3, box
 
     def _sync_t21_bar(self):
         if not self.is_t21 or self._t21_cfg is None:
@@ -5321,9 +5489,18 @@ class LotEditorWin(wx.Frame):
         self._t21_flip_cb.SetValue(bool(self._t21_tile_flip))
         self._t21_var_choice.SetSelection(max(0, min(7, self._t21_variation)))
         self._t21_paths_cb.SetValue(bool(self._t21_show_paths))
-        self._t21_grid_cb.SetValue(bool(self._t21_show_grid))
-        self._t21_siblings_cb.SetValue(bool(self._t21_show_siblings))
-        self._t21_siblings_cb.SetLabel(f"{LEXT21BarSiblings} ({len(self._t21_siblings)})")
+        self._t21_sim_cb.SetValue(bool(self._t21_sim))
+        self._t21_layout_choice.SetSelection(LAYOUTS.index(self._t21_sim_layout))
+        for (zc, wc), (zone, wealth) in zip(self._t21_side_ctrls, self._t21_sim_sides):
+            zc.SetSelection(zone)
+            wc.SetSelection(wealth)
+        for sp, val in zip(self._t21_origin_spins, self._t21_sim_origin):
+            sp.SetValue(val)
+        self._t21_sim_lbl.SetLabel(self._t21_sim_text)
+        rows = self.t21Bar.GetSizer()
+        if rows.IsShown(self._t21_sim_row) != bool(self._t21_sim):
+            rows.Show(self._t21_sim_row, bool(self._t21_sim))
+            self.Layout()
         descs = self.virtualDAT.FindT21sByTileId(cfg.primary_tile_id)
         rep = analyze_tile_conflicts(descs, tile_id=cfg.primary_tile_id)
         self._t21_conflicts_btn.SetLabel(LEXT21BarConflicts % rep.conflict_count)
@@ -5331,17 +5508,16 @@ class LotEditorWin(wx.Frame):
 
     def _on_t21_rot_select(self, rot):
         self._t21_tile_rot = int(rot) % 4
-        eff = t21_view_rotation(self._t21_user_view_rot, self._t21_tile_rot)
-        self.rotation2D = eff
-        self.rotation3D = eff
-        self._load_t21_siblings()
+        self._t21_sync_camera()
+        self._t21_sim_rebuild()
         self._sync_t21_bar()
         self._update_lot_context()
         self._request_draw()
 
     def _on_t21_flip_toggle(self, evt):
         self._t21_tile_flip = self._t21_flip_cb.IsChecked()
-        self._load_t21_siblings()
+        self._t21_sync_camera()
+        self._t21_sim_rebuild()
         self._sync_t21_bar()
         self._update_lot_context()
         self._request_draw()
@@ -5353,8 +5529,41 @@ class LotEditorWin(wx.Frame):
 
     def _on_t21_overlay_toggle(self, _evt):
         self._t21_show_paths = self._t21_paths_cb.IsChecked()
-        self._t21_show_grid = self._t21_grid_cb.IsChecked()
-        self._t21_show_siblings = self._t21_siblings_cb.IsChecked()
+        self._request_draw()
+
+    def _on_t21_sim_change(self, _evt):
+        turned_on = self._t21_sim_cb.IsChecked() and not self._t21_sim
+        self._t21_sim = self._t21_sim_cb.IsChecked()
+        self._t21_sim_layout = LAYOUTS[max(0, self._t21_layout_choice.GetSelection())]
+        if turned_on and self._t21_sim_layout == "single" and self._t21_rules()[2].get(self._t21_cfg.primary_tile_id):
+            self._t21_sim_layout = "piece"
+        self._t21_sim_sides = [(max(0, zc.GetSelection()), max(0, wc.GetSelection())) for zc, wc in self._t21_side_ctrls]
+        self._t21_sim_origin = [sp.GetValue() for sp in self._t21_origin_spins]
+        text = self._t21_piece_txt.GetValue().strip()
+        try:
+            rule_id = int(text, 16)
+        except ValueError:
+            rule_id = None
+        if rule_id is None:
+            self._t21_sim_piece = None
+        elif self._t21_sim_piece is None or self._t21_sim_piece[0] != rule_id:
+            self._t21_sim_piece = (rule_id, 0)
+            self._t21_sim_layout = "piece"
+        self._t21_sim_refresh()
+
+    def _on_t21_sim_turn(self, _evt):
+        if self._t21_sim_piece is not None:
+            self._t21_sim_piece = (self._t21_sim_piece[0], (self._t21_sim_piece[1] + 1) % 4)
+            self._t21_sim_refresh()
+
+    def _on_t21_sim_reroll(self, _evt):
+        self._t21_sim_seed += 1
+        self._t21_sim_refresh()
+
+    def _t21_sim_refresh(self):
+        self._t21_sim_rebuild()
+        self._sync_t21_bar()
+        self._update_lot_context()
         self._request_draw()
 
     def _on_t21_pick_tile(self, _evt):
@@ -5397,23 +5606,9 @@ class LotEditorWin(wx.Frame):
         finally:
             dlg.Destroy()
         if self.is_t21:
-            self._load_t21_siblings()
+            self._t21_sim_rebuild()
             self._sync_t21_bar()
             self._request_draw()
-
-    def _t21_grid_offsets(self):
-        """Return list of (gx, gz, dx_tiles, dz_tiles, is_active, is_center) for 1x1 or NxN preview."""
-        if not self._t21_show_grid or self._t21_cfg is None:
-            return [(0, 0, 0, 0, True, True)]
-        n = self._t21_cfg.pattern_size
-        pat = self._t21_cfg.pattern
-        # Place the edited tile at (0, 0) in tile offsets and expand across NxN
-        cells = []
-        for gz in range(n):
-            for gx in range(n):
-                active = pattern_cell_active(pat, n, gx, gz)
-                cells.append((gx, gz, gx, gz, active, (gx == 0 and gz == 0)))
-        return cells
 
     def _t21_path_tex_data(self):
         """Build synthetic tex_data for SC4TransitLotTools path overlay (mirrored if flipped)."""
@@ -5440,44 +5635,32 @@ class LotEditorWin(wx.Frame):
         return [0, 0, 0, (0, 0), 0, -1, 0, self._t21_cfg.primary_tile_id, mirrored_info]
 
     def _t21_draw_backdrop_2d(self):
-        """Draw T21 network FSH backdrop, optional NxN pattern grid, and SC4Path lanes in 2D."""
-        flag = 0x80000000 if self._t21_tile_flip else 0
-        cells = self._t21_grid_offsets()
+        """Draw the network tile(s) under the T21, simulated zones and props, and SC4Path lanes in 2D."""
         primitives = self.glCanvas2D.renderer.primitives
-
-        for gx, gz, tx, tz, is_active, is_center in cells:
-            tint = (1.0, 1.0, 1.0, 1.0) if is_center else (
-                (0.92, 0.96, 1.0, 0.85) if is_active else (0.55, 0.58, 0.62, 0.55)
-            )
-            if self._t21_tex_key is not None:
-                # Neutral backing so semi-transparent ground FSH is readable (not black)
-                _bx = tx * 16 - self.lotSizeXOffset
-                _by = tz * 16 - self.lotSizeYOffset
-                glEnable(GL_BLEND)
-                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-                primitives.quad(((_bx, _by + 16, 0), (_bx, _by, 0), (_bx + 16, _by, 0), (_bx + 16, _by + 16, 0)), self._render_context.mvp, color=(0.45, 0.50, 0.42, 1.0))
-                self.DrawQuad(tx, tz, flag, self._t21_tex_key, True, False, tint=tint)
-            else:
-                ox = tx * 16 - self.lotSizeXOffset
-                oy = tz * 16 - self.lotSizeYOffset
-                pts = ((ox, oy + 16, 0), (ox, oy, 0), (ox + 16, oy, 0), (ox + 16, oy + 16, 0))
-                fill = (0.28, 0.30, 0.34, 1.0) if is_center else (0.20, 0.22, 0.25, 0.6)
-                primitives.quad(pts, self._render_context.mvp, color=fill)
-
-            # Cell border highlight
+        mvp = self._render_context.mvp
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        for tx, tz, colour in self._t21_sim_zones:
             ox = tx * 16 - self.lotSizeXOffset
             oy = tz * 16 - self.lotSizeYOffset
-            border_col = (0.20, 0.78, 1.0, 0.95) if is_center else (
-                (0.25, 0.85, 0.45, 0.65) if is_active else (0.45, 0.48, 0.52, 0.45)
+            primitives.quad(((ox, oy + 16, 0), (ox, oy, 0), (ox + 16, oy, 0), (ox + 16, oy + 16, 0)), mvp, color=(*colour, 0.35))
+        for c in self._t21_draw_cells():
+            ox = c.tx * 16 - self.lotSizeXOffset
+            oy = c.tz * 16 - self.lotSizeYOffset
+            pts = ((ox, oy + 16, 0), (ox, oy, 0), (ox + 16, oy, 0), (ox + 16, oy + 16, 0))
+            if c.key is not None:
+                # Neutral backing so semi-transparent ground FSH is readable (not black)
+                primitives.quad(pts, mvp, color=(0.45, 0.50, 0.42, 1.0))
+                self.DrawQuad(c.tx, c.tz, c.flag, c.key, True, False,
+                              tint=(1.0, 1.0, 1.0, 1.0) if c.centre else (0.92, 0.96, 1.0, 0.9))
+            else:
+                primitives.quad(pts, mvp, color=(0.28, 0.30, 0.34, 1.0) if c.centre else (0.20, 0.22, 0.25, 0.6))
+            border = (0.20, 0.78, 1.0, 0.95) if c.centre else (
+                (0.25, 0.85, 0.45, 0.65) if c.has_pick else (0.45, 0.48, 0.52, 0.45)
             )
-            primitives.lines(
-                ((ox, oy, 0), (ox + 16, oy, 0), (ox + 16, oy + 16, 0), (ox, oy + 16, 0)),
-                self._render_context.mvp,
-                color=border_col,
-                loop=True,
-            )
+            primitives.lines(((ox, oy, 0), (ox + 16, oy, 0), (ox + 16, oy + 16, 0), (ox, oy + 16, 0)), mvp,
+                             color=border, loop=True)
 
-        # Optional SC4Path lane overlay on the center tile
         tex_data = self._t21_path_tex_data()
         if tex_data is not None:
             try:
@@ -5485,50 +5668,24 @@ class LotEditorWin(wx.Frame):
             except Exception:
                 logger.debug("T21 2D SC4Path overlay error", exc_info=True)
 
-        # Repeat current T21 prop/flora outlines on active non-center 4x4 cells in 2D
-        if self._t21_show_grid:
-            glEnable(GL_BLEND)
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-            for _gx, _gz, tx, tz, is_active, is_center in cells:
-                if is_center or not is_active:
-                    continue
-                for rec in list(self.props) + list(self.floras):
-                    rv = flip_lot_object_values(rec) if self._t21_tile_flip else rec
-                    x0 = ToCoord(rv[6]) + tx * 16 - self.lotSizeXOffset
-                    y0 = ToCoord(rv[7]) + tz * 16 - self.lotSizeYOffset
-                    x1 = ToCoord(rv[8]) + tx * 16 - self.lotSizeXOffset
-                    y1 = ToCoord(rv[9]) + tz * 16 - self.lotSizeYOffset
-                    pts = ((x0, y1, 0), (x0, y0, 0), (x1, y0, 0), (x1, y1, 0))
-                    primitives.quad(pts, self._render_context.mvp, color=(0.25, 0.65, 1.0, 0.22))
-            glDisable(GL_BLEND)
-
-        # Optional sibling prop footprint outlines in 2D
-        if self._t21_show_siblings and self._t21_siblings:
-            for sib_desc, sib_props in self._t21_siblings:
-                for gx, gz, tx, tz, _act, _ctr in cells:
-                    if not pattern_cell_active(sib_desc.pattern, sib_desc.pattern_size, gx, gz):
-                        continue
-                    for v, _viewer, _name in sib_props:
-                        rv = flip_lot_object_values(v) if self._t21_tile_flip else v
-                        x0 = ToCoord(rv[6]) + tx * 16 - self.lotSizeXOffset
-                        y0 = ToCoord(rv[7]) + tz * 16 - self.lotSizeYOffset
-                        x1 = ToCoord(rv[8]) + tx * 16 - self.lotSizeXOffset
-                        y1 = ToCoord(rv[9]) + tz * 16 - self.lotSizeYOffset
-                        pts = ((x0, y1, 0), (x0, y0, 0), (x1, y0, 0), (x1, y1, 0))
-                        glEnable(GL_BLEND)
-                        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-                        primitives.quad(pts, self._render_context.mvp, color=(0.95, 0.65, 0.15, 0.25))
-                        glDisable(GL_BLEND)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        for c in self._t21_sim_cells:
+            colour = (0.25, 0.65, 1.0, 0.22) if c.live else (0.95, 0.65, 0.15, 0.25)
+            for rec, _viewer in self._t21_sim_objects(c):
+                x0, y0, x1, y1 = self._t21_sim_place(c, rec)[4]
+                x0, x1 = x0 - self.lotSizeXOffset, x1 - self.lotSizeXOffset
+                y0, y1 = y0 - self.lotSizeYOffset, y1 - self.lotSizeYOffset
+                primitives.quad(((x0, y1, 0), (x0, y0, 0), (x1, y0, 0), (x1, y1, 0)), mvp, color=colour)
+        glDisable(GL_BLEND)
 
     def _t21_draw_fsh_backdrop_3d(self):
         """Draw T21 network FSH backdrop BEFORE shadows so prop shadows darken the road."""
         if self._t21_tex_key is None:
             return
-        flag = 0x80000000 if self._t21_tile_flip else 0
-        cells = self._t21_grid_offsets()
         glEnable(GL_POLYGON_OFFSET_FILL)
         glPolygonOffset(1.0, 1.0)
-        records = [[tx, tz, flag, self._t21_tex_key, 0] for _gx, _gz, tx, tz, _act, _ctr in cells]
+        records = [[c.tx, c.tz, c.flag, c.key, 0] for c in self._t21_draw_cells() if c.key is not None]
         self.DrawQuads3D(records, True)
         glDisable(GL_POLYGON_OFFSET_FILL)
 
@@ -5536,7 +5693,12 @@ class LotEditorWin(wx.Frame):
         """Submit S3D network tile backdrop into model_batches."""
         if self._t21_s3d_viewer is None or not self._t21_s3d_viewer.viewingData:
             return
-        for _gx, _gz, tx, tz, _act, _ctr in self._t21_grid_offsets():
+        tid = self._t21_cfg.primary_tile_id if self._t21_cfg else None
+        # ponytail: model tiles only repeat where they face the same way; turned copies need a pivot check
+        for c in self._t21_draw_cells():
+            if not c.centre and (c.tile != tid or c.view != self._t21_view or c.flipped != self._t21_tile_flip):
+                continue
+            tx, tz = c.tx, c.tz
             self.DrawModel(
                 (0, 0, 0),
                 self._t21_s3d_viewer,
@@ -5559,63 +5721,29 @@ class LotEditorWin(wx.Frame):
         except Exception:
             logger.debug("T21 3D SC4Path overlay error", exc_info=True)
 
-    def _t21_submit_pattern_and_siblings_3d(
+    def _t21_submit_sim_props_3d(
         self, rot2D, rotation, rotMapping, assetZoom, viewZoom, half_x, half_y, rtk4_get, zero_offset, model_batches
     ):
-        """Submit repeated 4x4 pattern prop instances and sibling T21 props into model_batches."""
-        cells = self._t21_grid_offsets()
-        # Repeat current T21 props/flora on active non-center cells when 4x4 grid is enabled
-        if self._t21_show_grid:
-            for _gx, _gz, tx, tz, is_active, is_center in cells:
-                if is_center or not is_active:
+        """Submit the props of the T21s the simulator placed around the edited tile."""
+        for c in self._t21_sim_cells:
+            for rec, viewer in self._t21_sim_objects(c):
+                if viewer is None or not viewer.viewingData or viewer.viewingData[0].__class__ == ATC:
                     continue
-                for items, viewers in ((self.props, self.propViewers), (self.floras, self.floraViewers)):
-                    for rec, viewer in zip(items, viewers):
-                        if viewer is None or not viewer.viewingData or viewer.viewingData[0].__class__ == ATC:
-                            continue
-                        if not self._viewer_is_temporally_active(viewer):
-                            continue
-                        rv = flip_lot_object_values(rec) if self._t21_tile_flip else rec
-                        ox = ToCoord(rv[3]) - half_x + tx * 16.0
-                        oy = ToCoord(rv[4])
-                        oz = ToCoord(rv[5]) - half_y + tz * 16.0
-                        rtk4 = rtk4_get(rv[12], zero_offset) if rtk4_get is not None else zero_offset
-                        self.DrawModel(
-                            rtk4,
-                            viewer,
-                            rot2D,
-                            (rotation + rotMapping[rv[2]]) % 4,
-                            rv[2],
-                            assetZoom,
-                            viewZoom,
-                            model_batches,
-                            anchor=(ox, oy, oz),
-                        )
-
-        # Submit matching sibling T21 props on their active cells
-        if self._t21_show_siblings and self._t21_siblings:
-            for sib_desc, sib_props in self._t21_siblings:
-                for gx, gz, tx, tz, _act, _ctr in cells:
-                    if not pattern_cell_active(sib_desc.pattern, sib_desc.pattern_size, gx, gz):
-                        continue
-                    for v, viewer, _name in sib_props:
-                        if viewer is None or not viewer.viewingData or viewer.viewingData[0].__class__ == ATC:
-                            continue
-                        rv = flip_lot_object_values(v) if self._t21_tile_flip else v
-                        ox = ToCoord(rv[3]) - half_x + tx * 16.0
-                        oy = ToCoord(rv[4])
-                        oz = ToCoord(rv[5]) - half_y + tz * 16.0
-                        self.DrawModel(
-                            zero_offset,
-                            viewer,
-                            rot2D,
-                            (rotation + rotMapping[rv[2]]) % 4,
-                            rv[2],
-                            assetZoom,
-                            viewZoom,
-                            model_batches,
-                            anchor=(ox, oy, oz),
-                        )
+                if c.live and not self._viewer_is_temporally_active(viewer):
+                    continue
+                rv, x, z, o, _box = self._t21_sim_place(c, rec)
+                rtk4 = rtk4_get(rv[12], zero_offset) if c.live and rtk4_get is not None else zero_offset
+                self.DrawModel(
+                    rtk4,
+                    viewer,
+                    rot2D,
+                    (rotation + rotMapping[o]) % 4,
+                    o,
+                    assetZoom,
+                    viewZoom,
+                    model_batches,
+                    anchor=(x - half_x, ToCoord(rv[4]), z - half_y),
+                )
 
     def Display(self, exemplar, virtualDAT, bForIcon=False):
         wx.BeginBusyCursor()
@@ -5645,9 +5773,17 @@ class LotEditorWin(wx.Frame):
             asset = resolver.resolve(self._t21_cfg.primary_tile_id)
             self._t21_variation = resolver.suggest_variation_for_t21(asset, self._t21_cfg.wealths)
             self._t21_user_view_rot = 0
-            eff = t21_view_rotation(0, self._t21_tile_rot)
-            self.rotation2D = eff
-            self.rotation3D = eff
+            self._t21_sync_camera()
+            self._t21_desc_props = {}
+            self._t21_sim_layout = default_layout(self._t21_cfg.primary_tile_id)
+            self._t21_sim_piece = None
+            self._t21_piece_txt.ChangeValue("")
+            cfg, n = self._t21_cfg, max(1, self._t21_cfg.pattern_size)
+            self._t21_sim_origin = next(
+                ([x, z] for z in range(n) for x in range(n) if pattern_cell_active(cfg.pattern, n, x, z)), [0, 0]
+            )
+            self._t21_sim_sides = [(self._t21_cfg.zones[0] if self._t21_cfg.zones else 1,
+                                    self._t21_cfg.wealths[0] if self._t21_cfg.wealths else 1)] * 2
             self._load_t21_backdrop()
             self._apply_t21_toolbar_visibility()
             self._context_cache_key = None
@@ -5658,7 +5794,7 @@ class LotEditorWin(wx.Frame):
             self._t21_tile_asset = None
             self._t21_tex_key = None
             self._t21_s3d_viewer = None
-            self._t21_siblings = []
+            self._t21_sim_cells = []
             self._apply_t21_toolbar_visibility()
             self._rebuild_city_context()
         self.posy = 0
@@ -7514,7 +7650,7 @@ class LotEditorWin(wx.Frame):
                         )
 
             if getattr(self, "is_t21", False):
-                self._t21_submit_pattern_and_siblings_3d(
+                self._t21_submit_sim_props_3d(
                     rot2D, rotation, rotMapping, assetZoom, viewZoom, half_x, half_y, rtk4_get, zero_offset, model_batches
                 )
             self._flush_model_batches(model_batches)
