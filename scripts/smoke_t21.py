@@ -142,14 +142,16 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
             self.SetWindowStyle(self.GetWindowStyle() | wx.STAY_ON_TOP)
             self.Raise()
             _pump(app, 400)
-            w, h = self.GetSize()
-            bmp = wx.Bitmap(w, h)
-            mem = wx.MemoryDC(bmp)
-            mem.Blit(0, 0, w, h, wx.WindowDC(self), 0, 0)
-            mem.SelectObject(wx.NullBitmap)
-            data = bytes(bmp.ConvertToImage().GetData())
-            Image.frombytes("RGB", (w, h), data).save(shots / f"dialog_{name}.png")
+            _window_pil(self).save(shots / f"dialog_{name}.png")
         return wx.ID_CANCEL
+
+    def _window_pil(win):
+        w, h = win.GetSize()
+        bmp = wx.Bitmap(w, h)
+        mem = wx.MemoryDC(bmp)
+        mem.Blit(0, 0, w, h, wx.WindowDC(win), 0, 0)
+        mem.SelectObject(wx.NullBitmap)
+        return Image.frombytes("RGB", (w, h), bytes(bmp.ConvertToImage().GetData()))
 
     wx.Dialog.ShowModal = _fake_modal
     wx.MessageBox = lambda *a, **k: wx.CANCEL
@@ -181,14 +183,14 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
         def shot(tag):
             if shots:
                 _pump(app, 60)
-                img = Image.new("RGB", tuple(le.GetSize()))
+                img = _window_pil(le)
                 _composite_gl_canvases(le, img)
                 img.save(shots / ("%08X_%s.png" % (desc.tgi[2], tag)))
 
         def simulate():
             le._t21_sim_cb.SetValue(False)
             le._t21_layout_choice.SetSelection(0)
-            le._t21_piece_txt.ChangeValue("")
+            le._t21_sim_piece = None
             le._on_t21_sim_change(None)
             le._on_t21_rot_select(next(r for r in range(4) if (le._t21_cfg.rotations >> r) & 1))
             le._t21_flip_cb.SetValue(False)
@@ -197,7 +199,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
             le._on_t21_sim_change(None)
             le.SetZoom(5)
             print("    sim default %s:" % le._t21_sim_layout, le._t21_sim_lbl.GetLabel(),
-                  le._t21_piece_txt.GetValue())
+                  le._t21_piece_choice.GetStringSelection())
             if le._t21_sim_layout == "piece":
                 for turn in range(4):
                     shot("piece_t%d" % turn)
@@ -205,8 +207,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
                     le._on_t21_sim_turn(None)
                 for _ in range(3):
                     le._on_t21_sim_ring(None)
-                    print("    sim ring:", le._t21_piece_txt.GetValue(), le._t21_piece_name.GetLabel(),
-                          le._t21_sim_lbl.GetLabel())
+                    print("    sim ring:", le._t21_piece_choice.GetStringSelection(), le._t21_sim_lbl.GetLabel())
                 shot("ring")
             for layout in range(le._t21_layout_choice.GetCount()):
                 le._t21_layout_choice.SetSelection(layout)
@@ -222,23 +223,29 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
             le._t21_origin_spins[0].SetValue(1)
             le._on_t21_sim_change(None)
             le._on_t21_sim_reroll(None)
-            for piece in ("0x0", "zz", ""):
-                le._t21_piece_txt.SetValue(piece)
-                le._on_t21_sim_change(None)
+            for idx in range(min(3, le._t21_piece_choice.GetCount())):
+                le._t21_piece_choice.SetSelection(idx)
+                le._on_t21_piece_select(None)
                 le._on_t21_sim_turn(None)
                 le.on_draw()
                 _pump(app, 30)
-                print("    sim piece %s:" % piece, le._t21_sim_lbl.GetLabel())
+                print("    sim piece %s:" % le._t21_piece_choice.GetStringSelection(), le._t21_sim_lbl.GetLabel())
 
         step("simulate layouts/pieces", simulate)
-        for var in (0, 1, 3):
+        for var in range(le._t21_var_choice.GetCount()):
             le._t21_var_choice.SetSelection(var)
             le._on_t21_var_change(None)
+            le.on_draw()
+        for idx in range(le._t21_tile_choice.GetCount()):
+            le._t21_tile_choice.SetSelection(idx)
+            le._on_t21_tile_select(None)
             le.on_draw()
         step("swap 2D/3D + draw", lambda: (le.OnSwap2D3D(), le.on_draw(), _pump(app, 100)))
         step("T21 properties (from editor)", le.OnLotProperties, None)
         step("tile picker (from editor)", le._on_t21_pick_tile, None)
         step("conflicts (from editor)", le._on_t21_conflicts_click, None)
+        if le._t21_complement_btn.IsShown():
+            step("complement (from editor)", le._on_t21_complement, None)
         return le
 
     counter = iter(range(1000))
@@ -255,10 +262,27 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
 
         MGR.CopyT21Dlg.ShowModal = accept
         try:
-            if page.copy_t21(desc, modes=(mode,)) is None:
+            new_desc = page.copy_t21(desc, modes=(mode,))
+            if new_desc is None:
                 raise RuntimeError("copy %s did not publish a T21" % mode)
+            return new_desc
         finally:
             del MGR.CopyT21Dlg.ShowModal
+
+    def edit_pattern(new_desc):
+        # The side panel pattern grid writes straight into a writable T21.
+        frame.nb.AddNewDesc(new_desc, frame.virtualDAT, False)
+        page = frame.nb.GetPage(frame.nb.GetSelection())
+        page.OnOpenT21Editor(None)
+        le = page.lotEditorWin
+        _pump(app, 200)
+        le._on_t21_pattern_change((0x01, 0, 0, 0), 2)
+        got = tuple(le.exemplar.GetProp(T.PROP_PATTERN))[:1], le.exemplar.GetProp(T.PROP_PATTERN_SIZE)
+        if got[0] != (0x01,) or list(got[1] or ()) != [2] or not le._t21_complement_btn.IsShown():
+            raise RuntimeError("pattern edit not written: %r" % (got,))
+        le.Close()
+        _pump(app, 100)
+        frame.nb.CloseCurrentTab()
 
     def exercise(desc):
         print(f"\n== {desc.name}  tile={T.format_tile_ids(desc.tile_ids)}  {desc.rules_summary()}", flush=True)
@@ -271,7 +295,9 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
         if any(T.invert_pattern(desc.pattern, desc.pattern_size)):
             modes.append(MGR.COPY_COMPLEMENT)
         for mode in modes:
-            step("copy: " + mode, copy_as, page, desc, mode)
+            new_desc = step("copy: " + mode, copy_as, page, desc, mode)
+            if mode == MGR.COPY_VARIANT and new_desc is not None:
+                step("edit pattern of the copy", edit_pattern, new_desc)
         if le is not None and le:
             step("close editor", le.Close)
         _pump(app, 100)

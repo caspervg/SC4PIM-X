@@ -1,5 +1,6 @@
 """SC4 lot preview and editor with 2D/3D rendering."""
 
+import dataclasses
 import functools
 import logging
 import math
@@ -146,7 +147,9 @@ from .SC4T21Data import (
     FLIP_UNFLIPPED_ONLY,
     WEALTH_NAMES,
     ZONE_NAMES,
+    apply_t21_config,
     flip_lot_object_values,
+    invert_pattern,
     is_protected_archive,
     normalize_pattern_size,
     parse_t21_config,
@@ -1153,6 +1156,9 @@ class LotEditorWin(wx.Frame):
         self._t21_sim_origin = [0, 0]
         self._t21_sim_seed = 0
         self._t21_sim_piece = None
+        self._t21_tile_id = None
+        self._t21_piece_labels = {}
+        self._t21_piece_ids = []
         self._t21_sim_cells = []
         self._t21_sim_zones = []
         self._t21_sim_text = ""
@@ -1183,6 +1189,9 @@ class LotEditorWin(wx.Frame):
         viewport_sizer.Add(self.glCanvas2D, 1, wx.EXPAND | wx.ALL, 6)
         viewport_panel.SetSizer(viewport_sizer)
         self.inspector = LEInspectorPanel(self.rightSplitter, self)
+        self.t21Panel = self._build_t21_panel(self.inspector)
+        self.t21Panel.Hide()
+        self.inspector.GetSizer().Insert(0, self.t21Panel, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 6)
         self.rightSplitter.SetMinimumPaneSize(220)
         self.mainSplitter.SetMinimumPaneSize(260)
         inspector_width = int(settings.get("InspectorWidth", 280))
@@ -1817,7 +1826,7 @@ class LotEditorWin(wx.Frame):
             return
         if getattr(self, "is_t21", False) and self._t21_cfg is not None:
             name = t21_display_name(self.exemplar, self.exemplar.entry)
-            tid = self._t21_cfg.primary_tile_id
+            tid = self._t21_tid()
             flip_lbl = "Flipped" if self._t21_tile_flip else "Unflipped"
             self.lotContextLabel.SetLabel(
                 "T21: %s   Tile 0x%08X   R=%d %s   %dx%d"
@@ -2340,7 +2349,7 @@ class LotEditorWin(wx.Frame):
             lines = [
                 "T21 Network Lot Summary",
                 "",
-                "Tile ID: 0x%08X" % cfg.primary_tile_id,
+                "Tile IDs: %s" % ", ".join("0x%08X" % t for t in cfg.tile_ids),
                 "Pattern: %dx%d (%s)" % (cfg.pattern_size, cfg.pattern_size, ", ".join("0x%02X" % b for b in cfg.pattern)),
                 "Rotations: 0x%02X  |  Flips: %s" % (cfg.rotations, flip_lbl),
                 "%s: %d" % (LEXAssetTypeProp, len(getattr(self, "props", []))),
@@ -3939,38 +3948,14 @@ class LotEditorWin(wx.Frame):
         if getattr(self, "is_t21", False):
             from .T21PropertiesDlg import T21PropertiesDialog
 
-            maxis_dir = None
-            try:
-                maxis_dir = getattr(self.descPage.parent.parent, "maxisFolder", None)
-            except Exception:
-                pass
-            read_only = is_protected_archive(getattr(self.exemplar.entry, "fileName", ""), maxis_dir)
+            read_only = self._t21_is_read_only()
             dlg = T21PropertiesDialog(self, self.exemplar, self.virtualDAT, read_only=read_only)
             try:
-                if dlg.ShowModal() != wx.ID_OK or read_only:
-                    return
-                if not dlg.apply_to_exemplar():
+                if dlg.ShowModal() != wx.ID_OK or not dlg.apply_to_exemplar():
                     return
             finally:
                 dlg.Destroy()
-
-            self._t21_cfg = parse_t21_config(self.exemplar)
-            self._load_t21_backdrop()
-            self._update_lot_context()
-            self.on_draw()
-            if hasattr(self, "descPage") and self.descPage is not None:
-                desc = getattr(self.descPage, "descriptor", None)
-                if desc is not None:
-                    desc.name = t21_display_name(self.exemplar, self.exemplar.entry)
-                    if hasattr(self.virtualDAT, "RefreshT21Descriptor"):
-                        self.virtualDAT.RefreshT21Descriptor(desc, self.exemplar)
-                    try:
-                        nb = self.descPage.parent
-                        nb.SetPageText(nb.currentPage, desc.name)
-                        nb.parent.listItems.Refresh()
-                    except Exception:
-                        pass
-                self.UpdatePIM()
+            self._t21_config_changed()
             return
 
         from .LotPropertiesDlg import LotPropertiesDialog
@@ -5097,103 +5082,146 @@ class LotEditorWin(wx.Frame):
         return None
 
     def _build_t21_bar(self, parent):
-        """Compact simulation bar shown only when editing a Type 21 network lot."""
+        """Toolbar of the T21 editor: the tile under preview, how to show it, and the T21 actions."""
         bar = wx.Panel(parent)
         sizer = wx.BoxSizer(wx.HORIZONTAL)
+        ctr = wx.ALIGN_CENTER_VERTICAL | wx.RIGHT
 
-        sizer.Add(wx.StaticText(bar, label=LEXT21BarTile), 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 4)
-        self._t21_tile_lbl = wx.StaticText(bar, label="0x00000000")
-        sizer.Add(self._t21_tile_lbl, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
-
+        sizer.Add(wx.StaticText(bar, label=LEXT21BarTile), 0, ctr | wx.LEFT, 4)
+        self._t21_tile_choice = wx.Choice(bar)
+        self._t21_tile_choice.SetToolTip(LEXT21BarTileTip)
+        self._t21_tile_choice.Bind(wx.EVT_CHOICE, self._on_t21_tile_select)
+        sizer.Add(self._t21_tile_choice, 0, ctr, 4)
         self._t21_pick_btn = wx.Button(bar, label=LEXT21BarPick, size=(-1, 24))
+        self._t21_pick_btn.SetToolTip(LEXT21BarPickTip)
         self._t21_pick_btn.Bind(wx.EVT_BUTTON, self._on_t21_pick_tile)
-        sizer.Add(self._t21_pick_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        sizer.Add(self._t21_pick_btn, 0, ctr, 14)
 
-        sizer.Add(wx.StaticText(bar, label=LEXT21BarRot), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
+        sizer.Add(wx.StaticText(bar, label=LEXT21BarRot), 0, ctr, 4)
         self._t21_rot_btns = []
         for r in range(4):
-            btn = wx.ToggleButton(bar, label=str(r), size=(26, 24))
+            btn = wx.ToggleButton(bar, label="R%d" % r, size=(32, 24))
             btn.Bind(wx.EVT_TOGGLEBUTTON, lambda evt, rot=r: self._on_t21_rot_select(rot))
             self._t21_rot_btns.append(btn)
-            sizer.Add(btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
-
+            sizer.Add(btn, 0, ctr, 2)
+        font = self._t21_rot_btns[0].GetFont()
+        self._t21_rot_fonts = (font, font.Strikethrough())
         self._t21_flip_cb = wx.CheckBox(bar, label=LEXT21BarFlip)
         self._t21_flip_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_flip_toggle)
-        sizer.Add(self._t21_flip_cb, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, 8)
+        sizer.Add(self._t21_flip_cb, 0, ctr | wx.LEFT, 14)
 
-        sizer.Add(wx.StaticText(bar, label=LEXT21BarVar), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 2)
-        self._t21_var_choice = wx.Choice(bar, choices=[str(v) for v in range(8)])
-        self._t21_var_choice.SetSelection(0)
+        sizer.Add(wx.StaticText(bar, label=LEXT21BarVar), 0, ctr, 4)
+        self._t21_var_choice = wx.Choice(bar)
         self._t21_var_choice.Bind(wx.EVT_CHOICE, self._on_t21_var_change)
-        sizer.Add(self._t21_var_choice, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        sizer.Add(self._t21_var_choice, 0, ctr, 14)
 
         self._t21_paths_cb = wx.CheckBox(bar, label=LEXT21BarPaths)
         self._t21_paths_cb.SetValue(True)
         self._t21_paths_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_overlay_toggle)
-        sizer.Add(self._t21_paths_cb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-
-        self._t21_sim_cb = wx.CheckBox(bar, label=LEXT21BarSimulate)
-        self._t21_sim_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_sim_change)
-        sizer.Add(self._t21_sim_cb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        sizer.Add(self._t21_paths_cb, 0, ctr, 14)
 
         self._t21_props_btn = wx.Button(bar, label=LEXT21BarProps, size=(-1, 24))
         self._t21_props_btn.Bind(wx.EVT_BUTTON, self.OnLotProperties)
-        sizer.Add(self._t21_props_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-
+        sizer.Add(self._t21_props_btn, 0, ctr, 4)
         self._t21_conflicts_btn = wx.Button(bar, label=LEXT21BarConflicts % 0, size=(-1, 24))
         self._t21_conflicts_btn.Bind(wx.EVT_BUTTON, self._on_t21_conflicts_click)
-        sizer.Add(self._t21_conflicts_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        sizer.Add(self._t21_conflicts_btn, 0, ctr, 4)
+        self._t21_complement_btn = wx.Button(bar, label=LEXT21BarComplement, size=(-1, 24))
+        self._t21_complement_btn.SetToolTip(LEXT21BarComplementTip)
+        self._t21_complement_btn.Bind(wx.EVT_BUTTON, self._on_t21_complement)
+        sizer.Add(self._t21_complement_btn, 0, ctr, 4)
 
-        sim = wx.BoxSizer(wx.HORIZONTAL)
-        ctr = wx.ALIGN_CENTER_VERTICAL | wx.RIGHT
-        self._t21_layout_choice = wx.Choice(bar, choices=list(LEXT21SimLayouts))
-        self._t21_layout_choice.Bind(wx.EVT_CHOICE, self._on_t21_sim_change)
-        sim.Add(self._t21_layout_choice, 0, ctr | wx.LEFT, 4)
+        bar.SetSizer(sizer)
+        return bar
+
+    def _build_t21_panel(self, parent):
+        """Side panel of the T21 editor: the neighbouring tiles and the placement pattern."""
+        from .T21PropertiesDlg import PatternGridControl
+
+        panel = wx.Panel(parent)
+        col = wx.BoxSizer(wx.VERTICAL)
+
+        box = wx.StaticBoxSizer(wx.VERTICAL, panel, LEXT21PanelNeighbours)
+        sb = box.GetStaticBox()
+        self._t21_sim_cb = wx.CheckBox(sb, label=LEXT21BarSimulate)
+        self._t21_sim_cb.SetToolTip(LEXT21SimulateTip)
+        self._t21_sim_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_sim_change)
+        box.Add(self._t21_sim_cb, 0, wx.ALL, 4)
+
+        grid = wx.FlexGridSizer(0, 2, 4, 6)
+        grid.AddGrowableCol(1, 1)
+        self._t21_sim_ctrls = []
+
+        def row(label, item):
+            grid.Add(wx.StaticText(sb, label=label), 0, wx.ALIGN_CENTER_VERTICAL)
+            grid.Add(item, 1, wx.EXPAND)
+
+        def track(ctrl, event, handler):
+            ctrl.Bind(event, handler)
+            self._t21_sim_ctrls.append(ctrl)
+            return ctrl
+
+        self._t21_layout_choice = track(wx.Choice(sb, choices=list(LEXT21SimLayouts)), wx.EVT_CHOICE,
+                                        self._on_t21_sim_change)
+        row(LEXT21SimLayout, self._t21_layout_choice)
+        self._t21_piece_choice = track(wx.Choice(sb), wx.EVT_CHOICE, self._on_t21_piece_select)
+        self._t21_piece_choice.SetToolTip(LEXT21SimPieceTip)
+        row(LEXT21SimPiece, self._t21_piece_choice)
+        piece_btns = wx.BoxSizer(wx.HORIZONTAL)
+        turn_btn = track(wx.Button(sb, label=LEXT21SimTurn, size=(-1, 24)), wx.EVT_BUTTON, self._on_t21_sim_turn)
+        piece_btns.Add(turn_btn, 0, wx.RIGHT, 4)
+        self._t21_ring_btn = track(wx.Button(sb, label=LEXT21SimRing, size=(-1, 24)), wx.EVT_BUTTON,
+                                   self._on_t21_sim_ring)
+        self._t21_ring_btn.SetToolTip(LEXT21SimRingTip)
+        piece_btns.Add(self._t21_ring_btn, 0)
+        row("", piece_btns)
+
         self._t21_side_ctrls = []
         for label in (LEXT21SimSideA, LEXT21SimSideB):
-            sim.Add(wx.StaticText(bar, label=label), 0, ctr | wx.LEFT, 6)
-            zc = wx.Choice(bar, choices=[ZONE_NAMES[z] for z in range(16)])
-            wc = wx.Choice(bar, choices=[WEALTH_NAMES[w] for w in range(4)])
-            for c in (zc, wc):
-                c.Bind(wx.EVT_CHOICE, self._on_t21_sim_change)
-                sim.Add(c, 0, ctr, 2)
+            zw = wx.BoxSizer(wx.HORIZONTAL)
+            zc = track(wx.Choice(sb, choices=[ZONE_NAMES[z] for z in range(16)]), wx.EVT_CHOICE,
+                       self._on_t21_sim_change)
+            wc = track(wx.Choice(sb, choices=[WEALTH_NAMES[w] for w in range(4)]), wx.EVT_CHOICE,
+                       self._on_t21_sim_change)
+            zw.Add(zc, 1, wx.RIGHT, 2)
+            zw.Add(wc, 0)
+            row(label, zw)
             self._t21_side_ctrls.append((zc, wc))
-        sim.Add(wx.StaticText(bar, label=LEXT21SimPiece), 0, ctr | wx.LEFT, 6)
-        self._t21_piece_txt = wx.TextCtrl(bar, size=(90, -1), style=wx.TE_PROCESS_ENTER)
-        self._t21_piece_txt.SetToolTip(LEXT21SimPieceTip)
-        self._t21_piece_txt.Bind(wx.EVT_TEXT_ENTER, self._on_t21_sim_change)
-        sim.Add(self._t21_piece_txt, 0, ctr, 2)
-        turn_btn = wx.Button(bar, label=LEXT21SimTurn, size=(-1, 24))
-        turn_btn.Bind(wx.EVT_BUTTON, self._on_t21_sim_turn)
-        sim.Add(turn_btn, 0, ctr, 2)
-        self._t21_ring_btn = wx.Button(bar, label=LEXT21SimRing, size=(-1, 24))
-        self._t21_ring_btn.SetToolTip(LEXT21SimRingTip)
-        self._t21_ring_btn.Bind(wx.EVT_BUTTON, self._on_t21_sim_ring)
-        sim.Add(self._t21_ring_btn, 0, ctr, 4)
-        self._t21_piece_name = wx.StaticText(bar, label="")
-        sim.Add(self._t21_piece_name, 0, ctr, 6)
-        sim.Add(wx.StaticText(bar, label=LEXT21SimOrigin), 0, ctr, 2)
+
+        origin = wx.BoxSizer(wx.HORIZONTAL)
         self._t21_origin_spins = []
         for _ in range(2):
-            sp = wx.SpinCtrl(bar, min=0, max=7, initial=0, size=(52, -1))
+            sp = track(wx.SpinCtrl(sb, min=0, max=11, initial=0, size=(52, -1)), wx.EVT_SPINCTRL,
+                       self._on_t21_sim_change)
             sp.SetToolTip(LEXT21SimOriginTip)
-            sp.Bind(wx.EVT_SPINCTRL, self._on_t21_sim_change)
-            sim.Add(sp, 0, ctr, 2)
+            origin.Add(sp, 0, wx.RIGHT, 2)
             self._t21_origin_spins.append(sp)
-        reroll = wx.Button(bar, label=LEXT21SimReroll, size=(-1, 24))
+        reroll = track(wx.Button(sb, label=LEXT21SimReroll, size=(-1, 24)), wx.EVT_BUTTON, self._on_t21_sim_reroll)
         reroll.SetToolTip(LEXT21SimRerollTip)
-        reroll.Bind(wx.EVT_BUTTON, self._on_t21_sim_reroll)
-        sim.Add(reroll, 0, ctr | wx.LEFT, 4)
-        self._t21_sim_lbl = wx.StaticText(bar, label="")
-        sim.Add(self._t21_sim_lbl, 1, ctr | wx.LEFT, 6)
+        origin.Add(reroll, 0, wx.LEFT, 4)
+        row(LEXT21SimOrigin, origin)
+        box.Add(grid, 0, wx.EXPAND | wx.ALL, 4)
+        self._t21_sim_lbl = wx.StaticText(sb, label="", style=wx.ST_ELLIPSIZE_END)
+        box.Add(self._t21_sim_lbl, 0, wx.EXPAND | wx.ALL, 4)
+        col.Add(box, 0, wx.EXPAND | wx.BOTTOM, 6)
 
-        rows = wx.BoxSizer(wx.VERTICAL)
-        rows.Add(sizer, 0, wx.EXPAND)
-        rows.Add(sim, 0, wx.EXPAND | wx.TOP, 2)
-        self._t21_sim_row = sim
-        rows.Show(sim, False)
-        bar.SetSizer(rows)
-        return bar
+        pat_box = wx.StaticBoxSizer(wx.VERTICAL, panel, LEXT21GroupPattern)
+        sb = pat_box.GetStaticBox()
+        size_row = wx.BoxSizer(wx.HORIZONTAL)
+        size_row.Add(wx.StaticText(sb, label=LEXT21GridSizeLabel), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self._t21_size_choice = wx.Choice(sb, choices=["1 x 1", "2 x 2", "3 x 3", "4 x 4"])
+        self._t21_size_choice.Bind(
+            wx.EVT_CHOICE, lambda _e: self._t21_pattern_grid.set_grid_size(self._t21_size_choice.GetSelection() + 1)
+        )
+        size_row.Add(self._t21_size_choice, 0)
+        pat_box.Add(size_row, 0, wx.ALL, 4)
+        self._t21_pattern_grid = PatternGridControl(sb, on_change=self._on_t21_pattern_change)
+        pat_box.Add(self._t21_pattern_grid, 0, wx.ALL, 2)
+        sb.SetToolTip(LEXT21PatternGridHelp)
+        col.Add(pat_box, 0, wx.EXPAND)
+
+        panel.SetSizer(col)
+        return panel
 
     def _apply_t21_toolbar_visibility(self):
         lot_only_modes = (
@@ -5215,6 +5243,8 @@ class LotEditorWin(wx.Frame):
             self.contextMenuHolder.Show(show_lot)
         if hasattr(self, "t21Bar"):
             self.t21Bar.Show(self.is_t21)
+            self.t21Panel.Show(self.is_t21)
+            self.inspector.Layout()
         if self.is_t21 and self.modeEdit in lot_only_modes:
             self.modeEdit = MODE_EDIT_PROP
             if hasattr(self, "_sync_mode_buttons"):
@@ -5275,7 +5305,7 @@ class LotEditorWin(wx.Frame):
         if not self.is_t21 or self._t21_cfg is None or not hasattr(self, "virtualDAT"):
             return
         resolver = self.virtualDAT.GetNetworkTileResolver()
-        tid = self._t21_cfg.primary_tile_id
+        tid = self._t21_tid()
         asset = resolver.resolve(tid)
         self._t21_tile_asset = asset
 
@@ -5286,6 +5316,16 @@ class LotEditorWin(wx.Frame):
 
         self._t21_sim_rebuild()
         self._sync_t21_bar()
+
+    def _t21_tid(self):
+        """The tile ID under preview: the one picked in the toolbar, else the first tile ID of the T21."""
+        ids = self._t21_cfg.tile_ids if self._t21_cfg else ()
+        return self._t21_tile_id if self._t21_tile_id in ids else (ids[0] if ids else 0)
+
+    def _t21_is_read_only(self):
+        maxis_dir = getattr(getattr(getattr(self, "descPage", None), "parent", None), "parent", None)
+        maxis_dir = getattr(maxis_dir, "maxisFolder", None)
+        return is_protected_archive(getattr(self.exemplar.entry, "fileName", ""), maxis_dir)
 
     def _t21_tile_viewer(self, tid):
         """Preloaded S3D viewer of a network tile that is a 3D model, else None; cached."""
@@ -5362,7 +5402,7 @@ class LotEditorWin(wx.Frame):
         cfg = self._t21_cfg
         if not (self.is_t21 and self._t21_sim and cfg is not None):
             return
-        tid = cfg.primary_tile_id
+        tid = self._t21_tid()
         piece = ()
         if self._t21_sim_layout == "piece" and self._t21_sim_piece is None:
             found = self._t21_rules()[2].get(tid)
@@ -5370,7 +5410,6 @@ class LotEditorWin(wx.Frame):
                 self._t21_sim_text = LEXT21SimNoPieceFor % tid
                 return
             self._t21_sim_piece = (found[0], 0)
-            self._t21_piece_txt.ChangeValue("0x%X" % found[0])
         if self._t21_sim_layout == "piece" and self._t21_sim_piece is not None:
             piece = self._t21_piece_cells(*self._t21_sim_piece)
             if piece is None:
@@ -5456,47 +5495,84 @@ class LotEditorWin(wx.Frame):
         box = (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
         return rv, x, z, (rv[2] + c.view - v) & 3, box
 
+    def _t21_variations(self):
+        asset = self._t21_tile_asset
+        return sorted(asset.available_variations) if asset is not None and asset.available_variations else [0]
+
+    def _t21_piece_options(self):
+        """(rule ID, label) of the RUL0 pieces that lay the tile under preview, and of the piece on view."""
+        rul0, _rul1, index = self._t21_rules()
+        ids = list(index.get(self._t21_tid(), ()))
+        if self._t21_sim_piece is not None and self._t21_sim_piece[0] not in ids:
+            ids.append(self._t21_sim_piece[0])
+        out = []
+        for rid in ids:
+            if rid not in self._t21_piece_labels:
+                rule = rul0.rules.get(rid) if rul0 else None
+                name = (rule and piece_name(self.virtualDAT, rule)) or ""
+                name = name.splitlines()[0].strip() if name.strip() else ""
+                self._t21_piece_labels[rid] = "%s (0x%X)" % (name, rid) if name else "0x%X" % rid
+            out.append((rid, self._t21_piece_labels[rid]))
+        return out
+
     def _sync_t21_bar(self):
         if not self.is_t21 or self._t21_cfg is None:
             return
         cfg = self._t21_cfg
-        self._t21_tile_lbl.SetLabel("0x%08X" % cfg.primary_tile_id)
+        tid = self._t21_tid()
+        self._t21_tile_choice.Set(["0x%08X" % t for t in cfg.tile_ids])
+        self._t21_tile_choice.SetSelection(cfg.tile_ids.index(tid) if tid in cfg.tile_ids else wx.NOT_FOUND)
         for r, btn in enumerate(self._t21_rot_btns):
             allowed = bool((cfg.rotations >> r) & 1)
             btn.SetValue(r == self._t21_tile_rot)
-            btn.SetToolTip(
-                f"Preview Tile Rotation R={r}" if allowed else (LEXT21RotDisallowedTip % r)
-            )
+            btn.SetFont(self._t21_rot_fonts[0 if allowed else 1])
+            btn.SetToolTip((LEXT21RotTip if allowed else LEXT21RotDisallowedTip) % r)
         self._t21_flip_cb.SetValue(bool(self._t21_tile_flip))
-        self._t21_var_choice.SetSelection(max(0, min(7, self._t21_variation)))
+        variations = self._t21_variations()
+        self._t21_var_choice.Set([str(v) for v in variations])
+        self._t21_var_choice.SetSelection(
+            variations.index(self._t21_variation) if self._t21_variation in variations else wx.NOT_FOUND
+        )
         self._t21_paths_cb.SetValue(bool(self._t21_show_paths))
+        problems = t21_problems(cfg)
+        if problems:
+            self._t21_conflicts_btn.SetLabel(LEXT21BarProblems % len(problems))
+        else:
+            tgi = tuple(self.exemplar.entry.tgi)
+            peers = [d for d in self.virtualDAT.FindT21sByTileId(tid) if d.tgi != tgi]
+            self._t21_conflicts_btn.SetLabel(LEXT21BarConflicts % pick_odds(peers + [cfg])[-1])
+        self._t21_conflicts_btn.SetToolTip("\n".join(problems))
+        self._t21_complement_btn.Show(
+            any(invert_pattern(cfg.pattern, cfg.pattern_size)) and hasattr(getattr(self, "descPage", None), "copy_t21")
+        )
+        self.t21Bar.Layout()
+
         self._t21_sim_cb.SetValue(bool(self._t21_sim))
+        for ctrl in self._t21_sim_ctrls:
+            ctrl.Enable(bool(self._t21_sim))
         self._t21_layout_choice.SetSelection(LAYOUTS.index(self._t21_sim_layout))
         for (zc, wc), (zone, wealth) in zip(self._t21_side_ctrls, self._t21_sim_sides):
             zc.SetSelection(zone)
             wc.SetSelection(wealth)
         for sp, val in zip(self._t21_origin_spins, self._t21_sim_origin):
             sp.SetValue(val)
+        pieces = self._t21_piece_options() if self._t21_sim else []
+        self._t21_piece_ids = [rid for rid, _label in pieces]
+        self._t21_piece_choice.Set([label for _rid, label in pieces])
+        current = self._t21_sim_piece[0] if self._t21_sim_piece is not None else None
+        self._t21_piece_choice.SetSelection(
+            self._t21_piece_ids.index(current) if current in self._t21_piece_ids else wx.NOT_FOUND
+        )
+        rul0 = self._t21_rules()[0] if self._t21_sim and current is not None else None
+        self._t21_ring_btn.Enable(bool(self._t21_sim and rul0 and next_in_ring(rul0, current) is not None))
+        read_only = self._t21_is_read_only()
+        self._t21_size_choice.SetSelection(normalize_pattern_size(cfg.pattern_size) - 1)
+        self._t21_size_choice.Enable(not read_only)
+        self._t21_pattern_grid.load(cfg.pattern, cfg.pattern_size)
+        self._t21_pattern_grid.Enable(not read_only)
         self._t21_sim_lbl.SetLabel(self._t21_sim_text)
-        rul0 = self._t21_rules()[0] if self._t21_sim and self._t21_sim_piece is not None else None
-        rule = rul0.rules.get(self._t21_sim_piece[0]) if rul0 else None
-        name = (rule and piece_name(self.virtualDAT, rule)) or ""
-        self._t21_piece_name.SetLabel(name.splitlines()[0] if name else "")
-        self._t21_piece_name.SetToolTip(name)
-        self._t21_ring_btn.Enable(bool(rul0 and next_in_ring(rul0, self._t21_sim_piece[0]) is not None))
-        rows = self.t21Bar.GetSizer()
-        if rows.IsShown(self._t21_sim_row) != bool(self._t21_sim):
-            rows.Show(self._t21_sim_row, bool(self._t21_sim))
-            self.Layout()
-        problems = t21_problems(cfg)
-        if problems:
-            self._t21_conflicts_btn.SetLabel(LEXT21BarProblems % len(problems))
-        else:
-            tgi = tuple(self.exemplar.entry.tgi)
-            peers = [d for d in self.virtualDAT.FindT21sByTileId(cfg.primary_tile_id) if d.tgi != tgi]
-            self._t21_conflicts_btn.SetLabel(LEXT21BarConflicts % pick_odds(peers + [cfg])[-1])
-        self._t21_conflicts_btn.SetToolTip("\n".join(problems))
-        self.t21Bar.Layout()
+        self._t21_sim_lbl.SetToolTip(self._t21_sim_text)
+        self.t21Panel.Layout()
 
     def _on_t21_rot_select(self, rot):
         self._t21_tile_rot = int(rot) % 4
@@ -5515,8 +5591,24 @@ class LotEditorWin(wx.Frame):
         self._request_draw()
 
     def _on_t21_var_change(self, evt):
-        self._t21_variation = max(0, self._t21_var_choice.GetSelection())
+        variations = self._t21_variations()
+        idx = self._t21_var_choice.GetSelection()
+        self._t21_variation = variations[idx] if 0 <= idx < len(variations) else 0
         self._load_t21_backdrop()
+        self._request_draw()
+
+    def _on_t21_tile_select(self, _evt):
+        idx = self._t21_tile_choice.GetSelection()
+        ids = self._t21_cfg.tile_ids
+        if not 0 <= idx < len(ids) or ids[idx] == self._t21_tid():
+            return
+        self._t21_tile_id = ids[idx]
+        self._t21_sim_piece = None
+        self._t21_sim_layout = default_layout(self._t21_tile_id)
+        resolver = self.virtualDAT.GetNetworkTileResolver()
+        self._t21_variation = resolver.suggest_variation_for_t21(resolver.resolve(self._t21_tile_id), self._t21_cfg.wealths)
+        self._load_t21_backdrop()
+        self._update_lot_context()
         self._request_draw()
 
     def _on_t21_overlay_toggle(self, _evt):
@@ -5527,21 +5619,18 @@ class LotEditorWin(wx.Frame):
         turned_on = self._t21_sim_cb.IsChecked() and not self._t21_sim
         self._t21_sim = self._t21_sim_cb.IsChecked()
         self._t21_sim_layout = LAYOUTS[max(0, self._t21_layout_choice.GetSelection())]
-        if turned_on and self._t21_sim_layout == "single" and self._t21_rules()[2].get(self._t21_cfg.primary_tile_id):
+        if turned_on and self._t21_sim_layout == "single" and self._t21_rules()[2].get(self._t21_tid()):
             self._t21_sim_layout = "piece"
         self._t21_sim_sides = [(max(0, zc.GetSelection()), max(0, wc.GetSelection())) for zc, wc in self._t21_side_ctrls]
         self._t21_sim_origin = [sp.GetValue() for sp in self._t21_origin_spins]
-        text = self._t21_piece_txt.GetValue().strip()
-        try:
-            rule_id = int(text, 16)
-        except ValueError:
-            rule_id = None
-        if rule_id is None:
-            self._t21_sim_piece = None
-        elif self._t21_sim_piece is None or self._t21_sim_piece[0] != rule_id:
-            self._t21_sim_piece = (rule_id, 0)
-            self._t21_sim_layout = "piece"
         self._t21_sim_refresh()
+
+    def _on_t21_piece_select(self, _evt):
+        idx = self._t21_piece_choice.GetSelection()
+        if 0 <= idx < len(self._t21_piece_ids):
+            self._t21_sim_piece = (self._t21_piece_ids[idx], 0)
+            self._t21_sim_layout = "piece"
+            self._t21_sim_refresh()
 
     def _on_t21_sim_turn(self, _evt):
         if self._t21_sim_piece is not None:
@@ -5553,7 +5642,6 @@ class LotEditorWin(wx.Frame):
         nxt = next_in_ring(rul0, self._t21_sim_piece[0]) if rul0 and self._t21_sim_piece else None
         if nxt is not None:
             self._t21_sim_piece = (nxt, 0)
-            self._t21_piece_txt.ChangeValue("0x%X" % nxt)
             self._t21_sim_refresh()
 
     def _on_t21_sim_reroll(self, _evt):
@@ -5569,28 +5657,63 @@ class LotEditorWin(wx.Frame):
     def _on_t21_pick_tile(self, _evt):
         from .T21ManagerDlg import NetworkTilePickerDlg
 
-        tid = self._t21_cfg.primary_tile_id if self._t21_cfg else 0
+        tid = self._t21_tid()
         dlg = NetworkTilePickerDlg(self, self.virtualDAT, initial_tile_id=tid)
         try:
-            if dlg.ShowModal() == wx.ID_OK and dlg.selected_tile_id is not None:
-                from .SC4T21Data import PROP_NETWORK_TILE_ID
-
-                ids = replace_tile_id(self._t21_cfg.tile_ids, tid, dlg.selected_tile_id)
-                self.exemplar.AddTextProp(CreateAProp(self.virtualDAT.properties[PROP_NETWORK_TILE_ID], list(ids)))
-                self.exemplar.modified = True
-                self._t21_cfg = parse_t21_config(self.exemplar)
-                self._load_t21_backdrop()
-                self._update_lot_context()
-                self._request_draw()
-                if hasattr(self, "descPage") and self.descPage is not None:
-                    self.UpdatePIM()
+            if dlg.ShowModal() != wx.ID_OK or dlg.selected_tile_id is None:
+                return
+            new_tid = dlg.selected_tile_id
         finally:
             dlg.Destroy()
+        cfg = dataclasses.replace(self._t21_cfg, tile_ids=replace_tile_id(self._t21_cfg.tile_ids, tid, new_tid))
+        self._t21_tile_id = new_tid
+        self._t21_sim_piece = None
+        self._t21_write_config(cfg)
+
+    def _on_t21_pattern_change(self, pattern, size):
+        cfg = self._t21_cfg
+        self._t21_write_config(dataclasses.replace(
+            cfg, pattern=pattern, has_pattern_prop=True, pattern_size=size,
+            has_pattern_size_prop=size != 4 or cfg.has_pattern_size_prop,
+        ))
+
+    def _t21_write_config(self, cfg):
+        """Write *cfg* to the T21 and show the result everywhere it appears."""
+        apply_t21_config(self.exemplar, cfg, self.virtualDAT.properties)
+        self.exemplar.modified = True
+        self._t21_config_changed()
+
+    def _t21_config_changed(self):
+        self._t21_cfg = parse_t21_config(self.exemplar)
+        self._load_t21_backdrop()
+        self._update_lot_context()
+        self.UpdateSelectionInspector()
+        self._request_draw()
+        page = getattr(self, "descPage", None)
+        desc = getattr(page, "descriptor", None)
+        if desc is None:
+            return
+        desc.name = t21_display_name(self.exemplar, self.exemplar.entry)
+        if hasattr(self.virtualDAT, "RefreshT21Descriptor"):
+            self.virtualDAT.RefreshT21Descriptor(desc, self.exemplar)
+        try:
+            nb = page.parent
+            nb.SetPageText(nb.currentPage, desc.name)
+            nb.parent.listItems.Refresh()
+        except Exception:
+            logger.debug("T21 tab title refresh failed", exc_info=True)
+        self.UpdatePIM()
+
+    def _on_t21_complement(self, _evt):
+        from .T21ManagerDlg import COPY_COMPLEMENT
+
+        page = self.descPage
+        page.copy_t21(page.descriptor, modes=(COPY_COMPLEMENT,))
 
     def _on_t21_conflicts_click(self, _evt):
         from .T21ManagerDlg import ConflictInspectorDlg
 
-        tid = self._t21_cfg.primary_tile_id if self._t21_cfg else None
+        tid = self._t21_tid() if self._t21_cfg else None
         desc_page = getattr(self, "descPage", None)
         dlg = ConflictInspectorDlg(
             self,
@@ -5616,7 +5739,7 @@ class LotEditorWin(wx.Frame):
         if not path_info or path_info.get("path_file") is None:
             return None
         if not self._t21_tile_flip:
-            return [0, 0, 0, (0, 0), 0, -1, 0, self._t21_cfg.primary_tile_id, path_info]
+            return [0, 0, 0, (0, 0), 0, -1, 0, self._t21_tid(), path_info]
         # Mirror point.x_east -> -point.x_east for flipped tile preview
         import copy
 
@@ -5630,7 +5753,7 @@ class LotEditorWin(wx.Frame):
                 object.__setattr__(pt, "x_east", -pt.x_east)
         mirrored_info = dict(path_info)
         mirrored_info["path_file"] = pf
-        return [0, 0, 0, (0, 0), 0, -1, 0, self._t21_cfg.primary_tile_id, mirrored_info]
+        return [0, 0, 0, (0, 0), 0, -1, 0, self._t21_tid(), mirrored_info]
 
     def _t21_draw_backdrop_2d(self):
         """Draw the network tile(s) under the T21, simulated zones and props, and SC4Path lanes in 2D."""
@@ -5653,7 +5776,8 @@ class LotEditorWin(wx.Frame):
                               tint=(1.0, 1.0, 1.0, 1.0) if c.centre else (0.92, 0.96, 1.0, 0.9))
             else:
                 primitives.quad(pts, mvp, color=(0.28, 0.30, 0.34, 1.0) if c.centre else (0.20, 0.22, 0.25, 0.6))
-            border = (0.20, 0.78, 1.0, 0.95) if c.centre else (
+            # Blue: this T21 lands here. Green: another T21 does. Gray: no T21.
+            border = (0.20, 0.78, 1.0, 0.95) if c.centre or getattr(c, "live", False) else (
                 (0.25, 0.85, 0.45, 0.65) if c.has_pick else (0.45, 0.48, 0.52, 0.45)
             )
             primitives.lines(((ox, oy, 0), (ox + 16, oy, 0), (ox + 16, oy + 16, 0), (ox, oy + 16, 0)), mvp,
@@ -5773,22 +5897,25 @@ class LotEditorWin(wx.Frame):
             # Pick first allowed rotation (0..3) and default flip state from 0xCC3E4755
             self._t21_tile_rot = next((r for r in range(4) if (self._t21_cfg.rotations >> r) & 1), 0)
             self._t21_tile_flip = self._t21_cfg.flips == FLIP_FLIPPED_ONLY
+            self._t21_tile_id = None
+            self._t21_piece_labels = {}
             resolver = virtualDAT.GetNetworkTileResolver()
-            asset = resolver.resolve(self._t21_cfg.primary_tile_id)
+            asset = resolver.resolve(self._t21_tid())
             self._t21_variation = resolver.suggest_variation_for_t21(asset, self._t21_cfg.wealths)
             self._t21_user_view_rot = 0
             self._t21_sync_camera()
             self._t21_desc_props = {}
             self._t21_tile_viewers = {}
-            self._t21_sim_layout = default_layout(self._t21_cfg.primary_tile_id)
+            self._t21_sim_layout = default_layout(self._t21_tid())
             self._t21_sim_piece = None
-            self._t21_piece_txt.ChangeValue("")
             cfg, n = self._t21_cfg, normalize_pattern_size(self._t21_cfg.pattern_size)
             self._t21_sim_origin = next(
                 ([x, z] for z in range(n) for x in range(n) if pattern_cell_active(cfg.pattern, n, x, z)), [0, 0]
             )
-            self._t21_sim_sides = [(self._t21_cfg.zones[0] if self._t21_cfg.zones else 1,
-                                    self._t21_cfg.wealths[0] if self._t21_cfg.wealths else 1)] * 2
+            # Prefer a zoned, wealthy neighbour: Maxis T21s list "None" first.
+            zones, wealths = self._t21_cfg.zones, self._t21_cfg.wealths
+            self._t21_sim_sides = [(next((z for z in zones if z), zones[0] if zones else 1),
+                                    next((w for w in wealths if w), wealths[0] if wealths else 1))] * 2
             self._load_t21_backdrop()
             self._apply_t21_toolbar_visibility()
             self._context_cache_key = None
