@@ -201,6 +201,13 @@ def test_clone_override_variant_complement_and_cancellation(tmp_path):
     assert comp_entry.tgi[2] == 0x5EC4B102
     assert parse_t21_config(comp_ex).pattern == (0x0E, 0x0D, 0x0B, 0x07)
 
+    # A full pattern has no other cells: no empty T21 is written
+    full_entry, _ = _make_t21(vdat, 0x5EC4B103, file_name=src_path)
+    full_path = tmp_path / "full_comp.dat"
+    with pytest.raises(ValueError):
+        build_complementary_t21(full_entry, vdat, str(full_path), new_iid=0x5EC4B104)
+    assert not full_path.exists()
+
     # 4. Cancellation T21 strips all LotObject rows and keeps exact TGI
     cancel_path = str(tmp_path / "zzz_cancel.dat")
     can_entry, can_ex = build_cancellation_t21(src_entry, vdat, cancel_path)

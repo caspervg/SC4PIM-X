@@ -1142,6 +1142,8 @@ def build_complementary_t21(
     src_ex = _ensure_exemplar(src_entry, virtual_dat)
     cfg = parse_t21_config(src_ex)
     inv_pat = invert_pattern(cfg.pattern, cfg.pattern_size)
+    if not any(inv_pat):
+        raise ValueError("The pattern of this T21 uses every cell, so no cells are left for a second T21.")
 
     out_gid = int(gid) if gid is not None else int(src_entry.tgi[1])
     out_iid = int(new_iid) if new_iid is not None else allocate_unique_t21_iid(virtual_dat, out_gid)
