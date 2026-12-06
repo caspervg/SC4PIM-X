@@ -670,14 +670,15 @@ def network_zone(own: int, edges: Sequence[int], diagonals: Sequence[int] = ()) 
 
 
 def network_wealth(edge_lots: Sequence[int], diagonal_lots: Sequence[int] = ()) -> int:
-    """Most common wealth 1..3 among neighbouring lots (ties go higher); diagonals only
-    when no edge neighbour has a lot. 0 when no neighbour has wealth."""
+    """Most common wealth among the neighbouring lots, 0 for a lot without wealth; diagonals only
+    when no edge neighbour has a lot. A wealth must reach the count of the lots without wealth,
+    and ties go higher."""
     counts = [0, 0, 0, 0]
     for w in edge_lots or diagonal_lots:
         counts[w if 0 < w <= 3 else 0] += 1
     best = 0
     for w in (1, 2, 3):
-        if counts[w] and (best == 0 or counts[w] >= counts[best]):
+        if counts[w] and counts[w] >= counts[best]:
             best = w
     return best
 

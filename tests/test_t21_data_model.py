@@ -302,7 +302,11 @@ def test_engine_cell_rules():
     assert network_zone(0, [1, 0, 0, 0], [9, 0, 0, 0]) == 1
     assert network_wealth([1, 1, 2]) == 1
     assert network_wealth([1, 2]) == 2
-    assert network_wealth([0, 0, 0, 3]) == 3
+    # Lots without wealth (parks) count: a wealth must reach their number.
+    assert network_wealth([0, 0, 0, 3]) == 0
+    assert network_wealth([0, 3]) == 3
+    assert network_wealth([0, 0, 2, 3]) == 0
+    assert network_wealth([0], [3]) == 0
     assert network_wealth([], [2]) == 2
     assert network_wealth([]) == 0
 

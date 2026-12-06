@@ -82,3 +82,19 @@ def test_shifted_world_keeps_the_zones_of_each_cell():
     world.shift(-1, 0)
     assert {(x + 1, z): v for (x, z), v in
             ((c, (world.network.get(c), world.zones.get(c))) for c in set(world.network) | set(world.zones))} == before
+
+
+def test_a_park_next_to_the_road_counts_as_a_lot_without_wealth():
+    world = S.build_world("single", 0x4B00, 0, False, (15, 0), (1, 3))  # park west, R-L $$$ on the other sides
+    assert world.resolve(FakeDat([]))[(0, 0)].wealth == 3
+    world.paint_zone((0, -1), 15, 0)  # parks north and south too: three lots without wealth beat one $$$
+    world.paint_zone((0, 1), 15, 0)
+    assert world.resolve(FakeDat([]))[(0, 0)].wealth == 0
+    world = S.build_world("single", 0x4B00, 0, False, (1, 0), (1, 0))  # zoned, nothing grown
+    assert world.resolve(FakeDat([]))[(0, 0)].wealth == 0
+
+
+def test_avenue_run_skips_unzoned_cells_and_no_wealth():
+    assert S.run_majority([0, 0, 0, 6], 16) == 6
+    assert S.run_majority([2, 1, 1, 2], 16) == 1  # ties go to the lower value
+    assert S.run_majority([0, 0], 4) == 0

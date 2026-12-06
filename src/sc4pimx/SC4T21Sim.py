@@ -7,7 +7,6 @@ World cells: x east, z south. Tile placement follows cSC4NetworkLotManager
 from __future__ import annotations
 
 import random
-from collections import Counter
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -23,6 +22,18 @@ VARIATION = (
 )
 EDGES = ((-1, 0), (0, -1), (1, 0), (0, 1))  # W, N, E, S
 DIAGONALS = ((-1, -1), (-1, 1), (1, -1), (1, 1))
+
+
+def run_majority(values: Sequence[int], size: int) -> int:
+    """Most common value 1..size-1 of an avenue run; 0 never wins, ties go lower."""
+    counts = [0] * size
+    for v in values:
+        counts[v] += 1
+    best = top = 0
+    for v in range(1, size):
+        if counts[v] > top:
+            best, top = v, counts[v]
+    return best
 
 
 def variation_for(zone: int, wealth: int) -> int:
@@ -106,7 +117,8 @@ class CellResult:
 class SimWorld:
     origin: Cell = (0, 0)  # world cell of local (0, 0): patterns use absolute x % n, z % n
     network: Dict[Cell, SimCell] = field(default_factory=dict)
-    zones: Dict[Cell, Tuple[int, int]] = field(default_factory=dict)  # (zone, wealth); wealth 0 = no lot
+    # (zone, wealth). Wealth 0 means no lot, except in the other zones and civic, which are lots without wealth.
+    zones: Dict[Cell, Tuple[int, int]] = field(default_factory=dict)
     seed: int = 0
     anchor: Optional[Cell] = None  # piece cell at local (0, 0)
 
@@ -133,7 +145,8 @@ class SimWorld:
             return self.zones.get((x + dx, z + dz), (0, 0))[0]
 
         def lots(offsets):
-            return [w for w in (self.zones.get((x + dx, z + dz), (0, 0))[1] for dx, dz in offsets) if w]
+            cells = (self.zones.get((x + dx, z + dz), (0, 0)) for dx, dz in offsets)
+            return [w for zone, w in cells if w or zone >= 10]
 
         zone = network_zone(0, [zone_at(*d) for d in EDGES], [zone_at(*d) for d in DIAGONALS])
         return zone, network_wealth(lots(EDGES), lots(DIAGONALS))
@@ -156,8 +169,8 @@ class SimWorld:
                     if n not in seen and AVENUE in getattr(self.network.get(n), "nets", ()):
                         seen.add(n)
                         stack.append(n)
-            zone = Counter(zw[c][0] for c in run).most_common(1)[0][0]
-            wealth = Counter(zw[c][1] for c in run).most_common(1)[0][0]
+            zone = run_majority([zw[c][0] for c in run], 16)
+            wealth = run_majority([zw[c][1] for c in run], 4)
             for c in run:
                 zw[c] = (zone, wealth)
 
