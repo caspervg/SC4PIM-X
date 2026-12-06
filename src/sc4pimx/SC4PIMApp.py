@@ -52,7 +52,11 @@ from .SC4LotPreview import *
 from .SC4MenuScanner import EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP, invalidate_menu_cache
 from .SC4T21Data import (
     EXEMPLAR_TYPE_T21,
+    FLIP_ANY,
+    FLIP_FLIPPED_ONLY,
+    FLIP_UNFLIPPED_ONLY,
     PROP_PATTERN_SIZE,
+    WEALTH_NAMES,
     T21_CATEGORY_ID,
     T21_GROUP_ID,
     T21Desc,
@@ -2735,6 +2739,91 @@ class MyTreeCtrl(wx.TreeCtrl):
         return
 
 
+_T21_RULE_COLUMNS = ('rot', 'flip', 'zones', 'wealth', 'size', 'props')
+_T21_FLIP_INDEX = {FLIP_ANY: 0, FLIP_FLIPPED_ONLY: 1, FLIP_UNFLIPPED_ONLY: 2}
+# Above this many values, a column filter list is too long to use. The search box is better there.
+_COLUMN_FILTER_MAX_VALUES = 60
+
+
+def _t21_column_tokens(desc, key):
+    """The values of a T21 rule column. A row can have several, for example one per zone."""
+    if key == 'rot':
+        return {str(r) for r in range(4) if (desc.rotations >> r) & 1}
+    if key == 'zones':
+        return {LEXT21ZoneCodes[z] for z in desc.zones if 0 <= z < len(LEXT21ZoneCodes)}
+    if key == 'wealth':
+        return {WEALTH_NAMES.get(w, str(w)) for w in desc.wealths}
+    return {_t21_column_text(desc, key)}
+
+
+def _t21_column_text(desc, key):
+    if key == 'rot':
+        return ''.join(sorted(_t21_column_tokens(desc, key))) or '-'
+    if key == 'flip':
+        idx = _T21_FLIP_INDEX.get(desc.flips)
+        return LEXT21FlipShort[idx] if idx is not None else str(desc.flips)
+    if key == 'zones':
+        if set(desc.zones) >= set(range(16)):
+            return LEXT21ColumnAll
+        return ' '.join(LEXT21ZoneCodes[z] for z in sorted(set(desc.zones)) if 0 <= z < len(LEXT21ZoneCodes))
+    if key == 'wealth':
+        if set(desc.wealths) >= set(WEALTH_NAMES):
+            return LEXT21ColumnAll
+        return ','.join(WEALTH_NAMES.get(w, str(w)) for w in sorted(set(desc.wealths)))
+    if key == 'size':
+        return '%dx%d' % (desc.pattern_size, desc.pattern_size)
+    if key == 'props':
+        return str(desc.prop_count)
+    return ''
+
+
+def _column_token_sort_key(key, token):
+    if key == 'zones' and token in LEXT21ZoneCodes:
+        return (0, LEXT21ZoneCodes.index(token), '')
+    if key == 'wealth':
+        names = list(WEALTH_NAMES.values())
+        if token in names:
+            return (0, names.index(token), '')
+    if key in ('props', 'size') and token[:1].isdigit():
+        return (0, int(token.split('x')[0]), '')
+    return (1, 0, token.casefold())
+
+
+class ColumnFilterPopup(wx.PopupTransientWindow):
+    """Checklist of the values of one list column. A change filters the list at once."""
+
+    def __init__(self, parent, values, counts, allowed, on_change):
+        wx.PopupTransientWindow.__init__(self, parent, wx.BORDER_SIMPLE)
+        self._values = values
+        self._on_change = on_change
+        panel = wx.Panel(self)
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        buttons = wx.BoxSizer(wx.HORIZONTAL)
+        for label, state in ((LEXColumnFilterAll, True), (LEXColumnFilterNone, False)):
+            btn = wx.Button(panel, label=label, style=wx.BU_EXACTFIT)
+            btn.Bind(wx.EVT_BUTTON, lambda _e, st=state: self._set_all(st))
+            buttons.Add(btn, 0, wx.RIGHT, 4)
+        sizer.Add(buttons, 0, wx.ALL, 4)
+        labels = ['%s  (%d)' % (v if v else LEXColumnFilterEmpty, counts[v]) for v in values]
+        self.checks = wx.CheckListBox(panel, choices=labels, size=(220, min(22 * len(labels) + 6, 420)))
+        for i, v in enumerate(values):
+            self.checks.Check(i, allowed is None or v in allowed)
+        self.checks.Bind(wx.EVT_CHECKLISTBOX, lambda _e: self._changed())
+        sizer.Add(self.checks, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 4)
+        panel.SetSizer(sizer)
+        sizer.Fit(panel)
+        self.SetClientSize(panel.GetSize())
+
+    def _set_all(self, state):
+        for i in range(self.checks.GetCount()):
+            self.checks.Check(i, state)
+        self._changed()
+
+    def _changed(self):
+        checked = {self._values[i] for i in self.checks.GetCheckedItems()}
+        self._on_change(None if len(checked) == len(self._values) else checked)
+
+
 class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
 
     def __init__(self, parent):
@@ -2748,6 +2837,9 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
         self.list_datas = []
         self.filter_text = ''
         self.scope_filter = None
+        # Column key -> the values a row must have one of. Set from the header right-click menu.
+        self.column_filters = {}
+        self.column_labels = []
         self.on_filter_change = None
         # Active column layout; FillItemsList* sets the appropriate keys.
         self.columns = ['name', 'file']
@@ -2769,6 +2861,7 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
         self.thumb_index = {}
         self.thumb_provider = None
         self.Bind(wx.EVT_LIST_COL_CLICK, self.OnListHeaderClick)
+        self.Bind(wx.EVT_LIST_COL_RIGHT_CLICK, self.OnListHeaderRightClick)
         return
 
     def SetThumbnailProvider(self, provider):
@@ -2851,6 +2944,8 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
         rows = self.all_datas
         if self.scope_filter is not None:
             rows = [d for d in rows if self.scope_filter(d)]
+        for key, allowed in self.column_filters.items():
+            rows = [d for d in rows if self._column_tokens(d, key) & allowed]
         if self.filter_text:
             needle = self.filter_text
             self.list_datas = [d for d in rows if needle in self._haystack(d)]
@@ -2869,8 +2964,8 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
                 return data.fileName or ''
             if key == 'tile_id':
                 return format_tile_ids(getattr(data, 'tile_ids', ()))
-            if key == 'rules':
-                return data.rules_summary() if isinstance(data, T21Desc) else ''
+            if key in _T21_RULE_COLUMNS:
+                return _t21_column_text(data, key) if isinstance(data, T21Desc) else ''
             if key == 'status':
                 return data.status_badge() if isinstance(data, T21Desc) else ''
             if key == 'tgi':
@@ -2916,6 +3011,8 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
                     return entry.dateUpdated
                 except Exception:
                     return 0
+            if key in ('props', 'size') and isinstance(data, T21Desc):
+                return '%010d' % (data.prop_count if key == 'props' else data.pattern_size)
             return self._column_value(data, key).upper()
 
         try:
@@ -2924,6 +3021,59 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
             logger.exception('Failed to sort resource list')
             return
         self._refilter()
+
+    def _column_tokens(self, data, key):
+        if key in ('rot', 'zones', 'wealth') and isinstance(data, T21Desc):
+            return _t21_column_tokens(data, key)
+        return {self._column_value(data, key)}
+
+    def SetColumnLabels(self, labels):
+        """Header texts of the active layout. A filtered column gets a mark after its text."""
+        self.column_labels = list(labels)
+        self.column_filters = {}
+        self._update_header_labels()
+
+    def _update_header_labels(self):
+        for col, label in enumerate(self.column_labels[:self.GetColumnCount()]):
+            key = self.columns[col] if col < len(self.columns) else None
+            item = self.GetColumn(col)
+            item.SetText(label + LEXColumnFilterMark if key in self.column_filters else label)
+            self.SetColumn(col, item)
+
+    def OnListHeaderRightClick(self, event):
+        col = event.GetColumn()
+        if col < 0 or col >= len(self.columns):
+            return
+        key = self.columns[col]
+        rows = self.all_datas
+        if self.scope_filter is not None:
+            rows = [d for d in rows if self.scope_filter(d)]
+        counts = {}
+        for d in rows:
+            for token in self._column_tokens(d, key):
+                counts[token] = counts.get(token, 0) + 1
+        pos = wx.GetMousePosition()
+        if len(counts) > _COLUMN_FILTER_MAX_VALUES:
+            popup = wx.PopupTransientWindow(self, wx.BORDER_SIMPLE)
+            text = wx.StaticText(popup, label=LEXColumnFilterTooMany % len(counts))
+            text.SetPosition((6, 6))
+            popup.SetClientSize(text.GetSize() + (12, 12))
+            popup.Position(pos, (0, 0))
+            popup.Popup()
+            return
+        values = sorted(counts, key=lambda t: _column_token_sort_key(key, t))
+
+        def on_change(allowed):
+            if allowed is None:
+                self.column_filters.pop(key, None)
+            else:
+                self.column_filters[key] = allowed
+            self._update_header_labels()
+            self._refilter()
+
+        popup = self.filter_popup = ColumnFilterPopup(self, values, counts, self.column_filters.get(key), on_change)
+        popup.Position(pos, (0, 0))
+        popup.Popup()
 
     def OnGetItemImage(self, item):
         if self.thumb_provider is None or item >= len(self.list_datas):
@@ -7605,17 +7755,23 @@ class MainFrame(wx.Frame):
                 self.t21ScopeChoice.Show()
                 self.t21ScopeChoice.GetParent().Layout()
             self.listItems.ClearAll()
-            self.listItems.InsertColumn(0, itemColumName)
-            self.listItems.InsertColumn(1, LEXT21ColTileId)
-            self.listItems.InsertColumn(2, LEXT21ColRules)
-            self.listItems.InsertColumn(3, itemColumFilename)
-            self.listItems.InsertColumn(4, LEXT21ColStatus)
-            self.listItems.SetColumnWidth(0, self._resource_name_col_width())
-            self.listItems.SetColumnWidth(1, 110)
-            self.listItems.SetColumnWidth(2, 165)
-            self.listItems.SetColumnWidth(3, int(self._mw_settings['ColFile']))
-            self.listItems.SetColumnWidth(4, 115)
-            self.listItems.columns = ['name', 'tile_id', 'rules', 'file', 'status']
+            layout = (
+                ('name', itemColumName, self._resource_name_col_width()),
+                ('tile_id', LEXT21ColTileId, 110),
+                ('rot', LEXT21ColRot, 50),
+                ('flip', LEXT21ColFlip, 75),
+                ('zones', LEXT21ColZones, 160),
+                ('wealth', LEXT21ColWealth, 95),
+                ('size', LEXT21ColSize, 45),
+                ('props', LEXT21ColProps, 60),
+                ('file', itemColumFilename, int(self._mw_settings['ColFile'])),
+                ('status', LEXT21ColStatus, 115),
+            )
+            for col, (_key, label, width) in enumerate(layout):
+                self.listItems.InsertColumn(col, label)
+                self.listItems.SetColumnWidth(col, width)
+            self.listItems.columns = [key for key, _label, _width in layout]
+            self.listItems.SetColumnLabels([label for _key, label, _width in layout])
             self.listItems.SetThumbnailProvider(None)
             self.OnT21ScopeChange(None)
             self.listItems.SetData(cat.descriptors)
@@ -7637,6 +7793,7 @@ class MainFrame(wx.Frame):
             self.listItems.SetColumnWidth(1, int(self._mw_settings['ColTGI']))
             self.listItems.SetColumnWidth(2, int(self._mw_settings['ColFile']))
         self.listItems.columns = ['name', 'tgi', 'file', 'date']
+        self.listItems.SetColumnLabels([itemColumName, itemColumTGI, itemColumFilename, itemColumDate])
         self.listItems.SetThumbnailProvider(None)
         cat.descriptors.sort(
             key=functools.cmp_to_key(
@@ -7659,6 +7816,7 @@ class MainFrame(wx.Frame):
             self.listItems.InsertColumn(1, itemColumFilename)
         self.listItems.SetColumnWidth(0, self._resource_name_col_width())
         self.listItems.columns = ['name', 'file']
+        self.listItems.SetColumnLabels([itemColumName, itemColumFilename])
         # Only the BAT Models section has rendered thumbnails in the image DB;
         # other model lists would just show empty space, so skip thumbnails.
         is_bat_models = what is self.virtualDAT.standardModels

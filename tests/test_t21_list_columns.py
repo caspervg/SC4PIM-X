@@ -1,0 +1,39 @@
+from types import SimpleNamespace
+
+from sc4pimx.SC4PIMApp import VirtualListCtrl, _t21_column_text, _t21_column_tokens
+from sc4pimx.SC4T21Data import FLIP_FLIPPED_ONLY, T21Desc
+
+
+def _desc(**fields):
+    desc = T21Desc.__new__(T21Desc)
+    base = dict(rotations=0x0F, flips=0, zones=tuple(range(16)), wealths=(0, 1, 2, 3), pattern_size=4, prop_count=2)
+    base.update(fields)
+    for name, value in base.items():
+        setattr(desc, name, value)
+    return desc
+
+
+def _list(rows, filters):
+    lc = SimpleNamespace(all_datas=rows, scope_filter=None, column_filters=filters, filter_text='',
+                         on_filter_change=None, DeleteAllItems=lambda: None, SetItemCount=lambda n: None)
+    lc._column_value = lambda d, k: VirtualListCtrl._column_value(lc, d, k)
+    lc._column_tokens = lambda d, k: VirtualListCtrl._column_tokens(lc, d, k)
+    VirtualListCtrl._refilter(lc)
+    return lc.list_datas
+
+
+def test_rule_columns_split_the_t21_rules():
+    desc = _desc(rotations=0b0101, flips=FLIP_FLIPPED_ONLY, zones=(7, 1), wealths=(2,), pattern_size=2, prop_count=5)
+    texts = {k: _t21_column_text(desc, k) for k in ('rot', 'flip', 'zones', 'wealth', 'size', 'props')}
+    assert texts == {'rot': '02', 'flip': 'Flipped', 'zones': 'R$ Ag', 'wealth': '$$', 'size': '2x2', 'props': '5'}
+    assert _t21_column_text(_desc(), 'zones') == 'All'
+    assert _t21_column_tokens(_desc(), 'zones') >= {'None', 'Ag', 'Civic'}
+
+
+def test_column_filter_keeps_rows_with_any_checked_value():
+    farm = _desc(zones=(7,))
+    every = _desc()
+    houses = _desc(zones=(1, 2), rotations=0b0001)
+    assert _list([farm, every, houses], {'zones': {'Ag'}}) == [farm, every]
+    assert _list([farm, every, houses], {'zones': {'Ag', 'R$'}, 'rot': {'0'}}) == [farm, every, houses]
+    assert _list([farm, every, houses], {'rot': {'3'}}) == [farm, every]
