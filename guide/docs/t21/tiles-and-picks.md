@@ -15,6 +15,8 @@ Click **T21 → T21s per Tile…** in the main window. In the T21 Editor, click 
 
 <img src="/SC4PIM-X/img/manual/t21s-per-tile.png" alt="T21s per Tile for the Maxis straight road 0x00004B00, with 74 T21s" className="manual-screenshot" />
 
+To change the size of an area, drag the bar between the areas.
+
 ### Controls
 
 | Control | What it does |

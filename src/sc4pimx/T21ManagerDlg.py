@@ -177,14 +177,16 @@ class ConflictInspectorDlg(wx.Dialog):
         top.Add(self.summary_lbl, 1, wx.ALIGN_CENTER_VERTICAL)
         root.Add(top, 0, wx.EXPAND | wx.ALL, 8)
 
-        body = wx.BoxSizer(wx.HORIZONTAL)
-        self.tile_list = _TileList(self)
-        self.tile_list.SetMinSize((300, -1))
+        # Splitters, so that the user can drag the size of each area.
+        self.body_split = wx.SplitterWindow(self, style=wx.SP_LIVE_UPDATE | wx.SP_3DSASH)
+        self.body_split.SetMinimumPaneSize(120)
+        self.tile_list = _TileList(self.body_split)
         self.tile_list.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda _e: self._load_tile())
-        body.Add(self.tile_list, 0, wx.EXPAND | wx.RIGHT, 8)
 
-        right = wx.BoxSizer(wx.VERTICAL)
-        self.t21_list = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
+        self.right_split = wx.SplitterWindow(self.body_split, style=wx.SP_LIVE_UPDATE | wx.SP_3DSASH)
+        self.right_split.SetMinimumPaneSize(80)
+        self.right_split.SetSashGravity(1.0)
+        self.t21_list = wx.ListCtrl(self.right_split, style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
         for col, (label, width) in enumerate(
             ((LEXT21ColName, 220), (LEXT21ColPicked, 70), (LEXT21ColStatus, 110), (LEXT21ColErrors, 200),
              (LEXT21ColFile, 160))
@@ -193,17 +195,21 @@ class ConflictInspectorDlg(wx.Dialog):
         self.t21_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_open)
         self.t21_list.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda _e: self._refresh_pattern())
         self.t21_list.Bind(wx.EVT_LIST_ITEM_DESELECTED, lambda _e: self._refresh_pattern())
-        right.Add(self.t21_list, 1, wx.EXPAND)
 
-        pat_box = wx.StaticBoxSizer(wx.HORIZONTAL, self, LEXT21PatternBox)
+        pat_panel = wx.Panel(self.right_split)
+        pat_box = wx.StaticBoxSizer(wx.HORIZONTAL, pat_panel, LEXT21PatternBox)
         self.pattern = _PatternPanel(pat_box.GetStaticBox())
         pat_box.Add(self.pattern, 0, wx.ALL, 4)
         help_lbl = wx.StaticText(pat_box.GetStaticBox(), label=LEXT21PatternHelp)
         help_lbl.Wrap(300)
         pat_box.Add(help_lbl, 1, wx.ALL, 6)
-        right.Add(pat_box, 0, wx.EXPAND | wx.TOP, 8)
-        body.Add(right, 1, wx.EXPAND)
-        root.Add(body, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        pat_sizer = wx.BoxSizer(wx.VERTICAL)
+        pat_sizer.Add(pat_box, 1, wx.EXPAND | wx.TOP, 8)
+        pat_panel.SetSizer(pat_sizer)
+
+        self.right_split.SplitHorizontally(self.t21_list, pat_panel, -pat_panel.GetBestSize().height)
+        self.body_split.SplitVertically(self.tile_list, self.right_split, 300)
+        root.Add(self.body_split, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
 
         actions = wx.BoxSizer(wx.HORIZONTAL)
         self.open_btn = wx.Button(self, label=LEXT21OpenInEditor)
