@@ -39,6 +39,11 @@ Below the list, a thumbnail shows the selected tile. The label tells if the tile
 files** means that no loaded file has this tile. **Preview variation:** selects the texture
 variation of the thumbnail.
 
+A tile is a 3D model when its tile exemplar has a model property (RKT). SC4PIM-X reads the tile
+exemplars of all networks. For example, the NAM puts the RHW tiles in the Dirt Road group.
+
+To make the dialog larger, drag its border. The tile list and the pattern grid grow with it.
+
 Use more than one tile ID when the props fit more tiles, for example the same straight road in
 different texture sets. Each tile ID gets the same props and rules.
 

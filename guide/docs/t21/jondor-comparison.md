@@ -52,6 +52,7 @@ Jondor's editor edits the rules, but it does not show their effect. SC4PIM-X add
   picks on each tile, for a road, an avenue, a 4x4 block or a puzzle piece,
 - the reasons when the T21 does not appear on a tile,
 - the chance of the T21 in the random pick (**Picked: 1 of n**),
+- the sidewalk texture that the game draws under each tile, from the zone and the wealth,
 - [T21s per Tile](./tiles-and-picks), with the overlap of all patterns and the T21s with errors,
 - warnings for props that show wrong on rotated or flipped tiles.
 
