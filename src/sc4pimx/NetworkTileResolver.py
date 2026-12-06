@@ -51,6 +51,10 @@ class NetworkTileAsset:
     source_file: str = ""
     label: str = ""
 
+    def drawn_variation(self, variation: int) -> int:
+        """The variation that is drawn for *variation*: a missing one falls back to 0."""
+        return variation if variation in self.available_variations else 0
+
     def best_fsh_entry(self, variation: int = 0, preferred_zoom: int = 4):
         """Return the closest available FSH entry for *variation* (falling back to var 0)."""
         for var in (variation, 0):

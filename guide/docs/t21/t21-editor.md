@@ -57,7 +57,7 @@ first. See [New, Copy, Override and Remove](./new-and-copy).
 | **Change Tile…** | Opens the [Network Tile Picker](./tiles-and-picks#network-tile-picker). The tile that you select replaces the tile ID under preview in the T21. The other tile IDs stay. |
 | **Preview as: R0 R1 R2 R3** | Shows the tile in rotation 0 to 3. A rotation that the T21 does not permit has a crossed-out label. The game never places the T21 in that rotation. |
 | **Flipped** | Shows the tile flipped (mirrored). The game mirrors the props on a flipped tile. |
-| **Variation:** | Selects the texture variation of the tile. The list has only the variations that the tile has. With the neighbouring tiles on, the zone and wealth select the variation. |
+| **Variation:** | Selects the texture variation of the tile. The list has only the variations that the tile has. With the neighbouring tiles on, the zone and wealth select the variation. When the tile does not have that variation, the editor shows variation 0. |
 | **SC4Path** | Shows the paths of the tile: cars, pedestrians and trains. Use the paths to keep props off the lanes. |
 | **T21 Properties…** | Opens [T21 Properties](./t21-properties). |
 | **Picked: 1 of n** | The largest number of T21s that compete with this T21 on one tile. The game then picks this T21 with a chance of 1 in n. Click it to open [T21s per Tile](./tiles-and-picks) for this tile. |

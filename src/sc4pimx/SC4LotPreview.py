@@ -5528,9 +5528,9 @@ class LotEditorWin(wx.Frame):
         self._t21_flip_cb.SetValue(bool(self._t21_tile_flip))
         variations = self._t21_variations()
         self._t21_var_choice.Set([str(v) for v in variations])
-        self._t21_var_choice.SetSelection(
-            variations.index(self._t21_variation) if self._t21_variation in variations else wx.NOT_FOUND
-        )
+        asset = self._t21_tile_asset
+        shown = asset.drawn_variation(self._t21_variation) if asset is not None else self._t21_variation
+        self._t21_var_choice.SetSelection(variations.index(shown) if shown in variations else wx.NOT_FOUND)
         self._t21_paths_cb.SetValue(bool(self._t21_show_paths))
         problems = t21_problems(cfg)
         if problems:

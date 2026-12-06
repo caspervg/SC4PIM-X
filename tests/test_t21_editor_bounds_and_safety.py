@@ -106,6 +106,8 @@ def test_network_tile_resolver_fsh_variations_and_browseable_collapse():
     assert asset.kind == "fsh"
     assert asset.available_variations == (0, 1)
     assert asset.best_fsh_entry(variation=1, preferred_zoom=4).tgi[2] == 0x00004B14
+    # The editor's Variation choice shows the texture that is drawn, also for a zone variation the tile lacks.
+    assert asset.drawn_variation(1) == 1 and asset.drawn_variation(6) == 0
     assert resolver.suggest_variation_for_t21(asset, (1,)) == 1
     assert resolver.suggest_variation_for_t21(asset, (3,)) == 0
 
