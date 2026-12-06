@@ -3,7 +3,8 @@
 from types import SimpleNamespace
 
 from sc4pimx.SC4T21Data import FLIP_ANY, t21_problems
-from sc4pimx.T21PropertiesDlg import T21PropertiesDialog
+from sc4pimx import translation
+from sc4pimx.T21PropertiesDlg import ZONE_GROUPS, T21PropertiesDialog
 
 
 def _ctrl(value):
@@ -17,7 +18,7 @@ def _fake_dialog(zones=(), wealths=()):
         _tile_ids=(0x5004B00, 0x5004C00),
         rot_checks=[_ctrl(True)] * 4,
         flip_radios={FLIP_ANY: _ctrl(True)},
-        zone_list=SimpleNamespace(IsChecked=lambda idx: idx in zone_set),
+        zone_checks={z: _ctrl(z in zone_set) for z in range(16)},
         wealth_checks={w: _ctrl(w in wealth_set) for w in range(4)},
         slope_cb=_ctrl(False),
         pattern_grid=SimpleNamespace(grid_size=4, pattern=(0x0F,) * 4),
@@ -40,3 +41,11 @@ def test_checked_zones_and_wealths_are_written():
     assert cfg.tile_ids == (0x5004B00, 0x5004C00)
     assert cfg.slope_kind == "none"
     assert t21_problems(cfg) == []
+
+
+def test_zone_rows_cover_every_zone_value_once():
+    # 0x00 unzoned to 0x0F civic/plopped, as in the SC4 Evermore T21 tutorial.
+    flat = [z for group in ZONE_GROUPS for z in group]
+    assert sorted(flat) == list(range(16))
+    assert len(translation.LEXT21ZoneGroups) == len(ZONE_GROUPS)
+    assert len(translation.LEXT21ZoneLabels) == 16

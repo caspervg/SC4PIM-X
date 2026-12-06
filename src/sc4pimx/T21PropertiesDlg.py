@@ -15,7 +15,6 @@ from .SC4T21Data import (
     FLIP_FLIPPED_ONLY,
     FLIP_UNFLIPPED_ONLY,
     WEALTH_NAMES,
-    ZONE_NAMES,
     T21Config,
     apply_t21_config,
     invert_pattern,
@@ -32,6 +31,10 @@ from .TablerIcons import dialog_button_sizer
 from .translation import *  # noqa: F401,F403
 
 logger = logging.getLogger(__name__)
+
+# Zone values of 0x88EDC793 in the rows of the Zones box: unzoned, R, C, I (agriculture first), other, civic.
+ZONE_GROUPS = ((0x00,), (0x01, 0x02, 0x03), (0x04, 0x05, 0x06), (0x07, 0x08, 0x09), (0x0A, 0x0B, 0x0C, 0x0D, 0x0E),
+               (0x0F,))
 
 
 def _group(parent, label: str, prop_ids: str) -> wx.StaticBoxSizer:
@@ -84,6 +87,12 @@ class PatternGridControl(wx.Panel):
     @property
     def grid_size(self) -> int:
         return self._grid_size
+
+    def load(self, pattern: Tuple[int, int, int, int], grid_size: int) -> None:
+        """Show a pattern without calling on_change."""
+        self._pattern = normalize_pattern(pattern, default_all=False)
+        self._grid_size = normalize_pattern_size(grid_size)
+        self._sync_ui()
 
     def set_grid_size(self, grid_size: int) -> None:
         self._grid_size = normalize_pattern_size(grid_size)
@@ -246,22 +255,46 @@ class T21PropertiesDialog(sc.SizedDialog):
         top_row.Add(pat_box, 0, wx.EXPAND)
         pane.GetSizer().Add(top_row, 0, wx.EXPAND | wx.ALL, 6)
 
-        bot_row = wx.BoxSizer(wx.HORIZONTAL)
         zone_box = _group(pane, LEXT21GroupZones, "0x88EDC793")
         sb = zone_box.GetStaticBox()
-        self.zone_list = wx.CheckListBox(sb, choices=[ZONE_NAMES[z] for z in range(16)], size=(-1, 130))
-        for z in self.cfg.zones:
-            self.zone_list.Check(z, True)
-        zone_box.Add(self.zone_list, 1, wx.EXPAND | wx.ALL, 4)
+        self.zone_checks = {}
+        self._zone_heads = []
+        zgrid = wx.FlexGridSizer(0, 2, 4, 12)
+        for label, zones in zip(LEXT21ZoneGroups, ZONE_GROUPS):
+            if len(zones) == 1:
+                head = wx.CheckBox(sb, label=label)
+                head.SetToolTip("0x%02X" % zones[0])
+                self.zone_checks[zones[0]] = head
+                zgrid.Add(head, 0, wx.ALIGN_CENTER_VERTICAL)
+                zgrid.AddSpacer(0)
+                continue
+            head = wx.CheckBox(sb, label=label, style=wx.CHK_3STATE)
+            head.Bind(wx.EVT_CHECKBOX, lambda _e, h=head, zs=zones: self._set_zones(
+                zs, h.Get3StateValue() == wx.CHK_CHECKED, keep_others=True))
+            self._zone_heads.append((head, zones))
+            zgrid.Add(head, 0, wx.ALIGN_CENTER_VERTICAL)
+            members = wx.BoxSizer(wx.HORIZONTAL)
+            for z in zones:
+                cb = wx.CheckBox(sb, label=LEXT21ZoneLabels[z])
+                cb.SetToolTip("0x%02X" % z)
+                cb.Bind(wx.EVT_CHECKBOX, lambda _e: self._sync_zone_heads())
+                self.zone_checks[z] = cb
+                members.Add(cb, 0, wx.RIGHT, 10)
+            zgrid.Add(members, 0, wx.ALIGN_CENTER_VERTICAL)
+        for z, cb in self.zone_checks.items():
+            cb.SetValue(z in self.cfg.zones)
+        zone_box.Add(zgrid, 0, wx.ALL, 4)
         z_btns = wx.BoxSizer(wx.HORIZONTAL)
-        for label, zvals in zip(LEXT21ZoneButtons, (range(16), range(1, 7), (0,), ())):
+        for label, on in zip(LEXT21ZoneButtons, (True, False)):
             b = wx.Button(sb, label=label, size=(-1, 22), style=wx.BU_EXACTFIT)
-            b.Bind(wx.EVT_BUTTON, lambda _e, vals=zvals: self._set_zones(vals))
+            b.Bind(wx.EVT_BUTTON, lambda _e, v=on: self._set_zones(range(16), v))
             z_btns.Add(b, 0, wx.RIGHT, 3)
+            self._zone_heads.append((b, ()))
         zone_box.Add(z_btns, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 4)
-        bot_row.Add(zone_box, 1, wx.EXPAND | wx.RIGHT, 8)
+        pane.GetSizer().Add(zone_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+        self._sync_zone_heads()
 
-        ws_col = wx.BoxSizer(wx.VERTICAL)
+        bot_row = wx.BoxSizer(wx.HORIZONTAL)
         wealth_box = _group(pane, LEXT21GroupWealth, "0x88EDC795")
         sb = wealth_box.GetStaticBox()
         w_row = wx.BoxSizer(wx.HORIZONTAL)
@@ -272,7 +305,7 @@ class T21PropertiesDialog(sc.SizedDialog):
             self.wealth_checks[w] = cb
             w_row.Add(cb, 0, wx.RIGHT, 10)
         wealth_box.Add(w_row, 0, wx.ALL, 4)
-        ws_col.Add(wealth_box, 0, wx.EXPAND | wx.BOTTOM, 6)
+        bot_row.Add(wealth_box, 1, wx.EXPAND | wx.RIGHT, 8)
 
         slope_box = _group(pane, LEXT21GroupSlope, "0xAA120972, 0xAA120973")
         sb = slope_box.GetStaticBox()
@@ -290,14 +323,14 @@ class T21PropertiesDialog(sc.SizedDialog):
         self.max_slope_ctrl.SetDigits(1)
         s_row.Add(self.max_slope_ctrl, 0)
         slope_box.Add(s_row, 0, wx.ALL, 4)
-        ws_col.Add(slope_box, 0, wx.EXPAND)
-        bot_row.Add(ws_col, 1, wx.EXPAND)
+        bot_row.Add(slope_box, 1, wx.EXPAND)
         pane.GetSizer().Add(bot_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
 
         if self.read_only:
-            for ctrl in (self.name_ctrl, self.size_choice, self.pattern_grid, self.zone_list, self.slope_cb,
+            for ctrl in (self.name_ctrl, self.size_choice, self.pattern_grid, self.slope_cb,
                          *self.tile_buttons, *self.rot_checks, *self.flip_radios.values(),
-                         *self.wealth_checks.values()):
+                         *self.wealth_checks.values(), *self.zone_checks.values(),
+                         *(h for h, _zones in self._zone_heads)):
                 ctrl.Enable(False)
 
         self.SetButtonSizer(dialog_button_sizer(self, wx.CANCEL if self.read_only else (wx.OK | wx.CANCEL)))
@@ -395,10 +428,22 @@ class T21PropertiesDialog(sc.SizedDialog):
 
     # Other rules
 
-    def _set_zones(self, vals) -> None:
-        target = set(vals)
+    def _set_zones(self, zones, on: bool, keep_others: bool = False) -> None:
         for z in range(16):
-            self.zone_list.Check(z, z in target)
+            if z in zones:
+                self.zone_checks[z].SetValue(on)
+            elif not keep_others:
+                self.zone_checks[z].SetValue(False)
+        self._sync_zone_heads()
+
+    def _sync_zone_heads(self) -> None:
+        for head, zones in self._zone_heads:
+            if not zones:
+                continue
+            n = sum(self.zone_checks[z].IsChecked() for z in zones)
+            head.Set3StateValue(
+                wx.CHK_CHECKED if n == len(zones) else wx.CHK_UNCHECKED if n == 0 else wx.CHK_UNDETERMINED
+            )
 
     def _on_grid_size_change(self, _evt) -> None:
         self.pattern_grid.set_grid_size(self.size_choice.GetSelection() + 1)
@@ -434,7 +479,7 @@ class T21PropertiesDialog(sc.SizedDialog):
             has_pattern_size_prop=(grid_size != 4 or self.cfg.has_pattern_size_prop),
             rotations=rot_mask,
             flips=flip_val,
-            zones=tuple(z for z in range(16) if self.zone_list.IsChecked(z)),
+            zones=tuple(z for z in range(16) if self.zone_checks[z].IsChecked()),
             wealths=tuple(w for w in range(4) if self.wealth_checks[w].IsChecked()),
             min_slope=float(self.min_slope_ctrl.GetValue()),
             max_slope=float(self.max_slope_ctrl.GetValue()),
