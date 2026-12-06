@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Tuple
 
 from PIL import Image, ImageDraw
 
-from . import FSHConverter
+from . import QFS, FSHConverter
 from .SC4Data import RKT4, first_rkt
 from .SC4DatTools import SC4Entry, SC4Exemplar, snapshot_entry_content
 from .SC4PathReader import SC4PATH_GIDS, SC4PATH_TYPE, SC4PathParseError, parse_sc4path
@@ -76,6 +76,41 @@ class BrowseableNetworkTile:
     t21_count: int
     source_file: str
     variations: Tuple[int, ...]
+
+
+def _fsh_widths(entries) -> Dict[int, Optional[int]]:
+    """Width of the first bitmap of each FSH entry, keyed by instance ID. One file open per file."""
+    by_file: Dict[str, list] = {}
+    for entry in entries:
+        by_file.setdefault(entry.fileName, []).append(entry)
+    widths: Dict[int, Optional[int]] = {}
+    for file_name, group in by_file.items():
+        try:
+            fh = open(file_name, "rb")
+        except OSError:
+            fh = None
+        try:
+            for entry in sorted(group, key=lambda e: e.initialFileLocation):
+                width = None
+                try:
+                    if fh is None or (entry.rawContent is not None and entry.content is not None):
+                        data = snapshot_entry_content(entry)
+                    else:
+                        fh.seek(entry.initialFileLocation)
+                        data = fh.read(entry.filesize)
+                        if data[4:6] == b"\x10\xfb":
+                            # The first bitmap header follows the directory. Decode only up to its width.
+                            head = QFS.decode_head(data[4:], 24)
+                            data = QFS.decode_head(data[4:], struct.unpack_from("<I", head, 20)[0] + 8)
+                    if data and data[:4] == b"SHPI":
+                        width = struct.unpack_from("<H", data, struct.unpack_from("<I", data, 20)[0] + 4)[0]
+                except (struct.error, TypeError, OSError):
+                    pass
+                widths[entry.tgi[2]] = width
+        finally:
+            if fh is not None:
+                fh.close()
+    return widths
 
 
 class NetworkTileResolver:
@@ -377,16 +412,27 @@ class NetworkTileResolver:
             t21_index = getattr(self.virtual_dat, "t21TileIndex", {}) or {}
             bases: Dict[int, Dict[str, object]] = {}
 
+            # A tile has five zoom textures at +0..+4, and the texture grows with the zoom (8 px, 16 px, ...).
+            # BAT, prop and automata textures share the FSH group, but most have one entry or a fixed size.
+            # A tile ID can end in 0, 5 or A.
+            fsh = self._fsh_net
+            runs = [iid for iid in sorted(fsh) if all((iid + z) in fsh for z in range(1, 5))]
+            widths = _fsh_widths({fsh[i + z] for i in runs for z in (0, 1)})
             raw_bases = {}
-            for iid, entry in self._fsh_net.items():
-                base_z = iid & 0xFFFFFFF0
-                if base_z not in raw_bases:
-                    raw_bases[base_z] = entry
+            covered = -1
+            for iid in runs:
+                w0, w1 = widths.get(iid), widths.get(iid + 1)
+                if iid > covered and (w0 is None or w1 is None or w0 < w1):
+                    raw_bases[iid] = fsh[iid]
+                    covered = iid + 4
+            for tid in t21_index:
+                if tid in fsh and tid not in raw_bases:
+                    raw_bases[tid] = fsh[tid]
 
             for base_z, entry in raw_bases.items():
-                root_var0 = base_z & 0xFFFFFF80
+                root_var0 = base_z & ~0x70
                 var_slot = (base_z >> 4) & 0x7
-                if var_slot != 0 and root_var0 in raw_bases:
+                if var_slot != 0 and root_var0 in raw_bases and base_z not in self._tile_exemplars:
                     canonical = root_var0
                 else:
                     canonical = base_z

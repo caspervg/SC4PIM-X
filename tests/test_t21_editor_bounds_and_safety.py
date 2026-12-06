@@ -180,3 +180,31 @@ def test_model_tile_has_no_wealth_variations():
     assert asset.kind == "s3d"
     assert asset.available_variations == (0,)
     assert asset.best_fsh_entry(variation=1, preferred_zoom=4).tgi[2] == 0x5C572D14
+
+
+def test_tile_picker_lists_only_tiles():
+    vdat = VirtualDat.__new__(VirtualDat)
+    for name, value in (("allEntries", []), ("shadowed", {}), ("shadowed_entries", {}), ("t21TileIndex", {}),
+                        ("t21Descriptors", []), ("t21ShadowedDescriptors", []), ("_networkTileResolver", None),
+                        ("cohorts", []), ("TGIIndex", {})):
+        setattr(vdat, name, value)
+    iids = [0x02000100, 0x02000101]  # BAT textures: no zoom set
+    iids += [0x5D540000 + z for z in range(10)]  # NAM tiles at +0 and +5
+    iids += [0x5D54001A + z for z in range(5)]  # a tile that ends in A
+    iids += [base + z for base in (0x5C572D10, 0x5C572D20) for z in range(5)]  # two model tiles, 0x10 apart
+    width = {0x0AC60410 + z: 256 for z in range(5)}  # a prerendered BAT texture: 256 px at every zoom
+    width.update({0x5D54108F: 256, **{0x5D541090 + z: 8 << z for z in range(5)}})  # a texture before a tile
+    iids += list(width)
+    entries = [SC4Entry(struct.pack("IIIII", FSH_TYPE, NETWORK_FSH_GROUP, i, 0, 0), 0, "a.dat") for i in iids]
+    for entry in entries:
+        if entry.tgi[2] in width:
+            w = width[entry.tgi[2]]
+            entry.content = entry.rawContent = b"SHPI" + struct.pack("<I", 40) + b"\x01\x00\x00\x00G264" + \
+                b"bmp " + struct.pack("<I", 24) + b"\x60\x00\x00\x00" + struct.pack("<HH", w, w)
+    entries += [SC4Entry(struct.pack("IIIII", EXEMPLAR_TYPE_ID, NETWORK_TILE_EXEMPLAR_GROUP, i, 0, 0), 0, "a.dat")
+                for i in (0x5C572D10, 0x5C572D20)]
+    vdat.addEntries(entries, None, False, False)
+
+    tiles = {t.tile_id: t for t in NetworkTileResolver(vdat).list_browseable_tiles()}
+    assert sorted(tiles) == [0x5C572D10, 0x5C572D20, 0x5D540000, 0x5D540005, 0x5D54001A, 0x5D541090]
+    assert tiles[0x5C572D10].variations == (0,)
