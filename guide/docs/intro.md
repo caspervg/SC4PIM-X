@@ -22,6 +22,7 @@ loaded.
 - Manage Submenus DLL menus and patch cohorts.
 - Scan a lot for local dependencies and catalog matches.
 - Create 4-state menu icons from an image, a lot render, or a template.
+- Edit the props of network tiles (T21), and see which T21 the game places on each tile.
 - Convert a paired lot and building to another category.
 
 ## How to Find a Feature
@@ -51,6 +52,17 @@ window, dialog, and control in this program, with a link to its page.
 - [Lot Properties and Transit](./lot-editor/lot-properties-and-transit)
 - [Layers, Lighting and City Context](./lot-editor/preview-and-context)
 - [Keyboard Shortcuts and Controls](./lot-editor/shortcuts)
+
+### Network Lots (T21)
+
+- [Network Lots (T21) Overview](./t21/overview)
+- [How the Game Places T21s](./t21/game-rules)
+- [The T21 Editor](./t21/t21-editor)
+- [T21 Properties](./t21/t21-properties)
+- [T21s per Tile and the Tile Picker](./t21/tiles-and-picks)
+- [New, Copy, Override and Remove](./t21/new-and-copy)
+- [T21 Recipes](./t21/recipes)
+- [Comparison with Jondor's T21 Editor](./t21/jondor-comparison)
 
 ### Tools
 

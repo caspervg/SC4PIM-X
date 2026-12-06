@@ -98,6 +98,22 @@ explains it.
 | Icon maker (picture to four states) | Right-click a ploppable lot, **Change Icon** | [Icon Maker and Templates](../tools/icon-maker) |
 | Icon template editor (styles, presets, layers, text) | **Template…** in New Submenu, or the Icon maker | [Icon Maker and Templates](../tools/icon-maker) |
 
+## Network Lots (T21)
+
+| Feature | How to open it | Page |
+|---|---|---|
+| T21 list, columns, Status, scope filter | Category tree, **Network Lots (T21)** | [Network Lots (T21) Overview](../t21/overview) |
+| Column value filters | Right-click a column header of the Resource List | [Network Lots (T21) Overview](../t21/overview#column-filters) |
+| T21 Editor, T21 toolbar, rotation and flip preview | Right-click the property table of a T21, **Visual T21 Editor** | [The T21 Editor](../t21/t21-editor) |
+| Neighbourhood panel, layouts, Reroll | T21 Editor, right side | [The T21 Editor](../t21/t21-editor#neighbourhood-panel) |
+| Placement pattern panel | T21 Editor, right side | [The T21 Editor](../t21/t21-editor#placement-pattern-panel) |
+| T21 summary, errors and warnings | T21 Editor, inspector | [The T21 Editor](../t21/t21-editor#t21-summary) |
+| T21 Network Lot Properties | **T21 Properties…** on the T21 toolbar or the property table menu | [T21 Properties](../t21/t21-properties) |
+| T21s per Tile, pick odds, pattern cells, errors | **T21 → T21s per Tile…** | [T21s per Tile and the Tile Picker](../t21/tiles-and-picks) |
+| Network Tile Picker | **Change Tile…**, **Add…**, **New T21…** | [T21s per Tile and the Tile Picker](../t21/tiles-and-picks#network-tile-picker) |
+| New T21 | **T21 → New T21…** | [New, Copy, Override and Remove](../t21/new-and-copy#new-t21) |
+| Copy T21: override, variant, remove, complement | **Copy T21…** on the property table menu or in T21s per Tile | [New, Copy, Override and Remove](../t21/new-and-copy#copy-a-t21) |
+
 ## Settings and Files
 
 | Feature | Where it is | Page |

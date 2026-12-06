@@ -38,6 +38,21 @@ const sidebars: SidebarsConfig = {
     },
     {
       type: 'category',
+      label: 'Network Lots (T21)',
+      collapsed: false,
+      items: [
+        't21/overview',
+        't21/game-rules',
+        't21/t21-editor',
+        't21/t21-properties',
+        't21/tiles-and-picks',
+        't21/new-and-copy',
+        't21/recipes',
+        't21/jondor-comparison',
+      ],
+    },
+    {
+      type: 'category',
       label: 'Advanced Tools',
       collapsed: false,
       items: [
