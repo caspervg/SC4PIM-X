@@ -124,6 +124,8 @@ FRAGMENT_SHADER = """
 #version 330 core
 
 uniform sampler2D u_texture;
+uniform sampler2D u_night_texture;
+uniform int u_night;
 uniform vec3 u_global_color;
 uniform vec3 u_ambient_color;
 uniform vec3 u_sun_dir;
@@ -185,6 +187,12 @@ void main(void)
     float unlit = max(u_prelit, u_emissive);
     vec3 lighting = mix(sc4_getmodellight(), vec3(1.0, 1.0, 1.0), unlit);
     out_color = vec4(texel.rgb * lighting, texel.a);
+    // Nightlights: the game's second texture layer in decal mode. It goes over
+    // the lit colour, so lit windows keep full brightness; the day alpha stays.
+    if (u_textured != 0 && u_night != 0) {
+        vec4 night = texture(u_night_texture, v_texcoord);
+        out_color.rgb = mix(out_color.rgb, night.rgb, night.a);
+    }
 }
 """
 
@@ -212,6 +220,8 @@ class SC4LightingProgram:
             raise RuntimeError(glGetProgramInfoLog(self.program))
         self._uniforms = {
             'texture': glGetUniformLocation(self.program, 'u_texture'),
+            'night_texture': glGetUniformLocation(self.program, 'u_night_texture'),
+            'night': glGetUniformLocation(self.program, 'u_night'),
             'global_color': glGetUniformLocation(self.program, 'u_global_color'),
             'ambient_color': glGetUniformLocation(self.program, 'u_ambient_color'),
             'sun_dir': glGetUniformLocation(self.program, 'u_sun_dir'),
@@ -251,6 +261,7 @@ class SC4LightingProgram:
             return
         self._current_lighting = lighting_state
         glUniform1i(self._uniforms['texture'], 0)
+        glUniform1i(self._uniforms['night_texture'], 1)
         self._set_vec3('global_color', lighting_state['global_color'])
         self._set_vec3('ambient_color', lighting_state['ambient_color'])
         self._set_vec3('sun_dir', lighting_state['sun_dir'])
@@ -302,8 +313,9 @@ class SC4LightingProgram:
         glBufferSubData(GL_UNIFORM_BUFFER, 0, mvp_data.nbytes, mvp_data)
 
     def set_material(self, alpha_func=7, alpha_threshold=0.0, textured=True,
-                     emissive=False):
-        state = (int(alpha_func), float(alpha_threshold), 1 if textured else 0, 1.0 if emissive else 0.0)
+                     emissive=False, night=False):
+        state = (int(alpha_func), float(alpha_threshold), 1 if textured else 0, 1.0 if emissive else 0.0,
+                 1 if night else 0)
         if state == self._material_state:
             return
         self._material_state = state
@@ -311,6 +323,7 @@ class SC4LightingProgram:
         glUniform1f(self._uniforms['alpha_threshold'], state[1])
         glUniform1i(self._uniforms['textured'], state[2])
         glUniform1f(self._uniforms['emissive'], state[3])
+        glUniform1i(self._uniforms['night'], state[4])
 
     def _upload_explicit_matrices(self, mvp, normal_matrix=None):
         """Upload caller-computed math matrices (row-major -> transpose=GL_TRUE)."""
@@ -471,7 +484,7 @@ class SC4ShadowProgram:
         glBufferSubData(GL_UNIFORM_BUFFER, 0, mvp_data.nbytes, mvp_data)
 
     def set_material(self, alpha_func=7, alpha_threshold=0.0, textured=True,
-                     emissive=False):
+                     emissive=False, night=False):
         state = (int(alpha_func), float(alpha_threshold), 1 if textured else 0)
         if state == self._material_state:
             return
