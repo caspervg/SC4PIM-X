@@ -55,7 +55,8 @@ Some facts that surprise modders:
 ## The T21 List
 
 Select **Network Lots (T21)** in the category tree. The Resource List then shows one row per
-T21, with the rules split into columns.
+T21, with the main rules in columns. The list has few columns, so that it scrolls fast with the
+thousands of T21s of the NAM. [T21 Properties](./t21-properties) shows all the rules of a T21.
 
 <img src="/SC4PIM-X/img/manual/t21-main-list.png" alt="The main window with the Network Lots (T21) category and the T21 columns" className="manual-screenshot" />
 
@@ -63,20 +64,17 @@ T21, with the rules split into columns.
 |---|---|
 | **Name** | Exemplar Name (`0x00000020`) |
 | **Tile ID** | The first network tile ID of the T21 |
-| **Rot** | The tile rotations where the T21 can appear, for example `0123` or `02` |
-| **Flip** | `Any`, `Flipped` or `Unflipped` |
 | **Zones** | The zones next to the tile. `All` means all 16 zone values. |
 | **Wealth** | The wealth next to the tile. `All` means none, `$`, `$$` and `$$$`. |
-| **Size** | The size of the placement pattern, `1x1` to `4x4` |
-| **Props** | The number of lot objects |
 | **File** | The package that holds the T21 |
-| **Status** | Where the T21 comes from. See below. |
 
 The zone codes are `None`, `R-L`, `R-M`, `R-H` (residential low, medium, high density), `C-L`,
 `C-M`, `C-H` (commercial), `Ag` (agriculture), `I-M`, `I-H` (industry medium and high density),
 `Military`, `Airport`, `Seaport`, `Spaceport`, `Landfill` and `Civic` (plopped buildings).
 
-The **Status** column has one of these values:
+Each T21 has a status that tells where it comes from. The **Status** column of
+[T21s per Tile](./tiles-and-picks) shows it, and the filter text field of the list finds it. The
+status has one of these values:
 
 | Status | Meaning |
 |---|---|

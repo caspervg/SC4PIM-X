@@ -61,3 +61,15 @@ def test_header_label_update_writes_only_the_text():
     # An image field in the mask gives the header an image slot, which hides the text of a narrow column.
     assert [i.mask for i in written] == [wx.LIST_MASK_TEXT] * 2
     assert [i.text for i in written] == ['Name', 'Rot' + LEXColumnFilterMark]
+
+
+def test_t21_list_does_not_fill_the_last_column(monkeypatch):
+    import wx.lib.mixins.listctrl as listmix
+
+    # Each fill is one more full redraw, which is slow with the 15,000 T21s of NAM.
+    calls = []
+    monkeypatch.setattr(listmix.ListCtrlAutoWidthMixin, "_doResize", lambda self: calls.append(self))
+    VirtualListCtrl._doResize(SimpleNamespace(fill_last_column=False))
+    assert calls == []
+    VirtualListCtrl._doResize(SimpleNamespace(fill_last_column=True))
+    assert len(calls) == 1

@@ -2843,6 +2843,8 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
         self.on_filter_change = None
         # Active column layout; FillItemsList* sets the appropriate keys.
         self.columns = ['name', 'file']
+        # False for the T21 list: each fill is one more full redraw.
+        self.fill_last_column = True
         self.sort_col = -1
         self.sort_ascending = True
         odd_background, even_background = alternating_list_colours()
@@ -2863,6 +2865,10 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
         self.Bind(wx.EVT_LIST_COL_CLICK, self.OnListHeaderClick)
         self.Bind(wx.EVT_LIST_COL_RIGHT_CLICK, self.OnListHeaderRightClick)
         return
+
+    def _doResize(self):
+        if self.fill_last_column:
+            listmix.ListCtrlAutoWidthMixin._doResize(self)
 
     def SetThumbnailProvider(self, provider):
         """Show a small thumbnail per row.
@@ -7774,22 +7780,19 @@ class MainFrame(wx.Frame):
                 self.t21ScopeChoice.Show()
                 self.t21ScopeChoice.GetParent().Layout()
             self.listItems.ClearAll()
+            # Few columns: Windows draws every visible cell on each scroll step, and NAM has about 15,000 T21s.
             layout = (
                 ('name', itemColumName, self._resource_name_col_width()),
                 ('tile_id', LEXT21ColTileId, 110),
-                ('rot', LEXT21ColRot, 50),
-                ('flip', LEXT21ColFlip, 75),
                 ('zones', LEXT21ColZones, 160),
                 ('wealth', LEXT21ColWealth, 95),
-                ('size', LEXT21ColSize, 45),
-                ('props', LEXT21ColProps, 60),
                 ('file', itemColumFilename, int(self._mw_settings['ColFile'])),
-                ('status', LEXT21ColStatus, 115),
             )
             for col, (_key, label, width) in enumerate(layout):
                 self.listItems.InsertColumn(col, label)
                 self.listItems.SetColumnWidth(col, width)
             self.listItems.columns = [key for key, _label, _width in layout]
+            self.listItems.fill_last_column = False
             self.listItems.SetColumnLabels([label for _key, label, _width in layout])
             self.listItems.SetThumbnailProvider(None)
             self.OnT21ScopeChange(None)
@@ -7800,6 +7803,7 @@ class MainFrame(wx.Frame):
             self.t21ScopeChoice.Hide()
             self.t21ScopeChoice.GetParent().Layout()
         self.listItems.scope_filter = None
+        self.listItems.fill_last_column = True
         if self.listItems.GetColumnCount() == 4 and self.listItems.columns == ['name', 'tgi', 'file', 'date']:
             self.listItems.DeleteAllItems()
         else:
@@ -7826,6 +7830,7 @@ class MainFrame(wx.Frame):
 
     def FillItemsListModel(self, what):
         self.backupCat = None
+        self.listItems.fill_last_column = True
         self.listItemsCat = what
         if self.listItems.GetColumnCount() == 2:
             self.listItems.DeleteAllItems()
