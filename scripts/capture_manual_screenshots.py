@@ -112,7 +112,6 @@ def _grab_window_pil(win: "wx.TopLevelWindow", app: "wx.App") -> "Image.Image":
         w, h = max(1, rect.width), max(1, rect.height)
         bmp = wx.Bitmap(w, h)
         mem_dc = wx.MemoryDC(bmp)
-        captured = False
         if sys.platform == "win32":
             hwnd = win.GetHandle()
             hdc = mem_dc.GetHandle()
@@ -120,13 +119,11 @@ def _grab_window_pil(win: "wx.TopLevelWindow", app: "wx.App") -> "Image.Image":
             for flags in flags_order:
                 try:
                     if ctypes.windll.user32.PrintWindow(hwnd, hdc, flags):
-                        captured = True
                         break
                 except Exception:
                     pass
-        if not captured:
-            screen_dc = wx.ScreenDC()
-            mem_dc.Blit(0, 0, w, h, screen_dc, rect.x, rect.y)
+        # Without PrintWindow the bitmap stays black, so the scaled screen grab below takes over.
+        # A wx.ScreenDC blit gives an enlarged copy on a scaled display.
         mem_dc.SelectObject(wx.NullBitmap)
         wx_img = bmp.ConvertToImage()
         pil_img = Image.frombytes("RGB", (wx_img.GetWidth(), wx_img.GetHeight()), bytes(wx_img.GetData()))
@@ -137,17 +134,26 @@ def _grab_window_pil(win: "wx.TopLevelWindow", app: "wx.App") -> "Image.Image":
 
     if pil_img is not None and pil_img.convert("L").getextrema()[1] <= 16:
         # PrintWindow gave a black frame (some sized dialogs): fall back to a screen grab.
-        from PIL import ImageGrab
+        from PIL import ImageGrab, ImageStat
 
-        for _ in range(3):
+        # Raise() cannot pull a window in front of another program's window. Without this, the grab copies that window.
+        if sys.platform == "win32":
+            ctypes.windll.user32.SetWindowPos(win.GetHandle(), -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
+        for _ in range(6):
             win.Raise()
             _pump(app, 400)
             rect = win.GetScreenRect()
             try:
-                grabbed = ImageGrab.grab(bbox=(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height))
+                # Window rects are logical pixels. On a scaled display the grab is in physical pixels.
+                screen = ImageGrab.grab()
+                k = screen.width / wx.GetDisplaySize().width
+                box = tuple(round(v * k) for v in (rect.x, rect.y, rect.x + rect.width, rect.y + rect.height))
+                grabbed = screen.crop(box).resize((rect.width, rect.height), Image.LANCZOS)
             except OSError:
                 continue
-            if grabbed.convert("L").getextrema()[1] > 16:
+            # The app runs light, so a dark title bar means the grab copied another window.
+            title = grabbed.convert("L").crop((0, 0, grabbed.width, min(24, grabbed.height)))
+            if grabbed.convert("L").getextrema()[1] > 16 and ImageStat.Stat(title).mean[0] > 120:
                 pil_img = grabbed
                 break
 
@@ -255,7 +261,133 @@ def _pick_sample_lot_and_building(vdat):
     return None, None
 
 
-def capture_all(maxis_dir: Path | None) -> None:
+def _t21(vdat, iid: int):
+    return next(d for d in vdat.t21Descriptors if d.tgi[2] == iid)
+
+
+def _open_t21_editor(frame, vdat, desc, app):
+    frame.nb.AddNewDesc(desc, vdat, False)
+    page = frame.nb.GetPage(frame.nb.GetSelection())
+    page.OnOpenT21Editor(None)
+    le = page.lotEditorWin
+    le.SetSize((1480, 860))
+    le.SetPosition((20, 20))
+    _pump(app, 600)
+    return page, le
+
+
+def _t21_neighbourhood(le, app, layout: int, sides=((6, 3), (6, 3)), origin=(0, 0), zoom2d=None) -> None:
+    le._t21_sim_cb.SetValue(True)
+    le._t21_layout_choice.SetSelection(layout)
+    for (zc, wc), (zone, wealth) in zip(le._t21_side_ctrls, sides):
+        zc.SetSelection(zone)
+        wc.SetSelection(wealth)
+    for sp, val in zip(le._t21_origin_spins, origin):
+        sp.SetValue(val)
+    le._on_t21_sim_change(None)
+    le._sync_t21_bar()
+    le.OnFitView(None)
+    if zoom2d is not None:
+        le.SetZoom(zoom2d, "2d")
+    le.on_draw()
+    _pump(app, 800)
+
+
+def _capture_t21(frame, vdat, app) -> None:
+    """T21 screenshots: Maxis road T21s on tile 0x00004B00 and a stoplight intersection."""
+    from sc4pimx.SC4T21Data import T21_CATEGORY_ID, is_protected_archive
+    from sc4pimx.T21ManagerDlg import COPY_NEW, ConflictInspectorDlg, CopyT21Dlg, NetworkTilePickerDlg
+    from sc4pimx.T21PropertiesDlg import T21PropertiesDialog
+
+    road = 0x00004B00
+    flora = _t21(vdat, 0x6ABECEDA)  # Prop_RoadEvenAll$MH-Niceflora2: C-Med/C-High, $$/$$$
+
+    # Main window with the T21 list.
+    frame.tree.FindCategory(vdat.categories[T21_CATEGORY_ID].Name)
+    _pump(app, 400)
+    rows = frame.listItems.list_datas
+    if flora in rows:
+        i = rows.index(flora)
+        frame.listItems.Select(i)
+        frame.listItems.Focus(i)
+        frame.listItems.EnsureVisible(i)
+    frame.FillPropList(flora, False)
+    _pump(app, 600)
+    _capture_window(frame, OUT_DIR / "t21-main-list.png", app, use_screen_grab=True)
+
+    # Column filter popup of the Zones column.
+    zones_col = frame.listItems.columns.index("zones")
+    frame.listItems.OnListHeaderRightClick(SimpleNamespace(GetColumn=lambda: zones_col))
+    popup = getattr(frame.listItems, "filter_popup", None)
+    if popup:
+        _pump(app, 400)
+        img = _grab_window_pil(popup, app)
+        img.save(OUT_DIR / "t21-column-filter.png", "PNG", optimize=True)
+        print("Captured t21-column-filter.png", flush=True)
+        popup.Dismiss()
+
+    # T21 Editor: commercial $$$ on both sides of a straight road.
+    page, le = _open_t21_editor(frame, vdat, flora, app)
+    _t21_neighbourhood(le, app, layout=1, sides=((6, 3), (6, 3)), zoom2d=4)
+    _capture_window(le, OUT_DIR / "t21-editor.png", app, use_screen_grab=True)
+    _capture_widget(le.t21Bar, OUT_DIR / "t21-editor-toolbar.png", app)
+    _capture_widget(le.t21Panel, OUT_DIR / "t21-editor-panel.png", app)
+    le.selected = []
+    le.UpdateSelectionInspector()
+    _pump(app, 300)
+    _capture_widget(le.inspector, OUT_DIR / "t21-inspector-summary.png", app)
+
+    # Same T21 with residential next to the road: the zone rule keeps it off.
+    _t21_neighbourhood(le, app, layout=1, sides=((1, 1), (1, 1)), zoom2d=4)
+    _capture_window(le, OUT_DIR / "t21-editor-not-placed.png", app, use_screen_grab=True)
+
+    # Block of road tiles: the diagonal pattern.
+    _t21_neighbourhood(le, app, layout=3, sides=((6, 3), (6, 3)), zoom2d=4)
+    _capture_window(le, OUT_DIR / "t21-editor-block.png", app, use_screen_grab=True)
+
+    dlg = T21PropertiesDialog(frame, flora.exemplar, vdat, read_only=False)
+    dlg.SetPosition((80, 60))
+    _capture_window(dlg, OUT_DIR / "t21-properties.png", app)
+    dlg.Destroy()
+    le.Close()
+    _pump(app, 200)
+
+
+    dlg = ConflictInspectorDlg(frame, vdat, initial_tile_id=road,
+                               on_open_t21=lambda d: None, on_copy=lambda d: None)
+    dlg.SetPosition((60, 40))
+    dlg.Show()
+    for i, d in enumerate(dlg._descs):
+        if d is flora:
+            dlg.t21_list.Select(i)
+            dlg.t21_list.EnsureVisible(i)
+            dlg._refresh_pattern()
+    _pump(app, 400)
+    _capture_window(dlg, OUT_DIR / "t21s-per-tile.png", app)
+    dlg.Destroy()
+
+    dlg = NetworkTilePickerDlg(frame, vdat, initial_tile_id=road)
+    dlg.SetPosition((60, 40))
+    dlg.Show()
+    _pump(app, 3000)
+    _capture_window(dlg, OUT_DIR / "t21-tile-picker.png", app)
+    dlg.Destroy()
+
+    plugins = r"C:\Users\Player\Documents\SimCity 4\Plugins"
+    common = dict(src_protected=True, plugins_dir=plugins, suggested_iid=0x5A3C0001,
+                  iid_in_use=lambda iid: False, is_protected=lambda p: is_protected_archive(p, frame.maxisFolder))
+    dlg = CopyT21Dlg(frame, name=flora.name, src_path=flora.fileName, stem="Prop_RoadEvenAll_Niceflora2", **common)
+    dlg.SetPosition((80, 60))
+    _capture_window(dlg, OUT_DIR / "t21-copy.png", app)
+    dlg.Destroy()
+    dlg = CopyT21Dlg(frame, name="T21 0x%08X" % road, src_path="", stem="T21_0x%08X" % road,
+                     modes=(COPY_NEW,), **{**common, "src_protected": False})
+    dlg.SetPosition((80, 60))
+    _capture_window(dlg, OUT_DIR / "t21-new.png", app)
+    dlg.Destroy()
+
+
+def capture_all(maxis_dir: Path | None, t21_only: bool = False) -> None:
     with tempfile.TemporaryDirectory(prefix="sc4pimx_manual_env_") as tmp:
         tmp_path = Path(tmp)
         appdata = tmp_path / "appdata"
@@ -306,6 +438,8 @@ def capture_all(maxis_dir: Path | None) -> None:
         from sc4pimx.SC4SubmenuTreeDlg import SubmenuTreeActions, SubmenuTreeDialog
 
         app = wx.App(False)
+        # The real App sets this in OnInit. Without it, a dark Windows theme gives dark screenshots.
+        app.SetAppearance(wx.App.Appearance.Light)
 
         # Prepare image db directories (normally created in main()).
         from PIL import Image
@@ -368,6 +502,9 @@ def capture_all(maxis_dir: Path | None) -> None:
             _pump(app, 600)
             vdat = frame.virtualDAT
             print(f"Loaded {len(vdat.allEntries)} Maxis entries.", flush=True)
+            if t21_only:
+                _capture_t21(frame, vdat, app)
+                return
             lot_desc, bldg_desc = _pick_sample_lot_and_building(vdat)
             if lot_desc is None or bldg_desc is None:
                 raise RuntimeError("Could not find a Maxis lot + building pair in loaded assets.")
@@ -694,6 +831,8 @@ def capture_all(maxis_dir: Path | None) -> None:
                 _capture_window(curve_dlg, OUT_DIR / "curve-editor.png", app)
                 curve_dlg.Destroy()
 
+            _capture_t21(frame, vdat, app)
+
         app.MainLoop()
         app.Destroy()
 
@@ -701,12 +840,13 @@ def capture_all(maxis_dir: Path | None) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Capture SC4PIM-X manual screenshots using Maxis assets.")
     parser.add_argument("--maxis-dir", default=None, help="Path to SimCity 4 Deluxe installation directory.")
+    parser.add_argument("--t21-only", action="store_true", help="Capture only the T21 screenshots.")
     args = parser.parse_args()
     maxis_dir = _find_maxis_dir(args.maxis_dir)
     if maxis_dir is None:
         raise SystemExit("Could not locate SimCity 4 installation folder. Pass --maxis-dir PATH.")
     print(f"Using Maxis game directory: {maxis_dir}")
-    capture_all(maxis_dir)
+    capture_all(maxis_dir, t21_only=args.t21_only)
 
 
 if __name__ == "__main__":
