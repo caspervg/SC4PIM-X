@@ -116,12 +116,8 @@ from .SC4DataFunctions import (
 from .SC4LETools import *
 from .SC4LightingProfiles import lighting_profile, lighting_profiles
 from .SC4NetworkRules import (
-    RUL0_IID,
-    RUL1_IID,
-    load_rul_text,
+    network_rules,
     next_in_ring,
-    parse_rul0,
-    parse_rul1,
     piece_name,
     place_rule,
     rotated,
@@ -5372,21 +5368,11 @@ class LotEditorWin(wx.Frame):
         return props
 
     def _t21_rules(self):
-        """(RUL0, RUL1, tile id -> RUL0 pieces laying it) of the loaded plugins, parsed once."""
-        rules = getattr(self.virtualDAT, "_t21_network_rules", None)
-        if rules is None:
+        """(RUL0, RUL1, tile ID -> RUL0 pieces that lay it) of the loaded plugins."""
+        if getattr(self.virtualDAT, "_t21_network_rules", None) is None:
             with wx.BusyCursor():
-                t0 = load_rul_text(self.virtualDAT, RUL0_IID)
-                t1 = load_rul_text(self.virtualDAT, RUL1_IID)
-                rul0 = parse_rul0(t0) if t0 else None
-                index = {}
-                for rid, rule in (rul0.rules.items() if rul0 else ()):
-                    if rule.auto_tile_base is not None:
-                        for off, _rf in rule.cells.values():
-                            index.setdefault(rule.auto_tile_base + off, []).append(rid)
-                rules = (rul0, parse_rul1(t1) if t1 else {}, index)
-            self.virtualDAT._t21_network_rules = rules
-        return rules
+                return network_rules(self.virtualDAT)
+        return network_rules(self.virtualDAT)
 
     def _t21_piece_cells(self, rule_id, turns):
         rul0, rul1, _index = self._t21_rules()
@@ -5748,11 +5734,14 @@ class LotEditorWin(wx.Frame):
     def _t21_open_neighbour(self, cell):
         if cell.live:
             return
-        opener = getattr(getattr(self, "descPage", None), "_open_t21_desc_from_inspector", None)
-        if cell.pick is None or opener is None:
-            wx.MessageBox(LEXT21NoT21OnTile % cell.tile, LEXT21EditorTitle, wx.OK | wx.ICON_INFORMATION, self)
-            return
-        opener(cell.pick).t21_adopt_neighbourhood(self, cell)
+        page = getattr(self, "descPage", None)
+        if cell.pick is not None:
+            editor = page._open_t21_desc_from_inspector(cell.pick)
+        else:
+            ask = wx.MessageBox(LEXT21NewForTileMsg % cell.tile, LEXT21EditorTitle, wx.YES_NO | wx.ICON_QUESTION, self)
+            editor = page.parent.parent.new_t21(cell.tile) if ask == wx.YES else None
+        if editor is not None:
+            editor.t21_adopt_neighbourhood(self, cell)
 
     def t21_adopt_neighbourhood(self, other, cell):
         """Show the neighbourhood of editor *other*, centred on its neighbouring *cell*."""

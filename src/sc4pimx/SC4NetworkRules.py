@@ -389,3 +389,40 @@ def load_rul_text(virtual_dat, instance: int) -> Optional[str]:
     entry.read_file(None, True, True)
     content = entry.content
     return content.decode("latin-1") if isinstance(content, (bytes, bytearray)) else content
+
+
+def network_rules(virtual_dat):
+    """(RUL0, RUL1, tile ID -> IDs of the RUL0 pieces that lay it) of the loaded plugins, parsed once."""
+    rules = getattr(virtual_dat, "_t21_network_rules", None)
+    if rules is None:
+        t0 = load_rul_text(virtual_dat, RUL0_IID)
+        t1 = load_rul_text(virtual_dat, RUL1_IID)
+        rul0 = parse_rul0(t0) if t0 else None
+        index: Dict[int, List[int]] = {}
+        for rid, rule in (rul0.rules.items() if rul0 else ()):
+            if rule.auto_tile_base is not None:
+                for off, _rf in rule.cells.values():
+                    index.setdefault(rule.auto_tile_base + off, []).append(rid)
+        rules = (rul0, parse_rul1(t1) if t1 else {}, index)
+        virtual_dat._t21_network_rules = rules
+    return rules
+
+
+def tile_piece_names(virtual_dat) -> Dict[int, List[str]]:
+    """Tile ID -> in-game names of the RUL0 pieces that lay it, read once."""
+    names = getattr(virtual_dat, "_t21_tile_piece_names", None)
+    if names is None:
+        rul0, _rul1, index = network_rules(virtual_dat)
+        by_rule: Dict[int, str] = {}
+        names = {}
+        for tid, rids in index.items():
+            found: List[str] = []
+            for rid in rids:
+                if rid not in by_rule:
+                    text = piece_name(virtual_dat, rul0.rules[rid]) or ""
+                    by_rule[rid] = text.strip().splitlines()[0].strip() if text.strip() else ""
+                if by_rule[rid] and by_rule[rid] not in found:
+                    found.append(by_rule[rid])
+            names[tid] = found
+        virtual_dat._t21_tile_piece_names = names
+    return names

@@ -43,6 +43,7 @@ T21_CATEGORY_ID = 0x7A21C001
 PROP_EXEMPLAR_TYPE = 0x00000010
 PROP_EXEMPLAR_NAME = 0x00000020
 PROP_EXEMPLAR_ID = 0x00000021
+PROP_LOT_CONFIG_VERSION = 0x88EDC789
 PROP_NETWORK_TILE_ID = 0xC9A5A1BE
 PROP_PATTERN = 0x49D55951
 PROP_PATTERN_SIZE = 0xCA81B8D4
@@ -854,7 +855,13 @@ def _clone_exemplar_into_entry(
     skip_cohort_lot_objects: bool = False,
 ) -> Tuple[SC4Entry, SC4Exemplar]:
     """Deep-copy *src_exemplar* into a new SC4Entry targeting *out_path*."""
-    raw = src_exemplar.BinaryRep()
+    entry, ex = _exemplar_entry(src_exemplar.BinaryRep(), tgi, out_path, virtual_dat)
+    if flatten_cohort:
+        _flatten_cohort_props(ex, skip_lot_objects=skip_cohort_lot_objects)
+    return entry, ex
+
+
+def _exemplar_entry(raw: bytes, tgi: Tuple[int, int, int], out_path: str, virtual_dat) -> Tuple[SC4Entry, SC4Exemplar]:
     header = struct.pack("IIIII", tgi[0], tgi[1], tgi[2], 0, len(raw))
     entry = SC4Entry(header, 0, out_path)
     entry.content = raw
@@ -863,8 +870,42 @@ def _clone_exemplar_into_entry(
     entry.bStandard = False
     ex = SC4Exemplar(entry, virtual_dat)
     entry.exemplar = ex
-    if flatten_cohort:
-        _flatten_cohort_props(ex, skip_lot_objects=skip_cohort_lot_objects)
+    return entry, ex
+
+
+def new_t21_config(tile_ids: Sequence[int], name: str) -> T21Config:
+    """Rules of a new T21, as Maxis sets them: every cell, rotation, flip, zone and wealth, slope 0 to 64."""
+    return T21Config(
+        name=name, tile_ids=tuple(tile_ids), pattern=(0x0F,) * 4, pattern_size=4, has_pattern_size_prop=True,
+        rotations=0x0F, flips=FLIP_ANY, zones=tuple(range(16)), wealths=tuple(range(4)),
+        min_slope=0.0, max_slope=64.0, slope_kind="network",
+    )
+
+
+def build_new_t21(
+    tile_ids: Sequence[int],
+    virtual_dat,
+    out_path: str,
+    *,
+    name: str,
+    new_iid: Optional[int] = None,
+    gid: int = T21_GROUP_ID,
+    append_existing: bool = False,
+    maxis_folder: Optional[str] = None,
+) -> Tuple[SC4Entry, SC4Exemplar]:
+    """A T21 without lot objects for *tile_ids*, with the property set of a Maxis T21."""
+    out_iid = int(new_iid) if new_iid is not None else allocate_unique_t21_iid(virtual_dat, gid)
+    tgi = (EXEMPLAR_TYPE_ID, int(gid), out_iid)
+    entry, ex = _exemplar_entry(b"EQZB1###" + struct.pack("IIII", 0, 0, 0, 0), tgi, out_path, virtual_dat)
+    props_def = virtual_dat.properties
+    ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_TYPE], [EXEMPLAR_TYPE_T21]))
+    ex.AddTextProp(CreateAProp(props_def[PROP_LOT_CONFIG_VERSION], [2]))
+    _sync_exemplar_id_prop(ex, out_iid, virtual_dat)
+    apply_t21_config(ex, new_t21_config(tile_ids, name), props_def)
+    ex.Maj()
+    write_t21_entries_to_dat(
+        out_path, [entry], virtual_dat, append_existing=append_existing, maxis_folder=maxis_folder
+    )
     return entry, ex
 
 

@@ -340,6 +340,38 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
         frame.OnT21ScopeChange(True)
         step("global conflict inspector", frame.OnOpenT21ConflictInspector, None)
 
+        def new_t21():
+            from sc4pimx.SC4NetworkRules import tile_piece_names
+
+            names = tile_piece_names(vdat)
+            named = {t: n for t, n in names.items() if n}
+            print("    tiles in RUL0: %d, with piece names: %d, e.g. %s" % (len(names), len(named), list(named.items())[:3]))
+            tile = next(iter(named), 0x00004B00)
+
+            def accept(dlg):
+                dlg.Show()
+                _pump(app, 150)
+                if shots:
+                    _window_pil(dlg).save(shots / "dialog_NewT21.png")
+                dlg.file_picker.SetPath(str(out_dir / "new_t21.dat"))
+                dlg._on_ok(SimpleNamespace(Skip=lambda: None))
+                return wx.ID_OK if dlg.path else wx.ID_CANCEL
+
+            MGR.CopyT21Dlg.ShowModal = accept
+            try:
+                le = frame.new_t21(tile)
+            finally:
+                del MGR.CopyT21Dlg.ShowModal
+            _pump(app, 200)
+            if le is None or not le.is_t21 or le._t21_cfg.zones != tuple(range(16)) or le._t21_tid() != tile:
+                raise RuntimeError("new T21 did not open in the editor")
+            print("    new T21:", le._t21_cfg.name, hex(tile), le.exemplar.entry.fileName)
+            le.Close()
+            _pump(app, 100)
+            frame.nb.CloseCurrentTab()
+
+        step("new T21", new_t21)
+
         if pick:
             hits = sorted((d for d in descs if pick.lower() in os.path.basename(d.fileName).lower()),
                           key=lambda d: -d.prop_count)

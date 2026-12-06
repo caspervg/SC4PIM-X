@@ -12,6 +12,7 @@ import wx
 
 from . import UITheme
 from .SC4LETools import BitmapFromPIL
+from .SC4NetworkRules import tile_piece_names
 from .SC4T21Data import T21Desc, analyze_tile_conflicts, pattern_claims
 from .TablerIcons import dialog_button_sizer
 from .translation import *  # noqa: F401,F403
@@ -292,6 +293,8 @@ COPY_OVERRIDE = "override"
 COPY_VARIANT = "variant"
 COPY_REMOVE = "remove"
 COPY_COMPLEMENT = "complement"
+COPY_NEW = "new"  # not a copy: a T21 without lot objects for one tile
+NEW_ID_MODES = (COPY_VARIANT, COPY_COMPLEMENT, COPY_NEW)
 
 
 def copy_default_path(mode: str, stem: str, src_path: str, src_protected: bool, plugins_dir: str) -> str:
@@ -305,6 +308,7 @@ def copy_default_path(mode: str, stem: str, src_path: str, src_protected: bool, 
         COPY_REMOVE: f"zzz_Remove_{stem}.dat",
         COPY_VARIANT: f"{stem}_Variant.dat",
         COPY_COMPLEMENT: f"{stem}_OtherCells.dat",
+        COPY_NEW: f"{stem}.dat",
     }[mode]
     return os.path.join(folder or "", name)
 
@@ -327,7 +331,8 @@ class CopyT21Dlg(wx.Dialog):
     def __init__(self, parent, *, name: str, src_path: str, src_protected: bool, plugins_dir: str,
                  stem: str, suggested_iid: int, iid_in_use: Callable[[int], bool],
                  is_protected: Callable[[str], bool], modes=(COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE)):
-        super().__init__(parent, wx.ID_ANY, LEXT21CopyTitle % name, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        title = LEXT21NewTitle if COPY_NEW in modes else LEXT21CopyTitle % name
+        super().__init__(parent, wx.ID_ANY, title, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self._src_path = src_path
         self._src_protected = src_protected
         self._plugins_dir = plugins_dir
@@ -339,12 +344,14 @@ class CopyT21Dlg(wx.Dialog):
         self.mode = self._modes[0]
         self.path = ""
         self.iid: Optional[int] = None
+        self.name = name
 
         labels = {
             COPY_OVERRIDE: (LEXT21CopyOverride, LEXT21CopyOverrideHelp),
             COPY_VARIANT: (LEXT21CopyVariant, LEXT21CopyVariantHelp),
             COPY_REMOVE: (LEXT21CopyRemove, LEXT21CopyRemoveHelp),
             COPY_COMPLEMENT: (LEXT21CopyComplement, LEXT21CopyComplementHelp),
+            COPY_NEW: (LEXT21NewT21, LEXT21NewT21Help),
         }
         root = wx.BoxSizer(wx.VERTICAL)
         self._radios = {}
@@ -363,6 +370,11 @@ class CopyT21Dlg(wx.Dialog):
 
         form = wx.FlexGridSizer(cols=2, vgap=6, hgap=8)
         form.AddGrowableCol(1, 1)
+        self.name_ctrl = None
+        if COPY_NEW in self._modes:
+            form.Add(wx.StaticText(self, label=LEXT21NameLabel), 0, wx.ALIGN_CENTER_VERTICAL)
+            self.name_ctrl = wx.TextCtrl(self, value=name)
+            form.Add(self.name_ctrl, 1, wx.EXPAND)
         form.Add(wx.StaticText(self, label=LEXT21CopyFile), 0, wx.ALIGN_CENTER_VERTICAL)
         self.file_picker = wx.FilePickerCtrl(
             self, message=LEXT21CopyFile, wildcard="SC4 DAT files (*.dat)|*.dat",
@@ -387,7 +399,7 @@ class CopyT21Dlg(wx.Dialog):
     def _set_mode(self, mode: str) -> None:
         self.mode = mode
         self._radios[mode].SetValue(True)
-        self.iid_ctrl.Enable(mode in (COPY_VARIANT, COPY_COMPLEMENT))
+        self.iid_ctrl.Enable(mode in NEW_ID_MODES)
         if not self._path_edited:
             path = copy_default_path(mode, self._stem, self._src_path, self._src_protected, self._plugins_dir)
             self.file_picker.SetPath(path)
@@ -405,7 +417,10 @@ class CopyT21Dlg(wx.Dialog):
         path = self.file_picker.GetPath()
         problem = copy_path_problem(self.mode, path, self._src_path, self._is_protected)
         iid = None
-        if problem is None and self.mode in (COPY_VARIANT, COPY_COMPLEMENT):
+        name = self.name_ctrl.GetValue().strip() if self.name_ctrl is not None else self.name
+        if problem is None and not name:
+            problem = LEXT21NewNoName
+        if problem is None and self.mode in NEW_ID_MODES:
             try:
                 iid = int(self.iid_ctrl.GetValue().strip(), 0)
             except ValueError:
@@ -417,7 +432,7 @@ class CopyT21Dlg(wx.Dialog):
         if problem:
             wx.MessageBox(problem, self.GetTitle(), wx.OK | wx.ICON_WARNING, self)
             return
-        self.path, self.iid = path, iid
+        self.path, self.iid, self.name = path, iid, name
         evt.Skip()
 
 
@@ -599,7 +614,7 @@ class NetworkTilePickerDlg(wx.Dialog):
         super().__init__(
             parent,
             wx.ID_ANY,
-            "Network Tile Picker",
+            LEXT21TilePickerTitle,
             size=(760, 560),
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER | wx.MAXIMIZE_BOX,
         )
@@ -607,25 +622,26 @@ class NetworkTilePickerDlg(wx.Dialog):
         self.selected_tile_id: Optional[int] = initial_tile_id
         self._resolver = virtual_dat.GetNetworkTileResolver()
         self._all_tiles = self._resolver.list_browseable_tiles()
+        self._piece_names = None
 
         root = wx.BoxSizer(wx.VERTICAL)
 
         bar = wx.BoxSizer(wx.HORIZONTAL)
         self.search_ctrl = wx.SearchCtrl(self, size=(200, -1))
-        self.search_ctrl.SetDescriptiveText("Hex prefix or .dat...")
+        self.search_ctrl.SetDescriptiveText(LEXT21PickerSearchHint)
         self.search_ctrl.Bind(wx.EVT_TEXT, lambda _e: self._apply_filters())
         bar.Add(self.search_ctrl, 1, wx.RIGHT, 6)
 
-        self.kind_choice = wx.Choice(self, choices=["All Kinds", "FSH Tiles", "S3D Models"])
+        self.kind_choice = wx.Choice(self, choices=list(LEXT21PickerKinds))
         self.kind_choice.SetSelection(0)
         self.kind_choice.Bind(wx.EVT_CHOICE, lambda _e: self._apply_filters())
         bar.Add(self.kind_choice, 0, wx.RIGHT, 6)
 
-        self.path_cb = wx.CheckBox(self, label="Has SC4Path")
+        self.path_cb = wx.CheckBox(self, label=LEXT21PickerHasPath)
         self.path_cb.Bind(wx.EVT_CHECKBOX, lambda _e: self._apply_filters())
         bar.Add(self.path_cb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
 
-        self.t21_cb = wx.CheckBox(self, label="Has T21s")
+        self.t21_cb = wx.CheckBox(self, label=LEXT21PickerHasT21s)
         self.t21_cb.Bind(wx.EVT_CHECKBOX, lambda _e: self._apply_filters())
         bar.Add(self.t21_cb, 0, wx.ALIGN_CENTER_VERTICAL)
 
@@ -660,19 +676,28 @@ class NetworkTilePickerDlg(wx.Dialog):
                 continue
             if query:
                 hex_str = f"0x{item.tile_id:08x}"
-                if query not in hex_str and query not in os.path.basename(item.source_file).lower():
+                if query not in hex_str and query not in os.path.basename(item.source_file).lower() and not any(
+                    query in n.lower() for n in self._names().get(item.tile_id, ())
+                ):
                     continue
             filtered.append(item)
 
         self.grid.set_items(filtered, initial_tile_id=initial_tile_id)
-        self.status_lbl.SetLabel(f"Showing {len(filtered)} of {len(self._all_tiles)} network tiles")
+        self.status_lbl.SetLabel(LEXT21PickerCount % (len(filtered), len(self._all_tiles)))
+
+    def _names(self):
+        """Tile ID -> names of the puzzle pieces that lay it. Read on the first search."""
+        if self._piece_names is None:
+            with wx.BusyCursor():
+                self._piece_names = tile_piece_names(self.virtual_dat)
+        return self._piece_names
 
     def _on_tile_selected(self, item) -> None:
         self.selected_tile_id = item.tile_id
-        self.status_lbl.SetLabel(
-            f"Selected: 0x{item.tile_id:08X} | {item.kind.upper()} | "
-            f"Vars: {item.variations} | T21s: {item.t21_count} | {os.path.basename(item.source_file)}"
-        )
+        names = ", ".join(self._names().get(item.tile_id, ())[:3]) or "-"
+        self.status_lbl.SetLabel(LEXT21PickerSelected % (
+            item.tile_id, names, item.kind.upper(), item.variations, item.t21_count, os.path.basename(item.source_file)
+        ))
 
     def _on_tile_activated(self, item) -> None:
         self.selected_tile_id = item.tile_id

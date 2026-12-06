@@ -60,6 +60,7 @@ from .SC4T21Data import (
     allocate_unique_t21_iid,
     build_cancellation_t21,
     build_complementary_t21,
+    build_new_t21,
     build_override_t21,
     build_variant_t21,
     format_tile_ids,
@@ -769,6 +770,38 @@ def _deduplicate_entries(entries):
             order.append(entry.tgi)
         by_tgi[entry.tgi] = entry
     return [by_tgi[tgi] for tgi in order]
+
+
+def publish_new_t21_entry(nb, virtual_dat, maxis_folder, entry, is_override=False):
+    """Register a new T21 entry, list it, and open it in a tab of *nb*. Returns its descriptor."""
+    tgi = tuple(entry.tgi)
+    if is_override:
+        # The copy wins the TGI: the T21s it replaces move to the shadowed list.
+        superseded = [d for d in list(virtual_dat.t21Descriptors) if d.tgi == tgi]
+        for old_desc in superseded:
+            virtual_dat.UnregisterT21Descriptor(old_desc)
+            old_desc.is_shadowed = True
+            virtual_dat.RegisterT21Descriptor(old_desc, shadowed=True)
+        _remove_descriptors_for_tgis(virtual_dat, (tgi,))
+    virtual_dat.addEntries([entry], None, False, False)
+    desc = T21Desc(entry, virtual_dat, maxis_folder=maxis_folder, release_exemplar=False)
+    virtual_dat.RegisterT21Descriptor(desc)
+    t21_cat = virtual_dat.categories.get(T21_CATEGORY_ID)
+    if t21_cat is not None:
+        if is_override:
+            for sh in virtual_dat.t21ShadowedDescriptors:
+                if sh.tgi == tgi and sh not in t21_cat.descriptors:
+                    t21_cat.descriptors.append(sh)
+        if desc not in t21_cat.descriptors:
+            t21_cat.descriptors.append(desc)
+            desc.cats.append(t21_cat.ID)
+    if is_override:
+        nb.RefreshOpenDescriptor(desc, virtual_dat)
+    nb.AddNewDesc(desc, virtual_dat, False)
+    if nb.parent.listItemsCat is t21_cat:
+        nb.parent.FillItemsList(t21_cat)
+    nb.parent.tree.RefreshCounts()
+    return desc
 
 
 def _remove_descriptors_for_tgis(virtual_dat, tgis):
@@ -4966,34 +4999,7 @@ class NoteBookPanel(wx.Panel):
         return frame
 
     def _publish_new_t21_entry(self, entry, is_override=False):
-        tgi = tuple(entry.tgi)
-        if is_override:
-            # The copy wins the TGI: the T21s it replaces move to the shadowed list.
-            superseded = [d for d in list(self.virtual_dat.t21Descriptors) if d.tgi == tgi]
-            for old_desc in superseded:
-                self.virtual_dat.UnregisterT21Descriptor(old_desc)
-                old_desc.is_shadowed = True
-                self.virtual_dat.RegisterT21Descriptor(old_desc, shadowed=True)
-            _remove_descriptors_for_tgis(self.virtual_dat, (tgi,))
-        self.virtual_dat.addEntries([entry], None, False, False)
-        desc = T21Desc(entry, self.virtual_dat, maxis_folder=self._maxis_folder(), release_exemplar=False)
-        self.virtual_dat.RegisterT21Descriptor(desc)
-        t21_cat = self.virtual_dat.categories.get(T21_CATEGORY_ID)
-        if t21_cat is not None:
-            if is_override:
-                for sh in self.virtual_dat.t21ShadowedDescriptors:
-                    if sh.tgi == tgi and sh not in t21_cat.descriptors:
-                        t21_cat.descriptors.append(sh)
-            if desc not in t21_cat.descriptors:
-                t21_cat.descriptors.append(desc)
-                desc.cats.append(t21_cat.ID)
-        if is_override:
-            self.parent.RefreshOpenDescriptor(desc, self.virtual_dat)
-        self.parent.AddNewDesc(desc, self.virtual_dat, False)
-        if self.parent.parent.listItemsCat is t21_cat:
-            self.parent.parent.FillItemsList(t21_cat)
-        self.parent.parent.tree.RefreshCounts()
-        return desc
+        return publish_new_t21_entry(self.parent, self.virtual_dat, self._maxis_folder(), entry, is_override)
 
     def copy_t21(self, desc, modes=None):
         """Ask how to copy *desc*, write the copy, and open it. Returns the new descriptor or None."""
@@ -6310,6 +6316,7 @@ class MainFrame(wx.Frame):
         self.submenuTreeMenuItem = submenuMenu.Append(wx.ID_ANY, LEXSubmenuTreeMenuItem)
         menuBar.Append(submenuMenu, LEXSubmenuMenuTitle)
         t21Menu = wx.Menu()
+        self.t21NewMenuItem = t21Menu.Append(wx.ID_ANY, LEXT21NewMenuItem)
         self.t21ConflictInspectorMenuItem = t21Menu.Append(wx.ID_ANY, LEXT21TilesMenuItem)
         menuBar.Append(t21Menu, LEXT21MenuTitle)
         helpMenu = wx.Menu()
@@ -6327,6 +6334,7 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_MENU, self.OnBatchEditSubmenuExemplars, self.exemplarBatchMenuItem)
         self.Bind(wx.EVT_MENU, self.OnPatchIntoSubmenu, self.patchSubmenuMenuItem)
         self.Bind(wx.EVT_MENU, self.OnOpenT21ConflictInspector, self.t21ConflictInspectorMenuItem)
+        self.Bind(wx.EVT_MENU, lambda _e: self.new_t21(), self.t21NewMenuItem)
         # Every one of these reads the plugins index, so they stay off until
         # the scan has finished (see _set_core_ready).
         self._set_submenu_tools_enabled(False)
@@ -7394,8 +7402,55 @@ class MainFrame(wx.Frame):
     def _set_submenu_tools_enabled(self, enabled):
         for item in (self.submenuTreeMenuItem, self.newSubmenuMenuItem,
                      self.exemplarBatchMenuItem, self.patchSubmenuMenuItem,
-                     self.t21ConflictInspectorMenuItem):
+                     self.t21ConflictInspectorMenuItem, self.t21NewMenuItem):
             item.Enable(enabled)
+
+    def new_t21(self, tile_id=None):
+        """Ask for a tile, a name and a file, write a new T21 there, and open it in the T21 Editor.
+        Returns the editor or None."""
+        from .T21ManagerDlg import COPY_NEW, CopyT21Dlg, NetworkTilePickerDlg
+
+        vdat = self.virtualDAT
+        if tile_id is None:
+            dlg = NetworkTilePickerDlg(self, vdat)
+            try:
+                if dlg.ShowModal() != wx.ID_OK or dlg.selected_tile_id is None:
+                    return None
+                tile_id = dlg.selected_tile_id
+            finally:
+                dlg.Destroy()
+        # Piece LTEXTs are often hover sentences, so they make poor default names.
+        default_name = "T21 0x%08X" % tile_id
+        maxis = getattr(self, 'maxisFolder', None)
+        dlg = CopyT21Dlg(
+            self,
+            name=default_name,
+            src_path="",
+            src_protected=False,
+            plugins_dir=getattr(self, 'rootFolder', '') or os.getcwd(),
+            stem=_safe_conversion_file_stem(default_name),
+            suggested_iid=allocate_unique_t21_iid(vdat, T21_GROUP_ID),
+            iid_in_use=lambda iid: (EXEMPLAR_TYPE_ID, T21_GROUP_ID, iid) in vdat.TGIIndex,
+            is_protected=lambda path: is_protected_archive(path, maxis),
+            modes=(COPY_NEW,),
+        )
+        try:
+            if dlg.ShowModal() != wx.ID_OK:
+                return None
+            path, iid, name = dlg.path, dlg.iid, dlg.name
+        finally:
+            dlg.Destroy()
+        try:
+            entry, _ex = build_new_t21([tile_id], vdat, path, name=name, new_iid=iid,
+                                       append_existing=os.path.exists(path), maxis_folder=maxis)
+        except Exception as exc:
+            logger.exception('Writing a new T21 to %s failed', path)
+            wx.MessageBox(str(exc), LEXT21NewTitle, wx.OK | wx.ICON_ERROR, self)
+            return None
+        publish_new_t21_entry(self.nb, vdat, maxis, entry)
+        page = self.nb.GetPage(self.nb.GetSelection())
+        page.OnOpenT21Editor(None)
+        return page.lotEditorWin
 
     def OnOpenT21ConflictInspector(self, _event):
         from .T21ManagerDlg import ConflictInspectorDlg

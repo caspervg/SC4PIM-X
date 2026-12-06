@@ -29,6 +29,7 @@ from sc4pimx.SC4T21Data import (
     analyze_tile_conflicts,
     build_cancellation_t21,
     build_complementary_t21,
+    build_new_t21,
     build_override_t21,
     build_variant_t21,
     parse_t21_config,
@@ -334,3 +335,19 @@ def test_tile_rows_list_every_tile_with_odds_errors_and_search_text():
     assert [r.tile_id for r in filter_tile_rows(all_rows, "", TILE_FILTER_SHARED)] == [0x4B00]
     assert [r.tile_id for r in filter_tile_rows(all_rows, "trees", TILE_FILTER_ALL)] == [0x4B00]
     assert [r.tile_id for r in filter_tile_rows(all_rows, "5700", TILE_FILTER_ALL)] == [0x5700]
+
+
+def test_new_t21_has_the_property_set_of_a_maxis_t21(tmp_path):
+    # Property IDs of AvenueRC$$LD_2 (SimCity_1.dat 6534284A-89AC5643-6C3E6FB5) without its lot object.
+    maxis_ids = {0x00000010, 0x00000020, 0x00000021, 0x49D55951, 0x88EDC789, 0x88EDC793, 0x88EDC795,
+                 0xAA120972, 0xAA120973, 0xC9A5A1BE, 0xCA81B8D4, 0xCC3E4755, 0xEC3BD470}
+    vdat = _make_vdat()
+    path = str(tmp_path / "new.dat")
+    entry, ex = build_new_t21((0x5C500000, 0x5C500100), vdat, path, name="Lamps", new_iid=0x5EC40001)
+    assert {p.id for p in ex.props} == maxis_ids
+    assert tuple(entry.tgi) == (EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x5EC40001)
+    assert ex.GetProp(PROP_EXEMPLAR_TYPE) == [EXEMPLAR_TYPE_T21] and ex.GetProp(PROP_EXEMPLAR_ID) == [0x5EC40001]
+    cfg = parse_t21_config(ex)
+    assert cfg.tile_ids == (0x5C500000, 0x5C500100) and cfg.zones == tuple(range(16)) and cfg.wealths == (0, 1, 2, 3)
+    assert t21_problems(cfg) == []
+    assert len(DatFile(path, None, True).entries) == 1
