@@ -36,7 +36,9 @@ from sc4pimx.SC4T21Data import (
     flip_prop_coords,
     invert_pattern,
     parse_t21_config,
+    parse_tile_id_text,
     pattern_cell_active,
+    replace_tile_id,
     set_pattern_cell,
     t21_display_name,
     t21_view_rotation,
@@ -235,6 +237,18 @@ def test_pattern_helpers():
 
     updated = set_pattern_cell((0, 0, 0, 0), 4, 2, 1, True)
     assert updated == (0x00, 0x04, 0x00, 0x00)
+
+
+def test_tile_id_text_reports_bad_tokens_instead_of_writing_zero():
+    assert parse_tile_id_text("0x5004B00, 0x5004B00; 300 ") == ((0x5004B00, 300), [])
+    assert parse_tile_id_text("0x5004B00, abc, 0x1FFFFFFFF") == ((0x5004B00,), ["abc", "0x1FFFFFFFF"])
+    assert parse_tile_id_text("  ") == ((), [])
+
+
+def test_replacing_one_tile_id_keeps_the_others():
+    assert replace_tile_id((0xA, 0xB, 0xC), 0xB, 0xD) == (0xA, 0xD, 0xC)
+    assert replace_tile_id((0xA, 0xB), 0xB, 0xA) == (0xA,)
+    assert replace_tile_id((0xA,), 0xF, 0xD) == (0xD, 0xA)
 
 
 def test_t21_desc_compact_extraction_and_release():

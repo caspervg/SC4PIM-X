@@ -1000,6 +1000,8 @@ LEXT21LayerPaths = "T21 SC4Path lanes"
 LEXT21RotDisallowedTip = "Rotation %d is disallowed by kPropertyID_RotationsAllowed (0xEC3BD470)"
 LEXT21Rkt0Warning = "RKT0 prop ignores tile rotation in-game"
 LEXT21Rkt4FlipWarning = "RKT4 prop on flipped tile requires matching RKT4xm"
+LEXT21BadTileIds = "These tile IDs are not valid: %s\n\nType each ID as hex (0x...) or decimal."
+LEXT21NoTileIds = "Enter at least one tile ID."
 
 [lists]
 # Order must match SC4IconMakerDlg.ICON_STYLES.

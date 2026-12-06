@@ -27,7 +27,9 @@ from .SC4T21Data import (
     normalize_pattern,
     normalize_pattern_size,
     parse_t21_config,
+    parse_tile_id_text,
     pattern_cell_active,
+    replace_tile_id,
     set_pattern_cell,
 )
 from .TablerIcons import dialog_button_sizer
@@ -374,6 +376,7 @@ class T21PropertiesDialog(sc.SizedDialog):
 
         btn_flags = wx.CANCEL if self.read_only else (wx.OK | wx.CANCEL)
         self.SetButtonSizer(dialog_button_sizer(self, btn_flags))
+        self.Bind(wx.EVT_BUTTON, self._on_ok, id=wx.ID_OK)
         self._refresh_tile_preview()
         self.Fit()
         self.SetMinSize(self.GetSize())
@@ -395,19 +398,16 @@ class T21PropertiesDialog(sc.SizedDialog):
         self.pattern_grid.set_grid_size(self.size_choice.GetSelection() + 1)
 
     def _parse_tile_ids(self) -> Tuple[int, ...]:
-        raw = self.tile_ctrl.GetValue().strip()
-        if not raw:
-            return (0,)
-        out = []
-        for token in raw.replace(";", ",").split(","):
-            tok = token.strip()
-            if not tok:
-                continue
-            try:
-                out.append(int(tok, 0) & 0xFFFFFFFF)
-            except ValueError:
-                continue
-        return tuple(out) if out else (0,)
+        return parse_tile_id_text(self.tile_ctrl.GetValue())[0] or (0,)
+
+    def _on_ok(self, evt) -> None:
+        ids, bad = parse_tile_id_text(self.tile_ctrl.GetValue())
+        if bad or not ids:
+            msg = LEXT21BadTileIds % ", ".join(bad) if bad else LEXT21NoTileIds
+            wx.MessageBox(msg, self.GetTitle(), wx.OK | wx.ICON_WARNING, self)
+            self.tile_ctrl.SetFocus()
+            return
+        evt.Skip()
 
     def _on_tile_text_change(self, _evt) -> None:
         self._refresh_tile_preview()
@@ -420,7 +420,9 @@ class T21PropertiesDialog(sc.SizedDialog):
         dlg = NetworkTilePickerDlg(self, self.virtual_dat, initial_tile_id=self._parse_tile_ids()[0])
         try:
             if dlg.ShowModal() == wx.ID_OK and dlg.selected_tile_id is not None:
-                self.tile_ctrl.SetValue("0x%08X" % dlg.selected_tile_id)
+                ids = parse_tile_id_text(self.tile_ctrl.GetValue())[0]
+                ids = replace_tile_id(ids, ids[0], dlg.selected_tile_id) if ids else (dlg.selected_tile_id,)
+                self.tile_ctrl.SetValue(", ".join("0x%08X" % t for t in ids))
                 self._refresh_tile_preview()
         finally:
             dlg.Destroy()

@@ -417,6 +417,30 @@ def format_t21_summary(cfg: T21Config) -> str:
     return f"R:{rot_chars} F:{flip_str} {w_str} {cfg.pattern_size}x{cfg.pattern_size}"
 
 
+def parse_tile_id_text(text: str) -> Tuple[Tuple[int, ...], List[str]]:
+    """Tile IDs typed as hex or decimal, separated by commas, semicolons or spaces.
+    Returns (ids, tokens that are not a 32-bit number)."""
+    ids: List[int] = []
+    bad: List[str] = []
+    for token in text.replace(";", ",").replace(",", " ").split():
+        try:
+            value = int(token, 0)
+        except ValueError:
+            bad.append(token)
+            continue
+        if not 0 <= value <= 0xFFFFFFFF:
+            bad.append(token)
+        elif value not in ids:
+            ids.append(value)
+    return tuple(ids), bad
+
+
+def replace_tile_id(tile_ids: Sequence[int], old: int, new: int) -> Tuple[int, ...]:
+    """*tile_ids* with *old* replaced by *new* in place; the other IDs stay."""
+    out = [new if t == old else t for t in tile_ids] if old in tile_ids else [new, *tile_ids]
+    return tuple(dict.fromkeys(out))
+
+
 def format_tile_ids(tile_ids: Sequence[int]) -> str:
     """Format single or multi-value tile IDs cleanly."""
     if not tile_ids:

@@ -152,6 +152,7 @@ from .SC4T21Data import (
     parse_t21_config,
     pattern_cell_active,
     pick_odds,
+    replace_tile_id,
     t21_display_name,
     t21_problems,
     t21_view_rotation,
@@ -5574,9 +5575,8 @@ class LotEditorWin(wx.Frame):
             if dlg.ShowModal() == wx.ID_OK and dlg.selected_tile_id is not None:
                 from .SC4T21Data import PROP_NETWORK_TILE_ID
 
-                self.exemplar.AddTextProp(
-                    CreateAProp(self.virtualDAT.properties[PROP_NETWORK_TILE_ID], [dlg.selected_tile_id])
-                )
+                ids = replace_tile_id(self._t21_cfg.tile_ids, tid, dlg.selected_tile_id)
+                self.exemplar.AddTextProp(CreateAProp(self.virtualDAT.properties[PROP_NETWORK_TILE_ID], list(ids)))
                 self.exemplar.modified = True
                 self._t21_cfg = parse_t21_config(self.exemplar)
                 self._load_t21_backdrop()
