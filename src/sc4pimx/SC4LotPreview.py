@@ -64,6 +64,7 @@ from . import FSHConverter, SC4IconMakerDlg, SC4Matrix, UITheme, treeDnD
 from .ATCReader import ATC
 from .config import load_lot_editor, save_lot_editor
 from .LotTextures import PREVIEW_ZOOM, load_lot_texture
+from .NetworkTileResolver import RAIL_TILE_EXEMPLAR_GROUP
 from .paths import background_path
 from .S3DShaders import (
     DAY_PRESET,
@@ -156,7 +157,17 @@ from .SC4T21Data import (
     t21_problems,
     t21_view_rotation,
 )
-from .SC4T21Sim import LAYOUTS, build_world, cell_texture_flag, default_layout, view_rotation, view_to_view, why_not
+from .SC4T21Sim import (
+    LAYOUTS,
+    RAIL,
+    build_world,
+    cell_texture_flag,
+    default_layout,
+    under_texture_for,
+    view_rotation,
+    view_to_view,
+    why_not,
+)
 from .SC4TransitLotTools import (
     DEFAULT_TRANSIT_SETTINGS,
     TRANSIT_OBJECT_TYPE,
@@ -1146,6 +1157,8 @@ class LotEditorWin(wx.Frame):
         self._t21_tile_flip = False
         self._t21_variation = 0
         self._t21_show_paths = True
+        self._t21_show_sidewalks = True
+        self._t21_under_key = None
         self._t21_tex_keys = set()
         self._t21_sim = False
         self._t21_sim_layout = "run_ns"
@@ -5118,6 +5131,11 @@ class LotEditorWin(wx.Frame):
         self._t21_paths_cb.SetValue(True)
         self._t21_paths_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_overlay_toggle)
         sizer.Add(self._t21_paths_cb, 0, ctr, 14)
+        self._t21_sidewalks_cb = wx.CheckBox(bar, label=LEXT21BarSidewalks)
+        self._t21_sidewalks_cb.SetValue(True)
+        self._t21_sidewalks_cb.SetToolTip(LEXT21BarSidewalksTip)
+        self._t21_sidewalks_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_overlay_toggle)
+        sizer.Add(self._t21_sidewalks_cb, 0, ctr, 14)
 
         self._t21_props_btn = wx.Button(bar, label=LEXT21BarProps, size=(-1, 24))
         self._t21_props_btn.Bind(wx.EVT_BUTTON, self.OnLotProperties)
@@ -5386,6 +5404,7 @@ class LotEditorWin(wx.Frame):
     def _t21_sim_rebuild(self):
         """Lay out the simulated world and resolve the T21 the game picks on each cell."""
         self._t21_sim_cells = []
+        self._t21_under_key = None
         self._t21_sim_zones = []
         self._t21_sim_text = ""
         cfg = self._t21_cfg
@@ -5429,6 +5448,7 @@ class LotEditorWin(wx.Frame):
         world.seed = self._t21_sim_seed
         res = world.resolve(self.virtualDAT, live=(tuple(self.exemplar.entry.tgi), cfg))
         here = res[(0, 0)]
+        self._t21_under_key = self._t21_under_key_for(here, centre)
         if here.variation != self._t21_variation:
             self._t21_variation = here.variation
             asset = self._t21_tile_asset
@@ -5453,6 +5473,7 @@ class LotEditorWin(wx.Frame):
                 tile=c.tile_id, has_pick=r.pick is not None, live=live, pick=r.pick, rotation=c.rotation,
                 flag=cell_texture_flag(cv, c.flipped, v),
                 key=self._t21_fsh_key(c.tile_id, r.variation) if c.tile_id is not None else None,
+                under=self._t21_under_key_for(r, c),
                 model=self._t21_tile_viewer(c.tile_id) if c.tile_id is not None else None,
                 props=None if live or r.pick is None else self._t21_desc_props_for(r.pick),
             ))
@@ -5477,8 +5498,24 @@ class LotEditorWin(wx.Frame):
 
     def _t21_draw_cells(self):
         centre = SimpleNamespace(tx=0, tz=0, centre=True, has_pick=True,
-                                 flag=0x80000000 if self._t21_tile_flip else 0, key=self._t21_tex_key)
+                                 flag=0x80000000 if self._t21_tile_flip else 0, key=self._t21_tex_key,
+                                 under=self._t21_under_key)
         return [centre] + self._t21_sim_cells
+
+    def _t21_under_key_for(self, result, cell):
+        """GL key of the sidewalk texture the game draws under the flat tile of *cell*, or None."""
+        if cell.tile_id is None:
+            return None
+        asset = self.virtualDAT.GetNetworkTileResolver().resolve(cell.tile_id)
+        if asset.kind != "fsh":
+            return None
+        if cell.nets:
+            rail_only = RAIL in cell.nets and not set(cell.nets) & {0, 2, 3}  # road, highway, street
+        else:
+            ex = asset.tile_exemplar_entry
+            rail_only = ex is not None and ex.tgi[1] == RAIL_TILE_EXEMPLAR_GROUP
+        tex = under_texture_for(result.zone, result.wealth, rail_only)
+        return self._t21_fsh_key(tex, 0) if tex else None
 
     def _t21_sim_objects(self, c):
         if c.live:
@@ -5534,6 +5571,7 @@ class LotEditorWin(wx.Frame):
         shown = asset.drawn_variation(self._t21_variation) if asset is not None else self._t21_variation
         self._t21_var_choice.SetSelection(variations.index(shown) if shown in variations else wx.NOT_FOUND)
         self._t21_paths_cb.SetValue(bool(self._t21_show_paths))
+        self._t21_sidewalks_cb.SetValue(bool(self._t21_show_sidewalks))
         problems = t21_problems(cfg)
         if problems:
             self._t21_conflicts_btn.SetLabel(LEXT21BarProblems % len(problems))
@@ -5616,6 +5654,7 @@ class LotEditorWin(wx.Frame):
 
     def _on_t21_overlay_toggle(self, _evt):
         self._t21_show_paths = self._t21_paths_cb.IsChecked()
+        self._t21_show_sidewalks = self._t21_sidewalks_cb.IsChecked()
         self._request_draw()
 
     def _on_t21_sim_change(self, _evt):
@@ -5832,6 +5871,8 @@ class LotEditorWin(wx.Frame):
             if c.key is not None:
                 # Neutral backing so semi-transparent ground FSH is readable (not black)
                 primitives.quad(pts, mvp, color=(0.45, 0.50, 0.42, 1.0))
+                if self._t21_show_sidewalks and c.under is not None:
+                    self.DrawQuad(c.tx, c.tz, c.flag, c.under, False)
                 self.DrawQuad(c.tx, c.tz, c.flag, c.key, True, False,
                               tint=(1.0, 1.0, 1.0, 1.0) if c.centre else (0.92, 0.96, 1.0, 0.9))
             else:
@@ -5863,12 +5904,17 @@ class LotEditorWin(wx.Frame):
 
     def _t21_draw_fsh_backdrop_3d(self):
         """Draw T21 network FSH backdrop BEFORE shadows so prop shadows darken the road."""
-        records = [[c.tx, c.tz, c.flag, c.key, 0] for c in self._t21_draw_cells() if c.key is not None]
-        if not records:
+        cells = [c for c in self._t21_draw_cells() if c.key is not None]
+        if not cells:
             return
         glEnable(GL_POLYGON_OFFSET_FILL)
+        # The sidewalk goes behind the tile, which has transparent edges.
+        under = [[c.tx, c.tz, c.flag, c.under, 0] for c in cells if self._t21_show_sidewalks and c.under is not None]
+        if under:
+            glPolygonOffset(2.0, 2.0)
+            self.DrawQuads3D(under, False)
         glPolygonOffset(1.0, 1.0)
-        self.DrawQuads3D(records, True)
+        self.DrawQuads3D([[c.tx, c.tz, c.flag, c.key, 0] for c in cells], True)
         glDisable(GL_POLYGON_OFFSET_FILL)
 
     def _t21_draw_s3d_backdrop_3d(self, rot2D, rotation, rotMapping, assetZoom, viewZoom, model_batches):

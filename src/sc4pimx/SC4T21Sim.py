@@ -10,7 +10,7 @@ import random
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .SC4NetworkRules import AVENUE, BASE_STRAIGHT, PlacedCell
+from .SC4NetworkRules import AVENUE, BASE_STRAIGHT, NET_INDEX, PlacedCell
 from .SC4T21Data import WEALTH_NAMES, ZONE_NAMES, cell_candidates, network_wealth, network_zone, pattern_cell_active
 
 Cell = Tuple[int, int]
@@ -20,6 +20,12 @@ VARIATION = (
     0, 0, 0, 1, 2, 3, 4, 5, 6, 4, 5, 6, 1, 2, 3, 4, 5, 6, 4, 5, 6, 7, 7, 7,
     1, 1, 2, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 7, 7, 7, 1, 1, 1,
 )
+# Sidewalk paving that the game draws under a flat tile, per zone * 4 + wealth (0x100a20490).
+# 1: worn, 2: plain, 3: high wealth, 4: dirt. The FSH instance is 0x08000000 + n * 0x00100000.
+UNDER_TEXTURE = (
+    (0, 1, 2, 3) + (2, 1, 2, 3) * 6 + (4,) * 4 + (2, 1, 2, 2) * 2 + (2, 1, 2, 3) * 4 + (4,) * 4 + (2, 1, 2, 3)
+)
+RAIL = NET_INDEX["rail"]
 EDGES = ((-1, 0), (0, -1), (1, 0), (0, 1))  # W, N, E, S
 DIAGONALS = ((-1, -1), (-1, 1), (1, -1), (1, 1))
 
@@ -38,6 +44,15 @@ def run_majority(values: Sequence[int], size: int) -> int:
 
 def variation_for(zone: int, wealth: int) -> int:
     return VARIATION[(zone & 15) * 3 + (wealth - 1 if wealth else 0)]
+
+
+def under_texture_for(zone: int, wealth: int, rail_only: bool = False) -> int:
+    """FSH instance of the sidewalk texture under a flat tile, or 0 for none.
+    A rail tile without road gets dirt next to any zone."""
+    if rail_only:
+        return 0x08400000 if zone else 0
+    n = UNDER_TEXTURE[(zone & 15) * 4 + (wealth & 3)]
+    return 0x08000000 + n * 0x00100000 if n else 0
 
 
 def lot_to_world(ox: float, oz: float, rot: int, flipped: bool) -> Tuple[float, float]:

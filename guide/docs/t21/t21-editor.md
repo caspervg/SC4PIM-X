@@ -59,6 +59,7 @@ first. See [New, Copy, Override and Remove](./new-and-copy).
 | **Flipped** | Shows the tile flipped (mirrored). The game mirrors the props on a flipped tile. |
 | **Variation:** | Selects the texture variation of the tile. The list has only the variations that the tile has. With the neighbouring tiles on, the zone and wealth select the variation. When the tile does not have that variation, the editor shows variation 0. |
 | **SC4Path** | Shows the paths of the tile: cars, pedestrians and trains. Use the paths to keep props off the lanes. |
+| **Sidewalks** | Shows the sidewalk texture that the game draws under a flat tile. The zone and the wealth next to the tile select it. Shows only when the neighbouring tiles are on. See [Sidewalks](./game-rules#sidewalks). |
 | **T21 Properties…** | Opens [T21 Properties](./t21-properties). |
 | **Picked: 1 of n** | The largest number of T21s that compete with this T21 on one tile. The game then picks this T21 with a chance of 1 in n. Click it to open [T21s per Tile](./tiles-and-picks) for this tile. |
 | **Errors (n)** | Shows in place of **Picked** when the T21 has errors. The tooltip lists them. See [Errors](./tiles-and-picks#errors). |

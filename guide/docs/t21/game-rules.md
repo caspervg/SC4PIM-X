@@ -189,3 +189,25 @@ See [T21 Editor: T21 Summary](./t21-editor#t21-summary) for the warnings.
 The zone and the wealth of a tile also select the texture variation of some network tiles, for
 example the sidewalk style of a road. The [T21 Editor](./t21-editor) uses the same zone and
 wealth to select the variation for its preview.
+
+## Sidewalks
+
+The game draws a sidewalk texture under each flat network tile. The road texture has transparent
+edges, and the sidewalk shows through them. The zone and the wealth of the tile select the
+sidewalk:
+
+| Zone and wealth | Sidewalk texture |
+|---|---|
+| No zone | None |
+| All zones except agriculture and landfill: `$` | `0x08100000`, worn paving |
+| All zones except agriculture and landfill: no wealth or `$$` | `0x08200000`, plain paving |
+| Residential, commercial, the other zones and civic: `$$$` | `0x08300000`, high-wealth paving |
+| Industry: `$$$` | `0x08200000`, plain paving |
+| Agriculture and landfill | `0x08400000`, dirt |
+
+A rail tile without road, highway or street gets dirt next to every zone. A tile with a 3D model
+has no sidewalk texture.
+
+Turn on **Sidewalks** on the T21 toolbar to see the sidewalk in the [T21 Editor](./t21-editor).
+The editor shows it only when the neighbouring tiles are on, because only they give the tile a
+zone.

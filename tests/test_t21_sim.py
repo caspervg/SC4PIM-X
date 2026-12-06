@@ -98,3 +98,18 @@ def test_avenue_run_skips_unzoned_cells_and_no_wealth():
     assert S.run_majority([0, 0, 0, 6], 16) == 6
     assert S.run_majority([2, 1, 1, 2], 16) == 1  # ties go to the lower value
     assert S.run_majority([0, 0], 4) == 0
+
+
+def test_under_texture_follows_the_game_table():
+    under_texture_for = S.under_texture_for
+    assert len(S.UNDER_TEXTURE) == 64
+    assert under_texture_for(0, 0) == 0  # no lot: no sidewalk
+    assert under_texture_for(1, 1) == 0x08100000  # R-L $: worn
+    assert under_texture_for(1, 0) == 0x08200000  # a lot without wealth: plain
+    assert under_texture_for(6, 3) == 0x08300000  # C-H $$$
+    assert under_texture_for(7, 2) == 0x08400000  # agriculture: dirt
+    assert under_texture_for(8, 3) == 0x08200000  # I-M has no high-wealth paving
+    assert under_texture_for(14, 0) == 0x08400000  # landfill: dirt
+    # A rail tile without road gets dirt next to any zone, and nothing next to no zone.
+    assert under_texture_for(6, 3, rail_only=True) == 0x08400000
+    assert under_texture_for(0, 0, rail_only=True) == 0
