@@ -49,6 +49,15 @@ def decode(buffer: bytes) -> bytes | None:
         return None
 
 
+def decode_head(buffer: bytes, nbytes: int) -> bytes | None:
+    """The first *nbytes* of a QFS stream, without decoding the rest."""
+
+    try:
+        return _decode(buffer, nbytes)
+    except Exception:
+        return None
+
+
 def encode(buffer: bytes) -> bytes | None:
     """Compress *buffer* as a QFS / RefPack stream.
 
@@ -64,7 +73,7 @@ def encode(buffer: bytes) -> bytes | None:
         return None
 
 
-def _decode(buffer: bytes) -> bytes | None:
+def _decode(buffer: bytes, stop: int | None = None) -> bytes | None:
     # Decode is a forced-sequential state machine and already O(output size):
     # there is no algorithm/structure to improve, only per-packet constant
     # factors.  Index through ``bytes`` (faster element access in CPython than a
@@ -133,6 +142,8 @@ def _decode(buffer: bytes) -> bytes | None:
             out[out_pos : out_pos + num_literal] = data[p : p + num_literal]
             p += num_literal
             out_pos += num_literal
+            if stop is not None and out_pos >= stop:
+                return bytes(out[:stop])
             continue
 
         if p + num_literal > n:
@@ -158,6 +169,8 @@ def _decode(buffer: bytes) -> bytes | None:
             pattern = bytes(out[src:out_pos])
             out[out_pos : out_pos + copy_len] = (pattern * ((copy_len + copy_offset - 1) // copy_offset))[:copy_len]
         out_pos += copy_len
+        if stop is not None and out_pos >= stop:
+            return bytes(out[:stop])
 
 
 def _encode(buffer: bytes) -> bytes | None:

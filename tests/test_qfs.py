@@ -93,6 +93,15 @@ def test_encode_compresses_repetitive_payload():
     assert len(encoded) < len(payload) // 8
 
 
+def test_decode_head_returns_the_first_bytes():
+    rng = random.Random(7)
+    payload = b"SHPI" + bytes(rng.randrange(4) for _ in range(5000)) + b"Z" * 3000
+    encoded = QFS._encode(payload)
+
+    for nbytes in (1, 24, 40, 4999, len(payload)):
+        assert QFS.decode_head(encoded, nbytes) == payload[:nbytes]
+
+
 def test_seeded_random_round_trips():
     rng = random.Random(0x5C4)
 
