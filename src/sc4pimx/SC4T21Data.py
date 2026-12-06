@@ -107,11 +107,6 @@ WEALTH_NAMES = {
     0x03: "$$$",
 }
 
-PAIR_COMPETES = "COMPETES"
-PAIR_OVERRIDDEN = "OVERRIDDEN"
-PAIR_DISJOINT = "DISJOINT"
-
-
 def is_protected_archive(file_path: Optional[str], maxis_folder: Optional[str] = None) -> bool:
     """True if *file_path* is a read-only Maxis base-game archive."""
     if not file_path:
@@ -236,21 +231,6 @@ def invert_pattern(pattern: Sequence[int], grid_size: int = 4) -> Tuple[int, int
     for r in range(n):
         out[r] = (vals[r] ^ mask) & mask
     return (out[0], out[1], out[2], out[3])
-
-
-def pattern_intersection_cells(
-    pat_a: Sequence[int], size_a: int, pat_b: Sequence[int], size_b: int
-) -> List[Tuple[int, int]]:
-    """Return colliding (gx, gz) cells over lcm(size_a, size_b) x lcm(size_a, size_b)."""
-    na = normalize_pattern_size(size_a)
-    nb = normalize_pattern_size(size_b)
-    period = math.lcm(na, nb)
-    hits: List[Tuple[int, int]] = []
-    for gz in range(period):
-        for gx in range(period):
-            if pattern_cell_active(pat_a, na, gx, gz) and pattern_cell_active(pat_b, nb, gx, gz):
-                hits.append((gx, gz))
-    return hits
 
 
 def flips_to_states(flip_value: int) -> Set[int]:
@@ -710,61 +690,18 @@ def cell_candidates(virtual_dat, piece_id: int, x: int, z: int, zone: int, wealt
 
 
 # ---------------------------------------------------------------------------
-# Conflict & Overlap Inspector Engine
+# Overlap: which T21 the game picks on a tile, and which T21s never appear
 # ---------------------------------------------------------------------------
 
 
 @dataclass
-class ConflictWitness:
-    """Exact intersection witness across all 6 T21 applicability dimensions."""
-
-    zones: Tuple[int, ...]
-    wealths: Tuple[int, ...]
-    rotations: Tuple[int, ...]
-    flips: Tuple[int, ...]
-    slope_range: Tuple[float, float]
-    cells: Tuple[Tuple[int, int], ...]
-
-    def describe(self) -> str:
-        z_str = ", ".join(ZONE_NAMES.get(z, hex(z)) for z in self.zones[:4])
-        if len(self.zones) > 4:
-            z_str += f" (+{len(self.zones) - 4})"
-        w_str = ", ".join(WEALTH_NAMES.get(w, str(w)) for w in self.wealths)
-        r_str = ",".join(str(r) for r in self.rotations)
-        f_names = []
-        if 0 in self.flips:
-            f_names.append("Unflip")
-        if 1 in self.flips:
-            f_names.append("Flip")
-        f_str = "/".join(f_names)
-        s_lo, s_hi = self.slope_range
-        return (
-            f"Zones:[{z_str}] Wealth:[{w_str}] Rot:[{r_str}] "
-            f"Flip:[{f_str}] Slope:[{s_lo:.1f}-{s_hi:.1f}] "
-            f"Cells:{len(self.cells)}"
-        )
-
-
-@dataclass
-class TileConflictPair:
-    """Pairwise comparison result between two T21 descriptors on the same tile_id."""
-
-    tile_id: int
-    left: T21Desc
-    right: T21Desc
-    status: str  # PAIR_COMPETES | PAIR_OVERRIDDEN | PAIR_DISJOINT
-    witness: Optional[ConflictWitness] = None
-
-
-@dataclass
 class TileConflictReport:
-    """Per network tile_id: odds of each T21 and the ones that are broken.
+    """Per network tile ID: odds of each T21 and the ones that are broken.
     Overlap is not a problem: the game picks one of the matching T21s at random."""
 
     tile_id: int
     active: List[T21Desc] = field(default_factory=list)
     shadowed: List[T21Desc] = field(default_factory=list)
-    pairs: List[TileConflictPair] = field(default_factory=list)
     odds: Dict[T21Desc, int] = field(default_factory=dict)
     problems: Dict[T21Desc, List[str]] = field(default_factory=dict)
 
@@ -832,57 +769,10 @@ def pick_odds(descs: Sequence) -> List[int]:
     return [next(it) if good else 0 for good in ok]
 
 
-def compare_t21_pair(tile_id: int, a: T21Desc, b: T21Desc) -> TileConflictPair:
-    """Compare two T21Desc instances sharing *tile_id* across all 6 dimensions."""
-    if a.tgi == b.tgi:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_OVERRIDDEN)
-
-    zones = tuple(sorted(set(a.zones) & set(b.zones)))
-    if not zones:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_DISJOINT)
-
-    wealths = tuple(sorted(set(a.wealths) & set(b.wealths)))
-    if not wealths:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_DISJOINT)
-
-    rot_mask = a.rotations & b.rotations
-    if rot_mask == 0:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_DISJOINT)
-    rotations = tuple(r for r in range(4) if (rot_mask >> r) & 1)
-
-    flips = tuple(sorted(flips_to_states(a.flips) & flips_to_states(b.flips)))
-    if not flips:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_DISJOINT)
-
-    s_lo = max(float(a.min_slope), float(b.min_slope))
-    s_hi = min(float(a.max_slope), float(b.max_slope))
-    if s_lo > s_hi:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_DISJOINT)
-
-    cells = pattern_intersection_cells(a.pattern, a.pattern_size, b.pattern, b.pattern_size)
-    if not cells:
-        return TileConflictPair(tile_id=tile_id, left=a, right=b, status=PAIR_DISJOINT)
-
-    return TileConflictPair(
-        tile_id=tile_id,
-        left=a,
-        right=b,
-        status=PAIR_COMPETES,
-        witness=ConflictWitness(
-            zones=zones,
-            wealths=wealths,
-            rotations=rotations,
-            flips=flips,
-            slope_range=(s_lo, s_hi),
-            cells=tuple(cells),
-        ),
-    )
-
-
 def analyze_tile_conflicts(
     t21_list: Sequence[T21Desc], tile_id: int = 0, shadowed_list: Sequence[T21Desc] = ()
 ) -> TileConflictReport:
-    """Odds, problems and pairwise overlap of all T21s targeting *tile_id*."""
+    """Odds and problems of all T21s for *tile_id*."""
     active = [d for d in t21_list if not d.is_shadowed]
     shadowed = list(shadowed_list) + [d for d in t21_list if d.is_shadowed]
     report = TileConflictReport(tile_id=int(tile_id), active=active, shadowed=shadowed,
@@ -891,44 +781,16 @@ def analyze_tile_conflicts(
         found = t21_problems(d)
         if found:
             report.problems[d] = found
-    for i in range(len(active)):
-        for j in range(i + 1, len(active)):
-            report.pairs.append(compare_t21_pair(int(tile_id), active[i], active[j]))
-    active_by_tgi = {d.tgi: d for d in active}
-    for sh in shadowed:
-        winner = active_by_tgi.get(sh.tgi)
-        if winner is not None and winner is not sh:
-            report.pairs.append(
-                TileConflictPair(tile_id=int(tile_id), left=winner, right=sh, status=PAIR_OVERRIDDEN)
-            )
     return report
 
 
-def compute_pattern_heatmap(
-    t21_list: Sequence[T21Desc],
-    *,
-    zone: Optional[int] = None,
-    wealth: Optional[int] = None,
-    rotation: Optional[int] = None,
-    flipped: Optional[bool] = None,
-    slope: Optional[float] = None,
-    grid_size: int = 4,
-) -> List[List[List[T21Desc]]]:
-    """Return an N×N matrix [gz][gx] of active T21Descs claiming each cell."""
-    n = normalize_pattern_size(grid_size)
-    grid: List[List[List[T21Desc]]] = [[[] for _ in range(n)] for _ in range(n)]
-    for desc in t21_list:
-        if desc.is_shadowed:
-            continue
-        if not desc.matches_scenario(
-            zone=zone, wealth=wealth, rotation=rotation, flipped=flipped, slope=slope
-        ):
-            continue
-        for gz in range(n):
-            for gx in range(n):
-                if pattern_cell_active(desc.pattern, desc.pattern_size, gx, gz):
-                    grid[gz][gx].append(desc)
-    return grid
+def pattern_claims(t21_list: Sequence[T21Desc]) -> List[List[List[T21Desc]]]:
+    """[z][x] lists of the active T21s whose pattern includes each world cell, over one full
+    period: the LCM of the pattern sizes, so 3x3 and 4x4 patterns show a 12x12 grid."""
+    live = [d for d in t21_list if not d.is_shadowed]
+    n = math.lcm(*(normalize_pattern_size(d.pattern_size) for d in live)) if live else 1
+    return [[[d for d in live if pattern_cell_active(d.pattern, d.pattern_size, x, z)] for x in range(n)]
+            for z in range(n)]
 
 
 # ---------------------------------------------------------------------------

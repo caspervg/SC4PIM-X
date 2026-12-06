@@ -1,99 +1,147 @@
-"""T21 Manager dialogs: Conflict Inspector, Bulk Prop Swap, and Lazy Network Tile Picker."""
+"""T21 dialogs: T21s per tile, Copy T21, and the network tile picker."""
 
 from __future__ import annotations
 
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, List, Optional
+from dataclasses import dataclass
+from typing import Callable, Dict, List, Optional
 
 import wx
 
 from . import UITheme
 from .SC4LETools import BitmapFromPIL
-from .SC4T21Data import (
-    PAIR_COMPETES,
-    PAIR_DISJOINT,
-    PAIR_OVERRIDDEN,
-    ZONE_NAMES,
-    T21Desc,
-    analyze_tile_conflicts,
-    compute_pattern_heatmap,
-)
+from .SC4T21Data import T21Desc, analyze_tile_conflicts, pattern_claims
 from .TablerIcons import dialog_button_sizer
 from .translation import *  # noqa: F401,F403
 
 logger = logging.getLogger(__name__)
 
-PAIR_LABELS = {PAIR_COMPETES: "Overlap", PAIR_OVERRIDDEN: "Overridden", PAIR_DISJOINT: "Separate"}
+TILE_FILTER_ALL, TILE_FILTER_ERRORS, TILE_FILTER_SHARED = range(3)
 
 
-# ---------------------------------------------------------------------------
-# Phase 2.3: Conflict & Overlap Inspector Dialog
-# ---------------------------------------------------------------------------
+@dataclass
+class TileRow:
+    tile_id: int
+    t21s: List[T21Desc]
+    max_odds: int
+    errors: int
+    search_text: str
 
 
-class _HeatmapPanel(wx.Panel):
-    """4x4 heatmap of how many T21s claim each cell (the game picks 1 of n)."""
+def build_tile_rows(virtual_dat) -> List[TileRow]:
+    """One row per network tile ID that has T21s, shadowed copies included."""
+    index = getattr(virtual_dat, "t21TileIndex", {}) or {}
+    shadowed: Dict[int, List[T21Desc]] = {}
+    for d in getattr(virtual_dat, "t21ShadowedDescriptors", ()):
+        for tid in d.tile_ids:
+            shadowed.setdefault(tid, []).append(d)
+    rows = []
+    for tid in sorted(set(index) | set(shadowed)):
+        active = list(index.get(tid, ()))
+        report = analyze_tile_conflicts(active, tile_id=tid, shadowed_list=shadowed.get(tid, ()))
+        t21s = report.active + report.shadowed
+        text = " ".join(["0x%08x" % tid] + [f"{d.name} {os.path.basename(d.fileName)}" for d in t21s]).lower()
+        rows.append(TileRow(tid, t21s, report.max_odds, report.problem_count, text))
+    return rows
+
+
+def filter_tile_rows(rows: List[TileRow], query: str, mode: int) -> List[TileRow]:
+    query = query.strip().lower()
+    out = []
+    for row in rows:
+        if mode == TILE_FILTER_ERRORS and not row.errors:
+            continue
+        if mode == TILE_FILTER_SHARED and row.max_odds < 2:
+            continue
+        if query and query not in row.search_text:
+            continue
+        out.append(row)
+    return out
+
+
+class _PatternPanel(wx.Panel):
+    """Pattern cells of the T21s of one tile over one full period: the number is how many include the cell."""
 
     def __init__(self, parent):
-        super().__init__(parent, size=(180, 180))
-        self._grid: List[List[List[T21Desc]]] = [[[] for _ in range(4)] for _ in range(4)]
+        super().__init__(parent, size=(216, 216))
+        self._grid: List[List[List[T21Desc]]] = [[[]]]
+        self._marked: Optional[T21Desc] = None
         self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.Bind(wx.EVT_MOTION, self._on_motion)
 
-    def set_heatmap(self, grid: List[List[List[T21Desc]]]) -> None:
-        self._grid = grid
+    def set_grid(self, grid, marked: Optional[T21Desc] = None) -> None:
+        self._grid = grid or [[[]]]
+        self._marked = marked
         self.Refresh()
+
+    def _cell(self):
+        w, h = self.GetClientSize()
+        n = len(self._grid)
+        return n, max(6, (min(w, h) - 4) // n)
 
     def _on_paint(self, _evt) -> None:
         dc = wx.AutoBufferedPaintDC(self)
-        w, h = self.GetClientSize()
         dc.SetBackground(wx.Brush(self.GetBackgroundColour()))
         dc.Clear()
-        n = max(1, len(self._grid))
-        cell_w = max(16, (w - 8) // n)
-        cell_h = max(16, (h - 8) // n)
-        for gz in range(n):
-            for gx in range(n):
-                descs = self._grid[gz][gx]
-                cnt = len(descs)
-                if cnt == 0:
-                    fill = wx.Colour(110, 115, 125)
-                elif cnt == 1:
-                    fill = wx.Colour(46, 158, 96)
-                else:
-                    fill = wx.Colour(52, 108, 176)
-                x0 = 4 + gx * cell_w
-                y0 = 4 + gz * cell_h
-                dc.SetBrush(wx.Brush(fill))
+        n, size = self._cell()
+        for z in range(n):
+            for x in range(n):
+                descs = self._grid[z][x]
+                count = len(descs)
+                fill = (110, 115, 125) if count == 0 else (46, 158, 96) if count == 1 else (52, 108, 176)
+                dc.SetBrush(wx.Brush(wx.Colour(*fill)))
                 dc.SetPen(wx.Pen(wx.Colour(35, 38, 44), 1))
-                dc.DrawRectangle(x0, y0, cell_w - 2, cell_h - 2)
-                dc.SetTextForeground(wx.Colour(255, 255, 255))
-                txt = str(cnt)
-                tw, th = dc.GetTextExtent(txt)
-                dc.DrawText(txt, x0 + (cell_w - 2 - tw) // 2, y0 + (cell_h - 2 - th) // 2)
+                x0, y0 = 2 + x * size, 2 + z * size
+                dc.DrawRectangle(x0, y0, size - 1, size - 1)
+                if self._marked is not None and self._marked in descs and size >= 10:
+                    dc.SetBrush(wx.TRANSPARENT_BRUSH)
+                    dc.SetPen(wx.Pen(wx.Colour(255, 255, 255), 2))
+                    dc.DrawRectangle(x0 + 3, y0 + 3, size - 7, size - 7)
+                if size >= 16:
+                    txt = str(count)
+                    tw, th = dc.GetTextExtent(txt)
+                    dc.SetTextForeground(wx.Colour(255, 255, 255))
+                    dc.DrawText(txt, x0 + (size - tw) // 2, y0 + (size - th) // 2)
 
     def _on_motion(self, evt) -> None:
-        w, h = self.GetClientSize()
-        n = max(1, len(self._grid))
-        cell_w = max(16, (w - 8) // n)
-        cell_h = max(16, (h - 8) // n)
-        gx = (evt.GetX() - 4) // cell_w
-        gz = (evt.GetY() - 4) // cell_h
-        if 0 <= gx < n and 0 <= gz < n:
-            descs = self._grid[gz][gx]
-            if not descs:
-                tip = f"Cell ({gx}, {gz}): Unclaimed"
-            else:
-                names = "\n".join(f"• {d.name} ({d.status_badge()})" for d in descs[:8])
-                tip = f"Cell ({gx}, {gz}): the game selects 1 of {len(descs)}\n{names}"
-            self.SetToolTip(tip)
+        n, size = self._cell()
+        x, z = (evt.GetX() - 2) // size, (evt.GetY() - 2) // size
+        if 0 <= x < n and 0 <= z < n:
+            descs = self._grid[z][x]
+            names = "\n".join("- " + d.name for d in descs[:12])
+            self.SetToolTip(LEXT21PatternCellTip % (x, z, len(descs)) + ("\n" + names if names else ""))
+
+
+class _TileList(wx.ListCtrl):
+    def __init__(self, parent):
+        super().__init__(parent, style=wx.LC_REPORT | wx.LC_VIRTUAL | wx.LC_SINGLE_SEL)
+        self.rows: List[TileRow] = []
+        for col, (label, width) in enumerate(
+            ((LEXT21ColTileId, 100), (LEXT21ColT21s, 50), (LEXT21ColPicked, 70), (LEXT21ColErrors, 55))
+        ):
+            self.InsertColumn(col, label, width=width)
+
+    def set_rows(self, rows: List[TileRow]) -> None:
+        self.rows = rows
+        self.SetItemCount(len(rows))
+        self.Refresh()
+
+    def OnGetItemText(self, item, col):
+        row = self.rows[item]
+        if col == 0:
+            return "0x%08X" % row.tile_id
+        if col == 1:
+            return str(len(row.t21s))
+        if col == 2:
+            return LEXT21OneOf % row.max_odds if row.max_odds else "-"
+        return str(row.errors) if row.errors else ""
 
 
 class ConflictInspectorDlg(wx.Dialog):
-    """Per Network Tile ID: which T21 the game picks (1 of n) and which T21s are broken."""
+    """T21s per network tile: the odds that the game picks each one, and the ones that never appear."""
 
     def __init__(
         self,
@@ -104,210 +152,132 @@ class ConflictInspectorDlg(wx.Dialog):
         on_open_t21: Optional[Callable[[T21Desc], None]] = None,
         on_copy: Optional[Callable[[T21Desc], object]] = None,
     ):
-        super().__init__(
-            parent,
-            wx.ID_ANY,
-            "T21 Overlap Inspector",
-            size=(920, 620),
-            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER | wx.MAXIMIZE_BOX,
-        )
+        super().__init__(parent, wx.ID_ANY, LEXT21TilesTitle, size=(980, 600),
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER | wx.MAXIMIZE_BOX)
         self.virtual_dat = virtual_dat
         self._on_open_t21 = on_open_t21
         self._on_copy = on_copy
-        self._tile_ids: List[int] = []
-        self._current_descs: List[T21Desc] = []
+        self._rows: List[TileRow] = []
+        self._descs: List[T21Desc] = []
+        self._odds: Dict[T21Desc, int] = {}
+        self._problems: Dict[T21Desc, List[str]] = {}
 
         root = wx.BoxSizer(wx.VERTICAL)
-
-        # Top tile selector bar
         top = wx.BoxSizer(wx.HORIZONTAL)
-        top.Add(wx.StaticText(self, label="Network Tile ID:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-        self.tile_choice = wx.Choice(self, size=(280, -1))
-        self.tile_choice.Bind(wx.EVT_CHOICE, lambda _e: self._load_selected_tile())
-        top.Add(self.tile_choice, 0, wx.RIGHT, 10)
-
-        self.conflicts_only_cb = wx.CheckBox(self, label="Only tiles with errors")
-        self.conflicts_only_cb.SetValue(initial_tile_id is None)
-        self.conflicts_only_cb.Bind(wx.EVT_CHECKBOX, lambda _e: self._populate_tile_choices(initial_tile_id))
-        top.Add(self.conflicts_only_cb, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 12)
-
-        self.summary_lbl = wx.StaticText(self, label="")
+        self.search = wx.SearchCtrl(self, size=(260, -1))
+        self.search.SetDescriptiveText(LEXT21TilesSearchHint)
+        self.search.Bind(wx.EVT_TEXT, lambda _e: self._apply_filter())
+        top.Add(self.search, 0, wx.RIGHT, 8)
+        self.filter_choice = wx.Choice(self, choices=list(LEXT21TilesFilters))
+        self.filter_choice.SetSelection(TILE_FILTER_ALL)
+        self.filter_choice.Bind(wx.EVT_CHOICE, lambda _e: self._apply_filter())
+        top.Add(self.filter_choice, 0, wx.RIGHT, 8)
+        self.summary_lbl = wx.StaticText(self)
         top.Add(self.summary_lbl, 1, wx.ALIGN_CENTER_VERTICAL)
         root.Add(top, 0, wx.EXPAND | wx.ALL, 8)
 
-        # Middle split: T21 list on left, 4x4 heatmap + scenario controls on right
-        mid = wx.BoxSizer(wx.HORIZONTAL)
+        body = wx.BoxSizer(wx.HORIZONTAL)
+        self.tile_list = _TileList(self)
+        self.tile_list.SetMinSize((300, -1))
+        self.tile_list.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda _e: self._load_tile())
+        body.Add(self.tile_list, 0, wx.EXPAND | wx.RIGHT, 8)
 
+        right = wx.BoxSizer(wx.VERTICAL)
         self.t21_list = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
-        self.t21_list.InsertColumn(0, "Name", width=210)
-        self.t21_list.InsertColumn(1, "IID", width=95)
-        self.t21_list.InsertColumn(2, "Rules", width=165)
-        self.t21_list.InsertColumn(3, "Status", width=110)
-        self.t21_list.InsertColumn(4, "Selected", width=70)
-        self.t21_list.InsertColumn(5, "Errors", width=220)
-        self.t21_list.InsertColumn(6, "File", width=160)
-        self.t21_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_activate_t21)
-        mid.Add(self.t21_list, 1, wx.EXPAND | wx.RIGHT, 8)
+        for col, (label, width) in enumerate(
+            ((LEXT21ColName, 220), (LEXT21ColPicked, 70), (LEXT21ColStatus, 110), (LEXT21ColErrors, 200),
+             (LEXT21ColFile, 160))
+        ):
+            self.t21_list.InsertColumn(col, label, width=width)
+        self.t21_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_open)
+        self.t21_list.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda _e: self._refresh_pattern())
+        self.t21_list.Bind(wx.EVT_LIST_ITEM_DESELECTED, lambda _e: self._refresh_pattern())
+        right.Add(self.t21_list, 1, wx.EXPAND)
 
-        heat_box = wx.StaticBoxSizer(wx.VERTICAL, self, "4x4 Cell Claim Heatmap")
-        self.heatmap = _HeatmapPanel(heat_box.GetStaticBox())
-        heat_box.Add(self.heatmap, 0, wx.ALIGN_CENTER | wx.ALL, 4)
+        pat_box = wx.StaticBoxSizer(wx.HORIZONTAL, self, LEXT21PatternBox)
+        self.pattern = _PatternPanel(pat_box.GetStaticBox())
+        pat_box.Add(self.pattern, 0, wx.ALL, 4)
+        help_lbl = wx.StaticText(pat_box.GetStaticBox(), label=LEXT21PatternHelp)
+        help_lbl.Wrap(300)
+        pat_box.Add(help_lbl, 1, wx.ALL, 6)
+        right.Add(pat_box, 0, wx.EXPAND | wx.TOP, 8)
+        body.Add(right, 1, wx.EXPAND)
+        root.Add(body, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
 
-        sc_grid = wx.FlexGridSizer(rows=4, cols=2, vgap=4, hgap=6)
-        sc_grid.Add(wx.StaticText(heat_box.GetStaticBox(), label="Zone:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.sc_zone = wx.Choice(heat_box.GetStaticBox(), choices=["Any"] + [f"0x{z:02X} {ZONE_NAMES[z]}" for z in sorted(ZONE_NAMES)])
-        self.sc_zone.SetSelection(0)
-        self.sc_zone.Bind(wx.EVT_CHOICE, lambda _e: self._refresh_heatmap())
-        sc_grid.Add(self.sc_zone, 1, wx.EXPAND)
-
-        sc_grid.Add(wx.StaticText(heat_box.GetStaticBox(), label="Wealth:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.sc_wealth = wx.Choice(heat_box.GetStaticBox(), choices=["Any", "None", "$", "$$", "$$$"])
-        self.sc_wealth.SetSelection(0)
-        self.sc_wealth.Bind(wx.EVT_CHOICE, lambda _e: self._refresh_heatmap())
-        sc_grid.Add(self.sc_wealth, 1, wx.EXPAND)
-
-        sc_grid.Add(wx.StaticText(heat_box.GetStaticBox(), label="Rotation:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.sc_rot = wx.Choice(heat_box.GetStaticBox(), choices=["Any", "0 (N)", "1 (E)", "2 (S)", "3 (W)"])
-        self.sc_rot.SetSelection(0)
-        self.sc_rot.Bind(wx.EVT_CHOICE, lambda _e: self._refresh_heatmap())
-        sc_grid.Add(self.sc_rot, 1, wx.EXPAND)
-
-        sc_grid.Add(wx.StaticText(heat_box.GetStaticBox(), label="Flip:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.sc_flip = wx.Choice(heat_box.GetStaticBox(), choices=["Any", "Unflipped", "Flipped"])
-        self.sc_flip.SetSelection(0)
-        self.sc_flip.Bind(wx.EVT_CHOICE, lambda _e: self._refresh_heatmap())
-        sc_grid.Add(self.sc_flip, 1, wx.EXPAND)
-
-        heat_box.Add(sc_grid, 0, wx.EXPAND | wx.ALL, 4)
-        mid.Add(heat_box, 0, wx.EXPAND)
-
-        root.Add(mid, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
-
-        # Pairwise conflict table
-        pair_box = wx.StaticBoxSizer(wx.VERTICAL, self, "Pairwise Comparison")
-        self.pair_list = wx.ListCtrl(pair_box.GetStaticBox(), style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
-        self.pair_list.InsertColumn(0, "Status", width=120)
-        self.pair_list.InsertColumn(1, "T21 A", width=180)
-        self.pair_list.InsertColumn(2, "T21 B", width=180)
-        self.pair_list.InsertColumn(3, "Where both apply (the game selects one at random)", width=380)
-        pair_box.Add(self.pair_list, 1, wx.EXPAND | wx.ALL, 4)
-        root.Add(pair_box, 1, wx.EXPAND | wx.ALL, 8)
-
-        # Action bar
         actions = wx.BoxSizer(wx.HORIZONTAL)
-        self.open_btn = wx.Button(self, label="Open in Visual Editor")
-        self.open_btn.Bind(wx.EVT_BUTTON, self._on_activate_t21)
+        self.open_btn = wx.Button(self, label=LEXT21OpenInEditor)
+        self.open_btn.Bind(wx.EVT_BUTTON, self._on_open)
         actions.Add(self.open_btn, 0, wx.RIGHT, 6)
-
         self.copy_btn = wx.Button(self, label=LEXT21CopyMenuItem)
         self.copy_btn.Bind(wx.EVT_BUTTON, self._on_copy_clicked)
-        actions.Add(self.copy_btn, 0, wx.RIGHT, 6)
-
+        actions.Add(self.copy_btn, 0)
         actions.AddStretchSpacer(1)
-        close_btn = wx.Button(self, wx.ID_CLOSE, "Close")
+        close_btn = wx.Button(self, wx.ID_CLOSE)
         close_btn.Bind(wx.EVT_BUTTON, lambda _e: self.EndModal(wx.ID_CLOSE))
         actions.Add(close_btn, 0)
-
-        root.Add(actions, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        root.Add(actions, 0, wx.EXPAND | wx.ALL, 8)
         self.SetSizer(root)
+        self.SetEscapeId(wx.ID_CLOSE)
 
-        self._populate_tile_choices(initial_tile_id)
+        self._reload(initial_tile_id)
         UITheme.apply_app_icon(self)
 
-    def _populate_tile_choices(self, select_tile_id: Optional[int] = None) -> None:
-        index = getattr(self.virtual_dat, "t21TileIndex", {}) or {}
-        only_conflicts = self.conflicts_only_cb.IsChecked()
-        self._tile_ids = []
-        labels = []
-        total_problems = 0
+    def _reload(self, select_tile_id: Optional[int] = None) -> None:
+        with wx.BusyCursor():
+            self._rows = build_tile_rows(self.virtual_dat)
+        errors = sum(r.errors for r in self._rows)
+        self.summary_lbl.SetLabel(LEXT21TilesSummary % (len(self._rows), errors))
+        self._apply_filter(select_tile_id)
 
-        for tid in sorted(index.keys()):
-            descs = index[tid]
-            rep = analyze_tile_conflicts(descs, tile_id=tid)
-            total_problems += rep.problem_count
-            if only_conflicts and rep.problem_count == 0 and tid != select_tile_id:
-                continue
-            self._tile_ids.append(tid)
-            suffix = f"  [{rep.problem_count} error(s)]" if rep.problem_count else ""
-            if rep.max_odds > 1:
-                suffix += f"  [up to 1 of {rep.max_odds}]"
-            labels.append(f"0x{tid:08X} ({len(descs)} T21s){suffix}")
+    def _selected_tile_id(self) -> Optional[int]:
+        idx = self.tile_list.GetFirstSelected()
+        return self.tile_list.rows[idx].tile_id if 0 <= idx < len(self.tile_list.rows) else None
 
-        self.tile_choice.Clear()
-        if labels:
-            self.tile_choice.AppendItems(labels)
-            sel = 0
-            if select_tile_id is not None and select_tile_id in self._tile_ids:
-                sel = self._tile_ids.index(select_tile_id)
-            self.tile_choice.SetSelection(sel)
-        self.summary_lbl.SetLabel(f"Total tile IDs: {len(index)}  |  T21s with errors: {total_problems}")
-        self._load_selected_tile()
+    def _apply_filter(self, select_tile_id: Optional[int] = None) -> None:
+        if select_tile_id is None:
+            select_tile_id = self._selected_tile_id()
+        rows = filter_tile_rows(self._rows, self.search.GetValue(), self.filter_choice.GetSelection())
+        self.tile_list.set_rows(rows)
+        ids = [r.tile_id for r in rows]
+        if rows:
+            idx = ids.index(select_tile_id) if select_tile_id in ids else 0
+            self.tile_list.Select(idx)
+            self.tile_list.Focus(idx)
+            self.tile_list.EnsureVisible(idx)
+        self._load_tile()
+
+    def _load_tile(self) -> None:
+        self.t21_list.DeleteAllItems()
+        idx = self.tile_list.GetFirstSelected()
+        row = self.tile_list.rows[idx] if 0 <= idx < len(self.tile_list.rows) else None
+        self._descs = list(row.t21s) if row else []
+        report = analyze_tile_conflicts([d for d in self._descs if not d.is_shadowed],
+                                        shadowed_list=[d for d in self._descs if d.is_shadowed])
+        self._odds, self._problems = report.odds, report.problems
+        for desc in self._descs:
+            i = self.t21_list.InsertItem(self.t21_list.GetItemCount(), desc.name)
+            n = self._odds.get(desc)
+            self.t21_list.SetItem(i, 1, LEXT21OneOf % n if n else LEXT21Never)
+            self.t21_list.SetItem(i, 2, desc.status_badge())
+            self.t21_list.SetItem(i, 3, ", ".join(self._problems.get(desc, ())))
+            self.t21_list.SetItem(i, 4, os.path.basename(desc.fileName))
+            if desc in self._problems:
+                self.t21_list.SetItemTextColour(i, wx.Colour(220, 65, 65))
+        if self._descs:
+            self.t21_list.Select(0)
+        self._refresh_pattern()
 
     def _selected_t21(self) -> Optional[T21Desc]:
         idx = self.t21_list.GetFirstSelected()
-        if 0 <= idx < len(self._current_descs):
-            return self._current_descs[idx]
-        return None
+        return self._descs[idx] if 0 <= idx < len(self._descs) else None
 
-    def _load_selected_tile(self) -> None:
-        self.t21_list.DeleteAllItems()
-        self.pair_list.DeleteAllItems()
-        self._current_descs = []
+    def _refresh_pattern(self) -> None:
+        self.pattern.set_grid(pattern_claims(self._descs), self._selected_t21())
+        has = self._selected_t21() is not None
+        self.open_btn.Enable(has and self._on_open_t21 is not None)
+        self.copy_btn.Enable(has and self._on_copy is not None)
 
-        sel = self.tile_choice.GetSelection()
-        if sel < 0 or sel >= len(self._tile_ids):
-            self._refresh_heatmap()
-            return
-        tid = self._tile_ids[sel]
-        active = self.virtual_dat.FindT21sByTileId(tid)
-        shadowed = [
-            d for d in getattr(self.virtual_dat, "t21ShadowedDescriptors", ()) if tid in getattr(d, "tile_ids", ())
-        ]
-        self._current_descs = list(active) + list(shadowed)
-        report = analyze_tile_conflicts(active, tile_id=tid, shadowed_list=shadowed)
-
-        for desc in self._current_descs:
-            row = self.t21_list.InsertItem(self.t21_list.GetItemCount(), desc.name)
-            self.t21_list.SetItem(row, 1, "0x%08X" % desc.tgi[2])
-            self.t21_list.SetItem(row, 2, desc.rules_summary())
-            self.t21_list.SetItem(row, 3, desc.status_badge())
-            n = report.odds.get(desc)
-            self.t21_list.SetItem(row, 4, f"1 of {n}" if n else "never")
-            problems = report.problems.get(desc)
-            self.t21_list.SetItem(row, 5, ", ".join(problems or ()))
-            self.t21_list.SetItem(row, 6, os.path.basename(desc.fileName))
-            if problems:
-                self.t21_list.SetItemTextColour(row, wx.Colour(220, 65, 65))
-
-        order = {PAIR_COMPETES: 0, PAIR_OVERRIDDEN: 1, PAIR_DISJOINT: 2}
-        for pair in sorted(report.pairs, key=lambda p: order[p.status]):
-            row = self.pair_list.InsertItem(self.pair_list.GetItemCount(), PAIR_LABELS[pair.status])
-            self.pair_list.SetItem(row, 1, pair.left.name)
-            self.pair_list.SetItem(row, 2, pair.right.name)
-            detail = pair.witness.describe() if pair.witness is not None else (
-                "Exact TGI override (load order)" if pair.status == PAIR_OVERRIDDEN else "Not on the same cell"
-            )
-            self.pair_list.SetItem(row, 3, detail)
-            if pair.status == PAIR_OVERRIDDEN:
-                self.pair_list.SetItemTextColour(row, wx.Colour(220, 65, 65))
-
-        self._refresh_heatmap()
-
-    def _refresh_heatmap(self) -> None:
-        z_sel = self.sc_zone.GetSelection()
-        zone = None if z_sel <= 0 else sorted(ZONE_NAMES)[z_sel - 1]
-        w_sel = self.sc_wealth.GetSelection()
-        wealth = None if w_sel <= 0 else (w_sel - 1)
-        r_sel = self.sc_rot.GetSelection()
-        rot = None if r_sel <= 0 else (r_sel - 1)
-        f_sel = self.sc_flip.GetSelection()
-        flipped = None if f_sel <= 0 else (f_sel == 2)
-        grid = compute_pattern_heatmap(
-            self._current_descs, zone=zone, wealth=wealth, rotation=rot, flipped=flipped, grid_size=4
-        )
-        self.heatmap.set_heatmap(grid)
-
-    def _on_activate_t21(self, _evt) -> None:
+    def _on_open(self, _evt) -> None:
         desc = self._selected_t21()
         if desc is not None and self._on_open_t21 is not None:
             self._on_open_t21(desc)
@@ -315,7 +285,7 @@ class ConflictInspectorDlg(wx.Dialog):
     def _on_copy_clicked(self, _evt) -> None:
         desc = self._selected_t21()
         if desc is not None and self._on_copy is not None and self._on_copy(desc) is not None:
-            self._populate_tile_choices(desc.primary_tile_id)
+            self._reload(self._selected_tile_id())
 
 
 COPY_OVERRIDE = "override"

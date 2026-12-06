@@ -12,9 +12,6 @@ from sc4pimx.SC4T21Data import (
     FLIP_ANY,
     FLIP_FLIPPED_ONLY,
     FLIP_UNFLIPPED_ONLY,
-    PAIR_COMPETES,
-    PAIR_DISJOINT,
-    PAIR_OVERRIDDEN,
     PROP_EXEMPLAR_ID,
     PROP_EXEMPLAR_NAME,
     PROP_EXEMPLAR_TYPE,
@@ -34,9 +31,8 @@ from sc4pimx.SC4T21Data import (
     build_complementary_t21,
     build_override_t21,
     build_variant_t21,
-    compare_t21_pair,
-    compute_pattern_heatmap,
     parse_t21_config,
+    pattern_claims,
     pick_odds,
     t21_problems,
     write_t21_entries_to_dat,
@@ -122,7 +118,7 @@ def _make_vdat():
     return vdat
 
 
-def test_conflict_detection_dimensions_and_lcm():
+def test_odds_follow_every_rule_dimension_and_the_pattern_lcm():
     vdat = _make_vdat()
     _, a = _make_t21(vdat, 0x1001, name="A", pattern=(0x01, 0x02, 0x04, 0x08), flips=FLIP_UNFLIPPED_ONLY, wealths=(1,))
     _, b_comp_pat = _make_t21(vdat, 0x1002, name="B_pat", pattern=(0x0E, 0x0D, 0x0B, 0x07), flips=FLIP_UNFLIPPED_ONLY, wealths=(1,))
@@ -131,36 +127,26 @@ def test_conflict_detection_dimensions_and_lcm():
     _, b_comp_slope = _make_t21(vdat, 0x1005, name="B_slope", pattern=(0x01, 0x02, 0x04, 0x08), flips=FLIP_UNFLIPPED_ONLY, wealths=(1,), min_slope=15.0, max_slope=45.0)
     _, a_flat = _make_t21(vdat, 0x1006, name="A_flat", pattern=(0x01, 0x02, 0x04, 0x08), flips=FLIP_UNFLIPPED_ONLY, wealths=(1,), min_slope=0.0, max_slope=10.0)
     _, b_overlap = _make_t21(vdat, 0x1007, name="B_overlap", pattern=(0x0F, 0x0F, 0x0F, 0x0F), flips=FLIP_ANY, wealths=(1, 2))
-    _, b_same_tgi = _make_t21(vdat, 0x1001, name="A_override", pattern=(0x0F, 0x0F, 0x0F, 0x0F))
 
-    assert compare_t21_pair(0x4B00, a, b_comp_pat).status == PAIR_DISJOINT
-    assert compare_t21_pair(0x4B00, a, b_comp_flip).status == PAIR_DISJOINT
-    assert compare_t21_pair(0x4B00, a, b_comp_wealth).status == PAIR_DISJOINT
-    assert compare_t21_pair(0x4B00, a_flat, b_comp_slope).status == PAIR_DISJOINT
-    assert compare_t21_pair(0x4B00, a, b_same_tgi).status == PAIR_OVERRIDDEN
+    # Each pair differs in one dimension, so the game never has to choose between them.
+    assert pick_odds([a, b_comp_pat]) == [1, 1]
+    assert pick_odds([a, b_comp_flip]) == [1, 1]
+    assert pick_odds([a, b_comp_wealth]) == [1, 1]
+    assert pick_odds([a_flat, b_comp_slope]) == [1, 1]
+    assert pick_odds([a, b_overlap]) == [2, 2]
 
-    hit = compare_t21_pair(0x4B00, a, b_overlap)
-    assert hit.status == PAIR_COMPETES
-    assert hit.witness is not None
-    assert hit.witness.wealths == (1,)
-    assert hit.witness.flips == (0,)
-    assert len(hit.witness.cells) == 4
-
-    # 3x3 vs 4x4 LCM(3, 4) = 12 overlap test
+    # 3x3 vs 4x4: cell (3, 0) is on in both (3 % 3 == 0, bit 3 of a 4x4 row).
     _, p3 = _make_t21(vdat, 0x2001, pattern=(0x01, 0x00, 0x00, 0x00), pattern_size=3)
     _, p4 = _make_t21(vdat, 0x2002, pattern=(0x08, 0x00, 0x00, 0x00), pattern_size=4)
-    # Cell (3, 0): 3 % 3 == 0 (bit 0 active in p3) and 3 % 4 == 3 (bit 3 active in p4)!
-    lcm_hit = compare_t21_pair(0x4B00, p3, p4)
-    assert lcm_hit.status == PAIR_COMPETES
-    assert (3, 0) in lcm_hit.witness.cells
+    assert pick_odds([p3, p4]) == [2, 2]
+    claims = pattern_claims([p3, p4])
+    assert len(claims) == 12 and len(claims[0]) == 12
+    assert claims[0][3] == [p3, p4]
+    assert claims[0][0] == [p3] and claims[0][7] == [p4]
 
-    # Heatmap check
     rep = analyze_tile_conflicts([a, b_overlap], tile_id=0x4B00)
     assert rep.problem_count == 0
     assert rep.odds == {a: 2, b_overlap: 2}
-    hm = compute_pattern_heatmap([a, b_overlap], zone=0, wealth=1, rotation=0, flipped=False, grid_size=4)
-    assert len(hm[0][0]) == 2  # both claim (0, 0)
-    assert len(hm[0][1]) == 1  # only b_overlap claims (1, 0)
 
 
 def test_clone_override_variant_complement_and_cancellation(tmp_path):
@@ -276,13 +262,14 @@ def test_cancellation_and_flatten_cohort_do_not_leak_cohort_props(tmp_path):
     assert can_ex.GetProp(LOT_CONFIG_PROPERTY_FIRST) is None
 
 
-def test_analyze_tile_conflicts_emits_overridden_pairs():
+def test_shadowed_t21_is_reported_as_replaced():
     vdat = _make_vdat()
-    _, winner = _make_t21(vdat, 0x8001, name="Override", file_name="zzz_ov.dat")
-    _, old = _make_t21(vdat, 0x8001, name="Base", file_name="SimCity_1.dat")
+    _, winner = _make_t21(vdat, 0x3001, name="New")
+    _, old = _make_t21(vdat, 0x3001, name="Old", file_name="old.dat")
     old.is_shadowed = True
     rep = analyze_tile_conflicts([winner], tile_id=0x4B00, shadowed_list=[old])
-    assert any(p.status == PAIR_OVERRIDDEN for p in rep.pairs)
+    assert rep.odds == {winner: 1}
+    assert rep.problems == {old: ["a file that loads later has the same TGI"]}
 
 
 def test_pick_odds_counts_the_most_t21s_sharing_a_cell():
@@ -315,3 +302,35 @@ def test_problems_flag_t21s_that_never_appear_or_crash():
     rep = analyze_tile_conflicts([ok, no_zone, masked, empty, size0], tile_id=0x4B00)
     assert rep.problem_count == 4
     assert rep.odds[ok] == 1 and rep.odds[size0] == 0
+
+
+def test_tile_rows_list_every_tile_with_odds_errors_and_search_text():
+    from sc4pimx.T21ManagerDlg import (
+        TILE_FILTER_ALL,
+        TILE_FILTER_ERRORS,
+        TILE_FILTER_SHARED,
+        build_tile_rows,
+        filter_tile_rows,
+    )
+
+    vdat = _make_vdat()
+    _, lamps = _make_t21(vdat, 0xA001, name="Lamps", tile_id=0x4B00, zones=(1,), wealths=(1,))
+    _, trees = _make_t21(vdat, 0xA002, name="Trees", tile_id=0x4B00, zones=(1,), wealths=(1,))
+    _, broken = _make_t21(vdat, 0xA003, name="Broken", tile_id=0x5700, zones=())
+    for d in (lamps, trees, broken):
+        vdat.RegisterT21Descriptor(d)
+    _, old = _make_t21(vdat, 0xA004, name="Old", tile_id=0x6300, file_name="old.dat")
+    old.is_shadowed = True
+    vdat.RegisterT21Descriptor(old, shadowed=True)
+
+    rows = {r.tile_id: r for r in build_tile_rows(vdat)}
+    assert sorted(rows) == [0x4B00, 0x5700, 0x6300]
+    assert rows[0x4B00].max_odds == 2 and rows[0x4B00].errors == 0
+    assert rows[0x5700].errors == 1 and rows[0x6300].errors == 1
+    assert rows[0x6300].t21s == [old]
+
+    all_rows = list(rows.values())
+    assert [r.tile_id for r in filter_tile_rows(all_rows, "", TILE_FILTER_ERRORS)] == [0x5700, 0x6300]
+    assert [r.tile_id for r in filter_tile_rows(all_rows, "", TILE_FILTER_SHARED)] == [0x4B00]
+    assert [r.tile_id for r in filter_tile_rows(all_rows, "trees", TILE_FILTER_ALL)] == [0x4B00]
+    assert [r.tile_id for r in filter_tile_rows(all_rows, "5700", TILE_FILTER_ALL)] == [0x5700]
