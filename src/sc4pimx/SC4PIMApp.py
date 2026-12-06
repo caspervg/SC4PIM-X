@@ -4925,7 +4925,7 @@ class NoteBookPanel(wx.Panel):
     def OnOpenT21Editor(self, event):
         if not self.exemplar.IsT21():
             return
-        frame = LotEditorWin(self, -1, 'T21 Editor - ' + self.descriptor.name, size=(960, 820))
+        frame = LotEditorWin(self, -1, LEXT21EditorTitle + ' - ' + self.descriptor.name, size=(960, 820))
         frame.descPage = self
         frame.Display(self.exemplar, self.virtual_dat)
         frame.Show()
@@ -4958,11 +4958,12 @@ class NoteBookPanel(wx.Panel):
     def _open_t21_desc_from_inspector(self, desc):
         self.parent.AddNewDesc(desc, self.virtual_dat, False)
         page = self.parent.GetPage(self.parent.GetSelection())
-        frame = LotEditorWin(page, -1, 'T21 Editor - ' + desc.name, size=(960, 820))
+        frame = LotEditorWin(page, -1, LEXT21EditorTitle + ' - ' + desc.name, size=(960, 820))
         frame.descPage = page
         frame.Display(desc.exemplar, self.virtual_dat)
         frame.Show()
         page.lotEditorWin = frame
+        return frame
 
     def _publish_new_t21_entry(self, entry, is_override=False):
         tgi = tuple(entry.tgi)
@@ -7402,7 +7403,7 @@ class MainFrame(wx.Frame):
         def _open_desc(desc):
             self.nb.AddNewDesc(desc, self.virtualDAT, False)
             page = self.nb.GetPage(self.nb.GetSelection())
-            frame = LotEditorWin(page, -1, 'T21 Editor - ' + desc.name, size=(960, 820))
+            frame = LotEditorWin(page, -1, LEXT21EditorTitle + ' - ' + desc.name, size=(960, 820))
             frame.descPage = page
             frame.Display(desc.exemplar, self.virtualDAT)
             frame.Show()

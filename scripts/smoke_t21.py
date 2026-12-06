@@ -232,6 +232,26 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
                 print("    sim piece %s:" % le._t21_piece_choice.GetStringSelection(), le._t21_sim_lbl.GetLabel())
 
         step("simulate layouts/pieces", simulate)
+
+        def open_neighbour():
+            # Same as a double-click on a neighbouring tile that shows another T21.
+            le._t21_layout_choice.SetSelection(2)
+            le._on_t21_sim_change(None)
+            cell = next((c for c in le._t21_sim_cells if c.pick is not None and not c.live), None)
+            if cell is None:
+                print("    no neighbour with another T21")
+                return
+            le._t21_open_neighbour(cell)
+            other = le.descPage.parent.GetPage(le.descPage.parent.GetSelection()).lotEditorWin
+            _pump(app, 200)
+            if not (other._t21_sim and other._t21_tid() == cell.tile and other._t21_tile_rot == cell.rotation):
+                raise RuntimeError("neighbour editor did not keep the neighbourhood")
+            print("    opened neighbour:", other._t21_cfg.name, other._t21_sim_text)
+            other.Close()
+            _pump(app, 100)
+            frame.nb.CloseCurrentTab()
+
+        step("open neighbour T21", open_neighbour)
         for var in range(le._t21_var_choice.GetCount()):
             le._t21_var_choice.SetSelection(var)
             le._on_t21_var_change(None)

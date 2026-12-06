@@ -829,6 +829,7 @@ class LotEditorWin(wx.Frame):
         self.LETools = None
         self.glCanvas2D.Bind(wx.EVT_MOTION, self.OnMouseMotion)
         self.glCanvas2D.Bind(wx.EVT_LEFT_DOWN, self.OnMouseDown)
+        self.glCanvas2D.Bind(wx.EVT_LEFT_DCLICK, self._on_t21_dclick)
         self.glCanvas2D.Bind(wx.EVT_LEFT_UP, self.OnMouseUp)
         self.glCanvas2D.Bind(wx.EVT_MOUSEWHEEL, self.OnMouseWheel)
         self.snapSize = 0
@@ -1156,6 +1157,9 @@ class LotEditorWin(wx.Frame):
         self._t21_sim_origin = [0, 0]
         self._t21_sim_seed = 0
         self._t21_sim_piece = None
+        self._t21_sim_anchor = None  # (piece, piece cell) that the edited tile sits on
+        # (tile, rotation, flip, piece anchor, offset): the world of another editor, moved so this tile is at (0, 0)
+        self._t21_sim_base = None
         self._t21_tile_id = None
         self._t21_piece_labels = {}
         self._t21_piece_ids = []
@@ -5415,9 +5419,20 @@ class LotEditorWin(wx.Frame):
             if piece is None:
                 self._t21_sim_text = LEXT21SimNoPiece % self._t21_sim_piece[0]
                 return
-        world = build_world(
-            self._t21_sim_layout, tid, self._t21_tile_rot, self._t21_tile_flip, *self._t21_sim_sides, piece_cells=piece
+        anchor = self._t21_sim_anchor
+        base = self._t21_sim_base or (
+            tid, self._t21_tile_rot, self._t21_tile_flip,
+            anchor[1] if anchor and anchor[0] == self._t21_sim_piece else None, (0, 0),
         )
+        world = build_world(self._t21_sim_layout, base[0], base[1], base[2], *self._t21_sim_sides,
+                            piece_cells=piece, anchor=base[3])
+        if world is not None and self._t21_sim_base is not None:
+            world.shift(-base[4][0], -base[4][1])
+            if getattr(world.network.get((0, 0)), "tile_id", None) != tid:
+                self._t21_sim_base = None
+                return self._t21_sim_rebuild()
+        elif world is not None and world.anchor is not None:
+            self._t21_sim_anchor = (self._t21_sim_piece, world.anchor)
         if world is None:
             self._t21_sim_text = LEXT21SimNoTile % tid
             return
@@ -5450,7 +5465,7 @@ class LotEditorWin(wx.Frame):
             live = r.pick is cfg
             self._t21_sim_cells.append(SimpleNamespace(
                 tx=tx, tz=tz, dx=dx, dz=dz, view=cv, flipped=c.flipped, centre=False,
-                tile=c.tile_id, has_pick=r.pick is not None, live=live,
+                tile=c.tile_id, has_pick=r.pick is not None, live=live, pick=r.pick, rotation=c.rotation,
                 flag=cell_texture_flag(cv, c.flipped, v),
                 key=self._t21_fsh_key(c.tile_id, r.variation) if c.tile_id is not None else None,
                 model=self._t21_tile_viewer(c.tile_id) if c.tile_id is not None else None,
@@ -5575,6 +5590,7 @@ class LotEditorWin(wx.Frame):
         self.t21Panel.Layout()
 
     def _on_t21_rot_select(self, rot):
+        self._t21_sim_base = None
         self._t21_tile_rot = int(rot) % 4
         self._t21_sync_camera()
         self._t21_sim_rebuild()
@@ -5583,6 +5599,7 @@ class LotEditorWin(wx.Frame):
         self._request_draw()
 
     def _on_t21_flip_toggle(self, evt):
+        self._t21_sim_base = None
         self._t21_tile_flip = self._t21_flip_cb.IsChecked()
         self._t21_sync_camera()
         self._t21_sim_rebuild()
@@ -5598,6 +5615,7 @@ class LotEditorWin(wx.Frame):
         self._request_draw()
 
     def _on_t21_tile_select(self, _evt):
+        self._t21_sim_base = None
         idx = self._t21_tile_choice.GetSelection()
         ids = self._t21_cfg.tile_ids
         if not 0 <= idx < len(ids) or ids[idx] == self._t21_tid():
@@ -5618,7 +5636,10 @@ class LotEditorWin(wx.Frame):
     def _on_t21_sim_change(self, _evt):
         turned_on = self._t21_sim_cb.IsChecked() and not self._t21_sim
         self._t21_sim = self._t21_sim_cb.IsChecked()
-        self._t21_sim_layout = LAYOUTS[max(0, self._t21_layout_choice.GetSelection())]
+        layout = LAYOUTS[max(0, self._t21_layout_choice.GetSelection())]
+        if layout != self._t21_sim_layout:
+            self._t21_sim_base = None
+        self._t21_sim_layout = layout
         if turned_on and self._t21_sim_layout == "single" and self._t21_rules()[2].get(self._t21_tid()):
             self._t21_sim_layout = "piece"
         self._t21_sim_sides = [(max(0, zc.GetSelection()), max(0, wc.GetSelection())) for zc, wc in self._t21_side_ctrls]
@@ -5626,6 +5647,7 @@ class LotEditorWin(wx.Frame):
         self._t21_sim_refresh()
 
     def _on_t21_piece_select(self, _evt):
+        self._t21_sim_base = None
         idx = self._t21_piece_choice.GetSelection()
         if 0 <= idx < len(self._t21_piece_ids):
             self._t21_sim_piece = (self._t21_piece_ids[idx], 0)
@@ -5633,11 +5655,13 @@ class LotEditorWin(wx.Frame):
             self._t21_sim_refresh()
 
     def _on_t21_sim_turn(self, _evt):
+        self._t21_sim_base = None
         if self._t21_sim_piece is not None:
             self._t21_sim_piece = (self._t21_sim_piece[0], (self._t21_sim_piece[1] + 1) % 4)
             self._t21_sim_refresh()
 
     def _on_t21_sim_ring(self, _evt):
+        self._t21_sim_base = None
         rul0 = self._t21_rules()[0]
         nxt = next_in_ring(rul0, self._t21_sim_piece[0]) if rul0 and self._t21_sim_piece else None
         if nxt is not None:
@@ -5655,6 +5679,7 @@ class LotEditorWin(wx.Frame):
         self._request_draw()
 
     def _on_t21_pick_tile(self, _evt):
+        self._t21_sim_base = None
         from .T21ManagerDlg import NetworkTilePickerDlg
 
         tid = self._t21_tid()
@@ -5703,6 +5728,53 @@ class LotEditorWin(wx.Frame):
         except Exception:
             logger.debug("T21 tab title refresh failed", exc_info=True)
         self.UpdatePIM()
+
+    def _on_t21_dclick(self, evt):
+        """Open the T21 that the game picks on the double-clicked neighbouring tile."""
+        evt.Skip()
+        if not (self.is_t21 and self._t21_sim):
+            return
+        x, y = evt.GetPosition()
+        if self._pane_at_x(x, self.glCanvas2D.GetClientSize()[0]) != "2d":
+            return
+        self.SetMatForUnproj()
+        px, py, _pz = self.UnProject(x, y)
+        tx = int(math.floor((px + self.lotSizeXOffset) / 16.0))
+        tz = int(math.floor((py + self.lotSizeYOffset) / 16.0))
+        cell = next((c for c in self._t21_sim_cells if (c.tx, c.tz) == (tx, tz)), None)
+        if cell is not None and cell.tile is not None:
+            self._t21_open_neighbour(cell)
+
+    def _t21_open_neighbour(self, cell):
+        if cell.live:
+            return
+        opener = getattr(getattr(self, "descPage", None), "_open_t21_desc_from_inspector", None)
+        if cell.pick is None or opener is None:
+            wx.MessageBox(LEXT21NoT21OnTile % cell.tile, LEXT21EditorTitle, wx.OK | wx.ICON_INFORMATION, self)
+            return
+        opener(cell.pick).t21_adopt_neighbourhood(self, cell)
+
+    def t21_adopt_neighbourhood(self, other, cell):
+        """Show the neighbourhood of editor *other*, centred on its neighbouring *cell*."""
+        self._t21_sim = True
+        self._t21_sim_layout = other._t21_sim_layout
+        self._t21_sim_piece = other._t21_sim_piece
+        self._t21_sim_sides = list(other._t21_sim_sides)
+        self._t21_sim_seed = other._t21_sim_seed
+        # Pattern sizes are 1 to 4, so every pattern repeats within 12 cells.
+        self._t21_sim_origin = [(o + d) % 12 for o, d in zip(other._t21_sim_origin, (cell.dx, cell.dz))]
+        anchor = other._t21_sim_anchor
+        base = other._t21_sim_base or (
+            other._t21_tid(), other._t21_tile_rot, other._t21_tile_flip,
+            anchor[1] if anchor and anchor[0] == other._t21_sim_piece else None, (0, 0),
+        )
+        self._t21_sim_base = base[:4] + ((base[4][0] + cell.dx, base[4][1] + cell.dz),)
+        self._t21_tile_id = cell.tile
+        self._t21_tile_rot, self._t21_tile_flip = cell.rotation, cell.flipped
+        self._t21_sync_camera()
+        self._load_t21_backdrop()
+        self._update_lot_context()
+        self._request_draw()
 
     def _on_t21_complement(self, _evt):
         from .T21ManagerDlg import COPY_COMPLEMENT
@@ -5908,6 +5980,8 @@ class LotEditorWin(wx.Frame):
             self._t21_tile_viewers = {}
             self._t21_sim_layout = default_layout(self._t21_tid())
             self._t21_sim_piece = None
+            self._t21_sim_base = None
+            self._t21_sim_anchor = None
             cfg, n = self._t21_cfg, normalize_pattern_size(self._t21_cfg.pattern_size)
             self._t21_sim_origin = next(
                 ([x, z] for z in range(n) for x in range(n) if pattern_cell_active(cfg.pattern, n, x, z)), [0, 0]

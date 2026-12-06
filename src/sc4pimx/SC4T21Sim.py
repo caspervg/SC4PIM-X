@@ -108,6 +108,12 @@ class SimWorld:
     network: Dict[Cell, SimCell] = field(default_factory=dict)
     zones: Dict[Cell, Tuple[int, int]] = field(default_factory=dict)  # (zone, wealth); wealth 0 = no lot
     seed: int = 0
+    anchor: Optional[Cell] = None  # piece cell at local (0, 0)
+
+    def shift(self, dx: int, dz: int) -> None:
+        """Move every cell by (dx, dz), so another cell becomes local (0, 0)."""
+        self.network = {(x + dx, z + dz): c for (x, z), c in self.network.items()}
+        self.zones = {(x + dx, z + dz): v for (x, z), v in self.zones.items()}
 
     def place(self, cells: Sequence[PlacedCell]) -> None:
         for c in cells:
@@ -188,15 +194,18 @@ def _lot_dir(lx: float, lz: float, rot: int, flipped: bool) -> Cell:
 
 
 def build_world(layout: str, tile: int, rot: int, flipped: bool, side_a: Tuple[int, int], side_b: Tuple[int, int],
-                piece_cells: Sequence[PlacedCell] = ()) -> Optional[SimWorld]:
+                piece_cells: Sequence[PlacedCell] = (), anchor: Optional[Cell] = None) -> Optional[SimWorld]:
     """Network laid out around the edited tile at (0, 0), zoned side_a west/north and side_b east/south.
+    A piece is centred on its *anchor* cell if that cell lays *tile*, else on its first cell of *tile*.
     None when a piece has no cell of *tile*."""
     world = SimWorld()
     along = _lot_dir(8, 16, rot, flipped)  # straight tiles run along lot z
     if layout == "piece":
-        at = next((c for c in piece_cells if c.tile_id == tile), None)
+        cells = [c for c in piece_cells if c.tile_id == tile]
+        at = next((c for c in cells if (c.x, c.z) == anchor), cells[0] if cells else None)
         if at is None:
             return None
+        world.anchor = (at.x, at.z)
         world.place([PlacedCell(c.x - at.x, c.z - at.z, c.tile_id, c.rotation, c.flipped, c.nets, c.from_piece)
                      for c in piece_cells])
     elif layout == "block":

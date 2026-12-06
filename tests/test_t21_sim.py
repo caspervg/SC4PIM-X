@@ -64,3 +64,21 @@ def test_layouts_follow_the_tile():
     res = ave.resolve(FakeDat([]))
     assert len({(r.zone, r.wealth) for r in res.values()}) == 1
     assert S.default_layout(S.AVENUE_STRAIGHT) == "avenue" and S.default_layout(0x4B00) == "run"
+
+
+def test_piece_centres_on_the_anchor_cell_when_a_tile_repeats():
+    from sc4pimx.SC4NetworkRules import PlacedCell
+
+    cells = [PlacedCell(x, 0, 0x4B00, 0, False, [], True) for x in range(3)] + [PlacedCell(3, 0, 0x4C00, 0, False, [], True)]
+    first = S.build_world("piece", 0x4B00, 0, False, (1, 1), (1, 1), cells)
+    third = S.build_world("piece", 0x4B00, 0, False, (1, 1), (1, 1), cells, anchor=(2, 0))
+    assert first.anchor == (0, 0) and (3, 0) in first.network
+    assert third.anchor == (2, 0) and (1, 0) in third.network and (-2, 0) in third.network
+
+
+def test_shifted_world_keeps_the_zones_of_each_cell():
+    world = S.build_world("avenue", S.AVENUE_STRAIGHT, 0, False, (1, 3), (9, 2))
+    before = {c: (world.network.get(c), world.zones.get(c)) for c in set(world.network) | set(world.zones)}
+    world.shift(-1, 0)
+    assert {(x + 1, z): v for (x, z), v in
+            ((c, (world.network.get(c), world.zones.get(c))) for c in set(world.network) | set(world.zones))} == before
