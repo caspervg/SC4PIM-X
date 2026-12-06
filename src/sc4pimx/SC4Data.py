@@ -9,7 +9,8 @@ import logging
 import os
 import struct
 import threading
-from collections import namedtuple
+import time
+from collections import deque, namedtuple
 from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
@@ -484,12 +485,19 @@ class ImageListLoaderProps(object):
 
 class ImageListLoaderTexture(object):
 
+    # The GUI thread adds decoded textures in slices of at most this many seconds, so it can paint in between.
+    DRAIN_SLICE_SECONDS = 0.01
+
     def __init__(self, virtualDAT):
         self.virtualDAT = virtualDAT
         self.keepGoing = self.running = False
+        self._pending = deque()
+        self._decoded_all = False
 
     def Start(self):
         self.keepGoing = self.running = True
+        self._pending = deque()
+        self._decoded_all = False
         self.virtualDAT.textureLayerCounts.clear()
         clear_lot_texture_cache(self.virtualDAT)
         if _env_true('SC4PIM_SKIP_TEXTURE_IMAGES'):
@@ -552,6 +560,17 @@ class ImageListLoaderTexture(object):
             self.virtualDAT.baseTexEntriesDict[texEntry] = idx
             self.virtualDAT.baseTexEntries.append(texEntry)
 
+    def _Drain(self):
+        """Add queued textures on the GUI thread, a short slice at a time."""
+        pending = self._pending
+        deadline = time.perf_counter() + self.DRAIN_SLICE_SECONDS
+        while pending and time.perf_counter() < deadline:
+            self._AddTextureImage(*pending.popleft())
+        if pending or not self._decoded_all:
+            wx.CallLater(15, self._Drain)
+        elif self.keepGoing:
+            self._FinalizeTextureLists()
+
     def _FinalizeTextureLists(self):
         self.virtualDAT.baseTexEntries.sort(key=functools.cmp_to_key(lambda n1, n2: self._CmpTGI(n1.tgi, n2.tgi)))
         self.virtualDAT.overTexEntries.sort(key=functools.cmp_to_key(lambda n1, n2: self._CmpTGI(n1.tgi, n2.tgi)))
@@ -562,6 +581,9 @@ class ImageListLoaderTexture(object):
             return
         allTex = list(self.virtualDAT.allTextures)
         workers = max(2, min(8, (os.cpu_count() or 4)))
+        if FSHConverter.FSH_BACKEND == 'python':
+            # Pure-Python decoding holds the GIL. More threads add no speed, and they starve the GUI thread.
+            workers = 1
         logger.debug('Decoding %d textures with %d worker threads',
                      len(allTex), workers)
         try:
@@ -571,16 +593,16 @@ class ImageListLoaderTexture(object):
             # sorted afterwards, so out-of-order completion is harmless.
             with ThreadPoolExecutor(max_workers=workers,
                                     thread_name_prefix='sc4-tex') as pool:
+                wx.CallAfter(self._Drain)
                 for result in pool.map(self._decode_texture, allTex):
                     if not self.keepGoing:
                         break
                     if result is not None:
                         rgb_bytes, trueAlpha, texEntry, nbrLayers = result
-                        wx.CallAfter(self._AddTextureImage, rgb_bytes,
-                                     (64, 64), trueAlpha, texEntry, nbrLayers)
+                        self._pending.append((rgb_bytes, (64, 64), trueAlpha, texEntry, nbrLayers))
         except Exception:
             logger.exception('Texture loader thread failed')
-        wx.CallAfter(self._FinalizeTextureLists)
+        self._decoded_all = True
         self.running = False
 
     def _decode_texture(self, texEntry):
