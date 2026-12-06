@@ -373,8 +373,8 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
         step("new T21", new_t21)
 
         if pick:
-            hits = sorted((d for d in descs if pick.lower() in os.path.basename(d.fileName).lower()),
-                          key=lambda d: -d.prop_count)
+            hits = sorted((d for d in descs if pick.lower() in os.path.basename(d.fileName).lower()
+                           or pick.lower() == "0x%08x" % d.tgi[2]), key=lambda d: -d.prop_count)
             print(f"{len(hits)} T21s match --pick", flush=True)
             resolver = vdat.GetNetworkTileResolver()
             models = [d for d in hits if resolver.resolve(d.primary_tile_id).kind == "s3d"]
@@ -434,7 +434,7 @@ def main() -> None:
     ap.add_argument("--keep-open", action="store_true", help="leave the app running after the scenario")
     ap.add_argument("--skip", action="append", default=[], help="skip steps whose name contains this text")
     ap.add_argument("--plugins", action="append", default=[], help="plugin file or folder to load (repeatable)")
-    ap.add_argument("--pick", help="exercise the T21s whose file name contains this text")
+    ap.add_argument("--pick", help="exercise the T21s whose file name contains this text, or with this instance ID")
     ap.add_argument("--limit", type=int, help="exercise only the first N T21s")
     ap.add_argument("--shots", help="folder for editor screenshots of each simulate layout")
     args = ap.parse_args()
