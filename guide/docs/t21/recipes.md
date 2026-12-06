@@ -26,13 +26,13 @@ planters and street lights on straight roads next to medium- and high-wealth com
 In the game, the new props appear on road tiles that the game builds after the change. See
 [Test a T21 in the Game](#test-a-t21-in-the-game).
 
-## Take the Props of a Maxis T21 out of the Game
+## Take a Maxis T21 out of the Game
 
 1. Open **Copy T21…** for the T21, as in the recipe above.
 2. Select **Remove it from the game: an empty copy with the same ID**. Click **OK**.
 
-The game can still pick the empty T21. On these tiles, the road shows no props. Other T21s that
-match the same tile still appear. See
+The game no longer loads the T21. Other T21s that match the same tiles appear in its place. A
+tile where no other T21 matches shows no props. See
 [Remove It from the Game](./new-and-copy#remove-it-from-the-game).
 
 ## Add Variety to a Road

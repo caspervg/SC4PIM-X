@@ -581,6 +581,8 @@ class VirtualDat(object):
         if desc not in self.t21Descriptors:
             self.t21Descriptors.append(desc)
         for tid in getattr(desc, 'tile_ids', ()) or ():
+            if not tid:
+                continue  # no tile ID: the game does not load the T21
             bucket = self.t21TileIndex.setdefault(int(tid), [])
             if desc not in bucket:
                 bucket.append(desc)

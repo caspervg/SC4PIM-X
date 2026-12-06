@@ -24,7 +24,7 @@ properties, so a T21 made in one tool opens in the other.
 | More than one prop ID in one row (the game picks one at random) | Yes | Yes |
 | Network texture behind the props | Yes, 128x128 texture | Yes, full texture or 3D model |
 | Reads prop exemplars and models from the game and plugins | Yes | Yes |
-| Empty T21 to cancel another T21 | **Cancellation Entry** | **Remove it from the game**. See below. |
+| Empty T21 to cancel another T21 | **Cancellation Entry** | **Remove it from the game**, with the same result |
 
 ## What Is Different
 
@@ -70,19 +70,6 @@ Jondor's editor accepts any pattern size, and its guide recommends 3 or 4. SC4PI
 In Jondor's editor, you copy a T21 to a new file and set the instance ID by hand. SC4PIM-X makes
 the copy in one step, with the correct ID and file name for an override, a variant, a removal or
 a complement. See [New, Copy, Override and Remove](./new-and-copy).
-
-### Cancel a T21
-
-The two tools cancel a T21 in different ways, and the game treats the results differently:
-
-| | Jondor's **Cancellation Entry** | SC4PIM-X **Remove it from the game** |
-|---|---|---|
-| Content | Exemplar Type, Name and instance ID only | All rules of the original, no props or flora |
-| Effect in the game | The T21 has no tile ID, so the game does not load it. It no longer takes part in the random pick. | The empty T21 takes part in the random pick. Where the game picks it, the tile shows no props. |
-| Other T21s of the tile | Appear more often | Appear as often as before |
-
-To get the result of a Jondor cancellation in SC4PIM-X, make a **Remove** copy. Then delete the
-property Network tile IDs (`0xC9A5A1BE`) from the copy in the property table, and save.
 
 ### Prop Row Details
 

@@ -194,12 +194,17 @@ def test_clone_override_variant_complement_and_cancellation(tmp_path):
         build_complementary_t21(full_entry, vdat, str(full_path), new_iid=0x5EC4B104)
     assert not full_path.exists()
 
-    # 4. Cancellation T21 strips all LotObject rows and keeps exact TGI
+    # 4. Cancellation T21 keeps the exact TGI and only type, name and ID, as Jondor's Cancellation Entry:
+    # without a tile ID the game does not load it, so it leaves the random pick.
     cancel_path = str(tmp_path / "zzz_cancel.dat")
     can_entry, can_ex = build_cancellation_t21(src_entry, vdat, cancel_path)
     assert tuple(can_entry.tgi) == tuple(src_entry.tgi)
-    assert can_ex.GetProp(LOT_CONFIG_PROPERTY_FIRST) is None
+    assert {p.id for p in can_ex.props} == {PROP_EXEMPLAR_TYPE, PROP_EXEMPLAR_NAME, 0x00000021}
     assert can_ex.GetProp(PROP_EXEMPLAR_NAME)[0].startswith("[Removed] ")
+    removal = T21Desc(can_entry, vdat, release_exemplar=False)
+    assert t21_problems(removal) == []
+    vdat.RegisterT21Descriptor(removal)
+    assert 0 not in vdat.t21TileIndex
 
 
 def test_append_existing_preserves_unloaded_and_shadowed_disk_entries(tmp_path):
@@ -259,7 +264,7 @@ def test_cancellation_and_flatten_cohort_do_not_leak_cohort_props(tmp_path):
     can_path = str(tmp_path / "zzz_cancel.dat")
     _ce, can_ex = build_cancellation_t21(child_entry, vdat, can_path)
     assert can_ex.parentCohort == (0, 0, 0)
-    assert can_ex.GetProp(PROP_PATTERN) == [0x0A, 0x05, 0x0A, 0x05]
+    assert can_ex.GetProp(PROP_PATTERN) is None
     assert can_ex.GetProp(LOT_CONFIG_PROPERTY_FIRST) is None
 
 

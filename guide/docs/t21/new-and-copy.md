@@ -12,7 +12,7 @@ SC4PIM-X makes the copy for you, with the correct ID and file name for each purp
 | Make a T21 for a tile that has none, or one more T21 from scratch | **New T21** | New | `<name>.dat` |
 | Change the props or rules of a T21 | **Change it** | Same | `zzz_<name>_Override.dat` |
 | Add a second T21 next to the original | **Add a new T21** | New | `<name>_Variant.dat` |
-| Take the props of a T21 out of the game | **Remove it from the game** | Same | `zzz_Remove_<name>.dat` |
+| Take a T21 out of the game | **Remove it from the game** | Same | `zzz_Remove_<name>.dat` |
 | Fill the pattern cells that the T21 leaves empty | **New T21 for the other pattern cells** | New | `<name>_OtherCells.dat` |
 
 The ID is the instance ID of the T21. SC4PIM-X also sets the Exemplar ID property
@@ -85,15 +85,21 @@ Each new T21 on a tile lowers the chance of each other T21 on that tile. Check t
 
 ### Remove It from the Game
 
-**Remove it from the game: an empty copy with the same ID** makes an override without props and
-flora. Its name starts with `[Removed]`. The copy keeps the rules of the original.
+**Remove it from the game: an empty copy with the same ID** makes an override with only three
+properties: Exemplar Type, Exemplar Name and Exemplar ID. Its name starts with `[Removed]`. This is
+the same as the **Cancellation Entry** of Jondor's T21 Editor.
 
-The empty copy still takes part in the random pick. On a tile where the game picks it, the tile
-shows no props. On a tile where the original was the only match, the tile is now always bare. On a
-tile where the original competed with other T21s, the other T21s still appear in their share of
-the tiles.
+The copy has no network tile ID, so the game does not load it. Because the copy replaces the
+original, the original T21 is no longer in the game:
 
-To change the props on a tile completely, use **Change it** and replace the props.
+- On a tile where the original was the only match, the tile now has no props.
+- On a tile where the original competed with other T21s, the game picks among the other T21s.
+  They appear more often.
+- A saved city stores the ID of the T21 on each tile. At load, the game drops the link from the
+  tiles that used the removed T21.
+
+The copy is not in [T21s per Tile](./tiles-and-picks), because it has no tile. Find it in the T21
+list by its name.
 
 ### Complement
 

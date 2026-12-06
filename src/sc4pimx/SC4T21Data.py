@@ -717,6 +717,8 @@ class TileConflictReport:
 
 def t21_problems(d) -> List[str]:
     """Why a T21 never appears in game, or crashes it. Empty when it is fine."""
+    if not any(d.tile_ids):
+        return []  # a removal: the game does not load a T21 without a tile ID
     out = []
     if d.pattern_size == 0:
         out.append("pattern size 0 causes the game to crash")
@@ -1081,12 +1083,12 @@ def build_cancellation_t21(
     virtual_dat,
     out_path: str,
     *,
-    null_pattern: bool = False,
     append_existing: bool = False,
     name_prefix: str = "[Removed] ",
     maxis_folder: Optional[str] = None,
 ) -> Tuple[SC4Entry, SC4Exemplar]:
-    """Create a cancellation (suppressor) T21 overriding *src_entry* with 0 lot objects."""
+    """Override *src_entry* with only Exemplar Type, Name and Exemplar ID, as Jondor's Cancellation Entry.
+    Without a network tile ID the game does not load the T21, so it leaves the random pick."""
     if os.path.abspath(out_path).lower() == os.path.abspath(getattr(src_entry, "fileName", "")).lower():
         raise ValueError("Cancellation output path must differ from source file path.")
     src_ex = _ensure_exemplar(src_entry, virtual_dat)
@@ -1098,14 +1100,11 @@ def build_cancellation_t21(
     )
     _sync_exemplar_id_prop(ex, tgi[2], virtual_dat)
 
-    # Strip all LotConfigPropertyLotObject entries (0x88EDC900..0x88EDCDFF)
-    lcp_keys = list(ex.GetPropRange(LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST + 1).keys())
-    for lcp in lcp_keys:
-        ex.RemoveProp(lcp)
+    keep = (PROP_EXEMPLAR_TYPE, PROP_EXEMPLAR_NAME, PROP_EXEMPLAR_ID)
+    for pid in [p.id for p in ex.props if p.id not in keep]:
+        ex.RemoveProp(pid)
 
     props_def = getattr(virtual_dat, "properties", None) or {}
-    if null_pattern and PROP_PATTERN in props_def:
-        ex.AddTextProp(CreateAProp(props_def[PROP_PATTERN], [0, 0, 0, 0]))
     if name_prefix and PROP_EXEMPLAR_NAME in props_def:
         base_name = t21_display_name(ex, src_entry)
         if not base_name.startswith(name_prefix):
