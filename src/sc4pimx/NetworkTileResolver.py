@@ -359,7 +359,8 @@ class NetworkTileResolver:
         asset = self.resolve(tid)
         img: Optional[Image.Image] = None
         if asset.fsh_entries:
-            fsh_entry = asset.best_fsh_entry(variation=variation, preferred_zoom=3)
+            # Zoom 3 is 64 px and zoom 4 is 128 px.
+            fsh_entry = asset.best_fsh_entry(variation=variation, preferred_zoom=4 if size > 64 else 3)
             if fsh_entry is not None:
                 img = self.decode_fsh_pil(fsh_entry, size=size)
 

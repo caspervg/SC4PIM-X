@@ -66,8 +66,8 @@ class PatternGridControl(wx.Panel):
                 btn = wx.ToggleButton(self, label="", size=(34, 28))
                 btn.Bind(wx.EVT_TOGGLEBUTTON, lambda evt, x=gx, z=gz: self._on_cell_toggle(x, z, evt))
                 self._buttons[gz][gx] = btn
-                grid.Add(btn, 0, wx.ALIGN_CENTER)
-        outer.Add(grid, 0, wx.ALL, 4)
+                grid.Add(btn, 0, wx.EXPAND)
+        outer.Add(grid, 1, wx.EXPAND | wx.ALL, 4)
 
         presets = wx.BoxSizer(wx.HORIZONTAL)
         for label, handler in zip(LEXT21PatternPresets, (self._preset_all, self._preset_checker, self._preset_diag,
@@ -165,6 +165,7 @@ class T21PropertiesDialog(sc.SizedDialog):
         outer = self.GetContentsPane()
         outer.SetSizerType("vertical")
         pane = wx.Panel(outer)
+        pane.SetSizerProps(expand=True, proportion=1)
         pane.SetSizer(wx.BoxSizer(wx.VERTICAL))
 
         top_row = wx.BoxSizer(wx.HORIZONTAL)
@@ -192,10 +193,10 @@ class T21PropertiesDialog(sc.SizedDialog):
             tile_btns.Add(b, 0, wx.EXPAND | wx.BOTTOM, 2)
             self.tile_buttons.append(b)
         tiles_row.Add(tile_btns, 0)
-        id_box.Add(tiles_row, 0, wx.EXPAND | wx.ALL, 4)
+        id_box.Add(tiles_row, 1, wx.EXPAND | wx.ALL, 4)
 
         preview_row = wx.BoxSizer(wx.HORIZONTAL)
-        self.thumb_bmp = wx.StaticBitmap(sb, size=(64, 64))
+        self.thumb_bmp = wx.StaticBitmap(sb, size=(128, 128))
         preview_row.Add(self.thumb_bmp, 0, wx.RIGHT, 8)
         info_col = wx.BoxSizer(wx.VERTICAL)
         self.tile_kind_lbl = wx.StaticText(sb, label="")
@@ -208,7 +209,7 @@ class T21PropertiesDialog(sc.SizedDialog):
         info_col.Add(var_row, 0)
         preview_row.Add(info_col, 1, wx.EXPAND)
         id_box.Add(preview_row, 0, wx.EXPAND | wx.ALL, 4)
-        left_box.Add(id_box, 0, wx.EXPAND | wx.BOTTOM, 6)
+        left_box.Add(id_box, 1, wx.EXPAND | wx.BOTTOM, 6)
 
         rot_box = _group(pane, LEXT21GroupRotations, "0xEC3BD470")
         sb = rot_box.GetStaticBox()
@@ -248,12 +249,12 @@ class T21PropertiesDialog(sc.SizedDialog):
             warn.Wrap(220)
             pat_box.Add(warn, 0, wx.ALL, 4)
         self.pattern_grid = PatternGridControl(sb, self.cfg.pattern, self.cfg.pattern_size)
-        pat_box.Add(self.pattern_grid, 0, wx.ALL, 2)
+        pat_box.Add(self.pattern_grid, 1, wx.EXPAND | wx.ALL, 2)
         pat_help = wx.StaticText(sb, label=LEXT21PatternGridHelp)
         pat_help.Wrap(220)
         pat_box.Add(pat_help, 0, wx.ALL, 4)
-        top_row.Add(pat_box, 0, wx.EXPAND)
-        pane.GetSizer().Add(top_row, 0, wx.EXPAND | wx.ALL, 6)
+        top_row.Add(pat_box, 1, wx.EXPAND)
+        pane.GetSizer().Add(top_row, 1, wx.EXPAND | wx.ALL, 6)
 
         zone_box = _group(pane, LEXT21GroupZones, "0x88EDC793")
         sb = zone_box.GetStaticBox()
@@ -424,7 +425,7 @@ class T21PropertiesDialog(sc.SizedDialog):
         if self._resolver is None or tid is None:
             return
         var = int(self.var_choice.GetString(self.var_choice.GetSelection()) or 0) if self.var_choice.GetCount() else 0
-        self.thumb_bmp.SetBitmap(BitmapFromPIL(self._resolver.get_tile_thumbnail_pil(tid, variation=var, size=64)))
+        self.thumb_bmp.SetBitmap(BitmapFromPIL(self._resolver.get_tile_thumbnail_pil(tid, variation=var, size=128)))
 
     # Other rules
 
