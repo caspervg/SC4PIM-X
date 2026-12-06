@@ -708,6 +708,7 @@ class S3D(object):
                 # (light flares, lit windows); render them unlit so night
                 # lighting does not dim them away under additive blending.
                 emissive=bool(flags & 16),
+                night=textured and s3DTexturesHolder.current_night,
             )
             if shadow:
                 vert_block = frameInfo['vertBlock']
