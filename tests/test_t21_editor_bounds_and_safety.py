@@ -210,3 +210,11 @@ def test_tile_picker_lists_only_tiles():
     tiles = {t.tile_id: t for t in NetworkTileResolver(vdat).list_browseable_tiles()}
     assert sorted(tiles) == [0x5C572D10, 0x5C572D20, 0x5D540000, 0x5D540005, 0x5D54001A, 0x5D541090]
     assert tiles[0x5C572D10].variations == (0,)
+
+
+def test_read_only_message_names_the_copy_command():
+    from sc4pimx import translation as t
+
+    # The message once named a command that no longer exists.
+    assert t.LEXT21CopyMenuItem in t.LEXT21ReadOnlyBaseMsg
+    assert t.LEXT21CopyOverride in t.LEXT21ReadOnlyBaseMsg
