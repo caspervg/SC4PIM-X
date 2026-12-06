@@ -5597,8 +5597,7 @@ class LotEditorWin(wx.Frame):
             self.virtualDAT,
             initial_tile_id=tid,
             on_open_t21=getattr(desc_page, "_open_t21_desc_from_inspector", None),
-            on_make_complement=getattr(desc_page, "_make_complement_for_desc", None),
-            on_create_cancel=getattr(desc_page, "_create_cancel_for_desc", None),
+            on_copy=getattr(desc_page, "copy_t21", None),
         )
         try:
             dlg.ShowModal()

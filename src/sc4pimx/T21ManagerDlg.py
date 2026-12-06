@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional
 
 import wx
 
@@ -18,10 +18,10 @@ from .SC4T21Data import (
     ZONE_NAMES,
     T21Desc,
     analyze_tile_conflicts,
-    collect_referenced_prop_iids,
     compute_pattern_heatmap,
 )
 from .TablerIcons import dialog_button_sizer
+from .translation import *  # noqa: F401,F403
 
 logger = logging.getLogger(__name__)
 
@@ -102,8 +102,7 @@ class ConflictInspectorDlg(wx.Dialog):
         *,
         initial_tile_id: Optional[int] = None,
         on_open_t21: Optional[Callable[[T21Desc], None]] = None,
-        on_make_complement: Optional[Callable[[T21Desc], None]] = None,
-        on_create_cancel: Optional[Callable[[T21Desc], None]] = None,
+        on_copy: Optional[Callable[[T21Desc], object]] = None,
     ):
         super().__init__(
             parent,
@@ -114,8 +113,7 @@ class ConflictInspectorDlg(wx.Dialog):
         )
         self.virtual_dat = virtual_dat
         self._on_open_t21 = on_open_t21
-        self._on_make_complement = on_make_complement
-        self._on_create_cancel = on_create_cancel
+        self._on_copy = on_copy
         self._tile_ids: List[int] = []
         self._current_descs: List[T21Desc] = []
 
@@ -201,13 +199,9 @@ class ConflictInspectorDlg(wx.Dialog):
         self.open_btn.Bind(wx.EVT_BUTTON, self._on_activate_t21)
         actions.Add(self.open_btn, 0, wx.RIGHT, 6)
 
-        self.comp_btn = wx.Button(self, label="Generate Complementary T21...")
-        self.comp_btn.Bind(wx.EVT_BUTTON, self._on_complement_clicked)
-        actions.Add(self.comp_btn, 0, wx.RIGHT, 6)
-
-        self.cancel_btn = wx.Button(self, label="Create Cancellation T21...")
-        self.cancel_btn.Bind(wx.EVT_BUTTON, self._on_cancel_clicked)
-        actions.Add(self.cancel_btn, 0, wx.RIGHT, 6)
+        self.copy_btn = wx.Button(self, label=LEXT21CopyMenuItem)
+        self.copy_btn.Bind(wx.EVT_BUTTON, self._on_copy_clicked)
+        actions.Add(self.copy_btn, 0, wx.RIGHT, 6)
 
         actions.AddStretchSpacer(1)
         close_btn = wx.Button(self, wx.ID_CLOSE, "Close")
@@ -318,123 +312,143 @@ class ConflictInspectorDlg(wx.Dialog):
         if desc is not None and self._on_open_t21 is not None:
             self._on_open_t21(desc)
 
-    def _on_complement_clicked(self, _evt) -> None:
+    def _on_copy_clicked(self, _evt) -> None:
         desc = self._selected_t21()
-        if desc is not None and self._on_make_complement is not None:
-            self._on_make_complement(desc)
-            self._populate_tile_choices(desc.primary_tile_id)
-
-    def _on_cancel_clicked(self, _evt) -> None:
-        desc = self._selected_t21()
-        if desc is not None and self._on_create_cancel is not None:
-            self._on_create_cancel(desc)
+        if desc is not None and self._on_copy is not None and self._on_copy(desc) is not None:
             self._populate_tile_choices(desc.primary_tile_id)
 
 
-# ---------------------------------------------------------------------------
-# Phase 2.1: Bulk Prop / Family Swap Dialog
-# ---------------------------------------------------------------------------
+COPY_OVERRIDE = "override"
+COPY_VARIANT = "variant"
+COPY_REMOVE = "remove"
+COPY_COMPLEMENT = "complement"
 
 
-class BulkPropSwapDlg(wx.Dialog):
-    """Batch swap a Prop or Prop Family IID across multiple T21 exemplars."""
+def copy_default_path(mode: str, stem: str, src_path: str, src_protected: bool, plugins_dir: str) -> str:
+    """Suggested output .dat for a copy: next to the source, or in Plugins for a base-game source."""
+    folder = os.path.dirname(src_path) if src_path and not src_protected else plugins_dir
+    if mode in (COPY_VARIANT, COPY_COMPLEMENT) and src_path and not src_protected:
+        if os.path.splitext(src_path)[1].lower() == ".dat":
+            return src_path
+    name = {
+        COPY_OVERRIDE: f"zzz_{stem}_Override.dat",
+        COPY_REMOVE: f"zzz_Remove_{stem}.dat",
+        COPY_VARIANT: f"{stem}_Variant.dat",
+        COPY_COMPLEMENT: f"{stem}_OtherCells.dat",
+    }[mode]
+    return os.path.join(folder or "", name)
 
-    def __init__(self, parent, virtual_dat, t21_descs: Sequence[T21Desc]):
-        super().__init__(
-            parent,
-            wx.ID_ANY,
-            "Bulk Prop / Family Swap (T21)",
-            size=(560, 340),
-            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
-        )
-        self.virtual_dat = virtual_dat
-        self.t21_descs = list(t21_descs)
-        self._prop_stats = collect_referenced_prop_iids(self.t21_descs)
-        self._source_iids = sorted(self._prop_stats.keys())
 
+def copy_path_problem(mode: str, path: str, src_path: str, is_protected: Callable[[str], bool]) -> Optional[str]:
+    """Why *path* cannot take the copy, or None."""
+    if not path.strip():
+        return LEXT21CopyNoFile
+    if is_protected(path):
+        return LEXT21CopyProtectedFile
+    same = src_path and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(src_path))
+    if mode in (COPY_OVERRIDE, COPY_REMOVE) and same:
+        return LEXT21CopySameFile
+    return None
+
+
+class CopyT21Dlg(wx.Dialog):
+    """Copy a T21: an override with the same ID, a new T21 with a new ID, or an empty override."""
+
+    def __init__(self, parent, *, name: str, src_path: str, src_protected: bool, plugins_dir: str,
+                 stem: str, suggested_iid: int, iid_in_use: Callable[[int], bool],
+                 is_protected: Callable[[str], bool], modes=(COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE)):
+        super().__init__(parent, wx.ID_ANY, LEXT21CopyTitle % name, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self._src_path = src_path
+        self._src_protected = src_protected
+        self._plugins_dir = plugins_dir
+        self._stem = stem
+        self._iid_in_use = iid_in_use
+        self._is_protected = is_protected
+        self._modes = list(modes)
+        self._path_edited = False
+        self.mode = self._modes[0]
+        self.path = ""
+        self.iid: Optional[int] = None
+
+        labels = {
+            COPY_OVERRIDE: (LEXT21CopyOverride, LEXT21CopyOverrideHelp),
+            COPY_VARIANT: (LEXT21CopyVariant, LEXT21CopyVariantHelp),
+            COPY_REMOVE: (LEXT21CopyRemove, LEXT21CopyRemoveHelp),
+            COPY_COMPLEMENT: (LEXT21CopyComplement, LEXT21CopyComplementHelp),
+        }
         root = wx.BoxSizer(wx.VERTICAL)
-        files = sorted({os.path.basename(d.fileName) for d in self.t21_descs if d.fileName})
-        hdr = wx.StaticText(
-            self,
-            label=f"Selected {len(self.t21_descs)} T21 exemplar(s) across {len(files)} file(s).",
-        )
-        root.Add(hdr, 0, wx.ALL, 8)
+        self._radios = {}
+        for i, mode in enumerate(self._modes):
+            label, help_text = labels[mode]
+            rb = wx.RadioButton(self, label=label, style=wx.RB_GROUP if i == 0 else 0)
+            rb.Bind(wx.EVT_RADIOBUTTON, lambda _e, m=mode: self._set_mode(m))
+            self._radios[mode] = rb
+            root.Add(rb, 0, wx.LEFT | wx.RIGHT | wx.TOP, 10)
+            hint = wx.StaticText(self, label=help_text)
+            hint.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
+            hint.Wrap(460)
+            root.Add(hint, 0, wx.LEFT | wx.RIGHT, 30)
+        if len(self._modes) == 1:
+            self._radios[self.mode].Hide()
 
-        form = wx.FlexGridSizer(rows=3, cols=2, vgap=8, hgap=8)
+        form = wx.FlexGridSizer(cols=2, vgap=6, hgap=8)
         form.AddGrowableCol(1, 1)
-
-        form.Add(wx.StaticText(self, label="Source Prop / Family IID:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        src_labels = []
-        for iid in self._source_iids:
-            t21_cnt, place_cnt = self._prop_stats[iid]
-            pname = self._resolve_prop_name(iid)
-            src_labels.append(f"0x{iid:08X} - {pname} ({place_cnt}x in {t21_cnt} T21s)")
-        self.src_choice = wx.Choice(self, choices=src_labels)
-        if src_labels:
-            self.src_choice.SetSelection(0)
-        self.src_choice.Bind(wx.EVT_CHOICE, lambda _e: self._update_preview())
-        form.Add(self.src_choice, 1, wx.EXPAND)
-
-        form.Add(wx.StaticText(self, label="Target Prop / Family IID:"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.dst_ctrl = wx.TextCtrl(self, value="0x00000000")
-        self.dst_ctrl.Bind(wx.EVT_TEXT, lambda _e: self._update_preview())
-        form.Add(self.dst_ctrl, 1, wx.EXPAND)
-
-        form.Add(wx.StaticText(self, label="Options:"), 0, wx.ALIGN_TOP)
-        self.recalc_cb = wx.CheckBox(self, label="Recalculate footprint bounds [6..9] from target Occupant Size")
-        self.recalc_cb.SetValue(True)
-        form.Add(self.recalc_cb, 1, wx.EXPAND)
-
-        root.Add(form, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-
-        self.preview_lbl = wx.StaticText(self, label="")
-        root.Add(self.preview_lbl, 1, wx.EXPAND | wx.ALL, 8)
+        form.Add(wx.StaticText(self, label=LEXT21CopyFile), 0, wx.ALIGN_CENTER_VERTICAL)
+        self.file_picker = wx.FilePickerCtrl(
+            self, message=LEXT21CopyFile, wildcard="SC4 DAT files (*.dat)|*.dat",
+            style=wx.FLP_SAVE | wx.FLP_USE_TEXTCTRL, size=(420, -1))
+        self.file_picker.Bind(wx.EVT_FILEPICKER_CHANGED, self._on_path_changed)
+        form.Add(self.file_picker, 1, wx.EXPAND)
+        form.AddSpacer(0)
+        self.file_note = wx.StaticText(self, label="")
+        form.Add(self.file_note, 0)
+        form.Add(wx.StaticText(self, label=LEXT21CopyIid), 0, wx.ALIGN_CENTER_VERTICAL)
+        self.iid_ctrl = wx.TextCtrl(self, value="0x%08X" % suggested_iid, size=(110, -1))
+        form.Add(self.iid_ctrl, 0)
+        root.Add(form, 0, wx.EXPAND | wx.ALL, 10)
 
         root.Add(dialog_button_sizer(self, wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.ALL, 8)
         self.SetSizer(root)
-        self._update_preview()
+        self.Bind(wx.EVT_BUTTON, self._on_ok, id=wx.ID_OK)
+        self._set_mode(self.mode)
+        self.Fit()
         UITheme.apply_app_icon(self)
 
-    def _resolve_prop_name(self, iid: int) -> str:
-        if self.virtual_dat is None:
-            return "Prop"
-        try:
-            desc = self.virtual_dat.FindPropFromID(iid)
-            if desc is not None and getattr(desc, "name", None):
-                return str(desc.name)
-        except Exception:
-            pass
-        fam_names = getattr(self.virtual_dat, "builtin_family_names", {}) or {}
-        if iid in fam_names:
-            return f"[Family] {fam_names[iid]}"
-        return "Prop/Family"
+    def _set_mode(self, mode: str) -> None:
+        self.mode = mode
+        self._radios[mode].SetValue(True)
+        self.iid_ctrl.Enable(mode in (COPY_VARIANT, COPY_COMPLEMENT))
+        if not self._path_edited:
+            path = copy_default_path(mode, self._stem, self._src_path, self._src_protected, self._plugins_dir)
+            self.file_picker.SetPath(path)
+        self._update_note()
 
-    def _update_preview(self) -> None:
-        sel = self.src_choice.GetSelection()
-        if sel < 0 or sel >= len(self._source_iids):
-            self.preview_lbl.SetLabel("No prop references found in the selected T21 exemplars.")
+    def _on_path_changed(self, _evt) -> None:
+        self._path_edited = True
+        self._update_note()
+
+    def _update_note(self) -> None:
+        path = self.file_picker.GetPath()
+        self.file_note.SetLabel(LEXT21CopyFileExists if path and os.path.exists(path) else LEXT21CopyFileNew)
+
+    def _on_ok(self, evt) -> None:
+        path = self.file_picker.GetPath()
+        problem = copy_path_problem(self.mode, path, self._src_path, self._is_protected)
+        iid = None
+        if problem is None and self.mode in (COPY_VARIANT, COPY_COMPLEMENT):
+            try:
+                iid = int(self.iid_ctrl.GetValue().strip(), 0)
+            except ValueError:
+                iid = -1
+            if not 0 < iid <= 0xFFFFFFFF:
+                problem = LEXT21CopyBadIid
+            elif self._iid_in_use(iid):
+                problem = LEXT21CopyIidInUse % iid
+        if problem:
+            wx.MessageBox(problem, self.GetTitle(), wx.OK | wx.ICON_WARNING, self)
             return
-        src_iid = self._source_iids[sel]
-        t21_cnt, place_cnt = self._prop_stats[src_iid]
-        try:
-            dst_iid = int(self.dst_ctrl.GetValue().strip(), 0) & 0xFFFFFFFF
-            dst_name = self._resolve_prop_name(dst_iid)
-            self.preview_lbl.SetLabel(
-                f"Dry-run: Will replace 0x{src_iid:08X} -> 0x{dst_iid:08X} ({dst_name})\n"
-                f"across {place_cnt} prop placement(s) in {t21_cnt} T21 exemplar(s)."
-            )
-        except ValueError:
-            self.preview_lbl.SetLabel("Enter a valid hex or decimal Target IID (e.g. 0x12345678).")
-
-    def get_swap_params(self) -> Optional[Tuple[int, int, bool]]:
-        sel = self.src_choice.GetSelection()
-        if sel < 0 or sel >= len(self._source_iids):
-            return None
-        try:
-            dst_iid = int(self.dst_ctrl.GetValue().strip(), 0) & 0xFFFFFFFF
-        except ValueError:
-            return None
-        return (self._source_iids[sel], dst_iid, self.recalc_cb.IsChecked())
+        self.path, self.iid = path, iid
+        evt.Skip()
 
 
 # ---------------------------------------------------------------------------

@@ -1,10 +1,10 @@
-"""Unit tests for T21 conflict detection, heatmap, cloning, cancellation, and bulk prop swap."""
+"""Unit tests for T21 conflict detection, heatmap, cloning, and cancellation."""
 
 import struct
 
 import pytest
 
-from sc4pimx.SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, ToCoord, ToUnsigned
+from sc4pimx.SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, ToUnsigned
 from sc4pimx.SC4DatTools import CreateAProp, DatFile, SC4Entry, SC4Exemplar
 from sc4pimx.SC4T21Data import (
     EXEMPLAR_TYPE_ID,
@@ -12,6 +12,9 @@ from sc4pimx.SC4T21Data import (
     FLIP_ANY,
     FLIP_FLIPPED_ONLY,
     FLIP_UNFLIPPED_ONLY,
+    PAIR_COMPETES,
+    PAIR_DISJOINT,
+    PAIR_OVERRIDDEN,
     PROP_EXEMPLAR_ID,
     PROP_EXEMPLAR_NAME,
     PROP_EXEMPLAR_TYPE,
@@ -24,9 +27,6 @@ from sc4pimx.SC4T21Data import (
     PROP_ROTATIONS,
     PROP_WEALTH,
     PROP_ZONES,
-    PAIR_COMPETES,
-    PAIR_DISJOINT,
-    PAIR_OVERRIDDEN,
     T21_GROUP_ID,
     T21Desc,
     analyze_tile_conflicts,
@@ -38,7 +38,6 @@ from sc4pimx.SC4T21Data import (
     compute_pattern_heatmap,
     parse_t21_config,
     pick_odds,
-    swap_prop_iid_in_exemplar,
     t21_problems,
     write_t21_entries_to_dat,
 )
@@ -213,24 +212,7 @@ def test_clone_override_variant_complement_and_cancellation(tmp_path):
     can_entry, can_ex = build_cancellation_t21(src_entry, vdat, cancel_path)
     assert tuple(can_entry.tgi) == tuple(src_entry.tgi)
     assert can_ex.GetProp(LOT_CONFIG_PROPERTY_FIRST) is None
-    assert can_ex.GetProp(PROP_EXEMPLAR_NAME)[0].startswith("[Cancel] ")
-
-
-def test_bulk_prop_swap_and_footprint_recalc():
-    vdat = _make_vdat()
-    entry, desc = _make_t21(vdat, 0x7001, props=(0x11110001, 0x22220002, 0x11110001))
-    ex = desc.exemplar
-    swapped = swap_prop_iid_in_exemplar(ex, 0x11110001, 0x99990009, new_footprint_size=(4.0, 6.0))
-    assert swapped == 2
-    row0 = ex.GetProp(LOT_CONFIG_PROPERTY_FIRST)
-    row1 = ex.GetProp(LOT_CONFIG_PROPERTY_FIRST + 1)
-    assert row0[12] == 0x99990009
-    assert row1[12] == 0x22220002
-    # Center is (8, 8); footprint (4, 6) -> min (6, 5), max (10, 11)
-    assert abs(ToCoord(row0[6]) - 6.0) < 1e-4
-    assert abs(ToCoord(row0[7]) - 5.0) < 1e-4
-    assert abs(ToCoord(row0[8]) - 10.0) < 1e-4
-    assert abs(ToCoord(row0[9]) - 11.0) < 1e-4
+    assert can_ex.GetProp(PROP_EXEMPLAR_NAME)[0].startswith("[Removed] ")
 
 
 def test_append_existing_preserves_unloaded_and_shadowed_disk_entries(tmp_path):

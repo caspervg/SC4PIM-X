@@ -14,7 +14,7 @@ import struct
 import tempfile
 import time
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .SC4DataFunctions import (
     LOT_CONFIG_PROPERTY_FIRST,
@@ -1180,7 +1180,7 @@ def build_cancellation_t21(
     *,
     null_pattern: bool = False,
     append_existing: bool = False,
-    name_prefix: str = "[Cancel] ",
+    name_prefix: str = "[Removed] ",
     maxis_folder: Optional[str] = None,
 ) -> Tuple[SC4Entry, SC4Exemplar]:
     """Create a cancellation (suppressor) T21 overriding *src_entry* with 0 lot objects."""
@@ -1214,79 +1214,3 @@ def build_cancellation_t21(
         out_path, [entry], virtual_dat, append_existing=append_existing, maxis_folder=maxis_folder
     )
     return entry, ex
-
-
-def swap_prop_iid_in_exemplar(
-    exemplar: SC4Exemplar,
-    old_iid: int,
-    new_iid: int,
-    *,
-    new_footprint_size: Optional[Tuple[float, float]] = None,
-    reindex: bool = True,
-) -> int:
-    """Replace *old_iid* with *new_iid* across all prop/flora LotObject rows.
-
-    Returns the number of prop/flora rows modified.
-    """
-    old_u = int(old_iid) & 0xFFFFFFFF
-    new_u = int(new_iid) & 0xFFFFFFFF
-    changed = 0
-    lcp_map = exemplar.GetPropRange(LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST + 1)
-    props_def = getattr(getattr(exemplar, "virtualDAT", None), "properties", None)
-
-    for lcp_id, vals in lcp_map.items():
-        if not vals or vals[0] not in (1, 4) or len(vals) < 13:
-            continue
-        row = list(vals)
-        row_hit = False
-        for idx in range(12, len(row)):
-            if (int(row[idx]) & 0xFFFFFFFF) == old_u:
-                row[idx] = new_u
-                row_hit = True
-        if row_hit:
-            if new_footprint_size is not None and len(row) >= 10:
-                w, d = float(new_footprint_size[0]), float(new_footprint_size[1])
-                if (int(row[2]) & 3) in (1, 3):
-                    w, d = d, w
-                hw = w * 0.5
-                hd = d * 0.5
-                cx = ToCoord(row[3])
-                cz = ToCoord(row[5])
-                row[6] = ToUnsigned(int(round((cx - hw) * 65536)))
-                row[7] = ToUnsigned(int(round((cz - hd) * 65536)))
-                row[8] = ToUnsigned(int(round((cx + hw) * 65536)))
-                row[9] = ToUnsigned(int(round((cz + hd) * 65536)))
-            if props_def and lcp_id in props_def:
-                exemplar.AddTextProp(CreateAProp(props_def[lcp_id], row))
-            else:
-                for p in exemplar.props:
-                    if p.id == lcp_id:
-                        p.values = row
-                        break
-            changed += 1
-
-    if changed > 0:
-        exemplar.modified = True
-        if reindex:
-            exemplar.ReindexLotConfig(False)
-    return changed
-
-
-def collect_referenced_prop_iids(descs: Iterable[T21Desc]) -> dict:
-    """Return {prop_iid: (t21_count, placement_count)} across *descs*."""
-    stats = {}
-    for desc in descs:
-        ex = desc.exemplar
-        seen_in_desc = set()
-        lcp_map = ex.GetPropRange(LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST + 1)
-        for vals in lcp_map.values():
-            if not vals or vals[0] not in (1, 4) or len(vals) < 13:
-                continue
-            for raw_iid in vals[12:]:
-                iid = int(raw_iid) & 0xFFFFFFFF
-                t21_cnt, place_cnt = stats.get(iid, (0, 0))
-                if iid not in seen_in_desc:
-                    t21_cnt += 1
-                    seen_in_desc.add(iid)
-                stats[iid] = (t21_cnt, place_cnt + 1)
-    return stats

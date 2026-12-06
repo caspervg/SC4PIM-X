@@ -56,16 +56,16 @@ from .SC4T21Data import (
     T21_CATEGORY_ID,
     T21_GROUP_ID,
     T21Desc,
+    EXEMPLAR_TYPE_ID,
+    allocate_unique_t21_iid,
     build_cancellation_t21,
     build_complementary_t21,
     build_override_t21,
     build_variant_t21,
     format_tile_ids,
     is_protected_archive,
-    swap_prop_iid_in_exemplar,
     t21_display_name,
     t21_problems,
-    write_t21_entries_to_dat,
 )
 from .settings import *
 from .TablerIcons import dialog_button, dialog_button_sizer, icon_bitmap, icon_button, set_button_icon
@@ -3826,12 +3826,7 @@ class NoteBookPanel(wx.Panel):
             self.popupID43 = wx.NewIdRef()
             self.popupID_t21_editor = wx.NewIdRef()
             self.popupID_t21_props = wx.NewIdRef()
-            self.popupID_t21_conflicts = wx.NewIdRef()
-            self.popupID_t21_override = wx.NewIdRef()
-            self.popupID_t21_variant = wx.NewIdRef()
-            self.popupID_t21_complement = wx.NewIdRef()
-            self.popupID_t21_cancel = wx.NewIdRef()
-            self.popupID_t21_bulk_swap = wx.NewIdRef()
+            self.popupID_t21_copy = wx.NewIdRef()
             self.popupID1 = wx.NewIdRef()
             self.popupID2 = wx.NewIdRef()
             self.popupID3 = wx.NewIdRef()
@@ -3889,12 +3884,7 @@ class NoteBookPanel(wx.Panel):
             self.Bind(wx.EVT_MENU, self.OnConvertLotBuilding, id=self.popupID41)
             self.Bind(wx.EVT_MENU, self.OnOpenT21Editor, id=self.popupID_t21_editor)
             self.Bind(wx.EVT_MENU, self.OnEditT21Properties, id=self.popupID_t21_props)
-            self.Bind(wx.EVT_MENU, self.OnInspectT21Conflicts, id=self.popupID_t21_conflicts)
-            self.Bind(wx.EVT_MENU, self.OnCloneT21Override, id=self.popupID_t21_override)
-            self.Bind(wx.EVT_MENU, self.OnCloneT21Variant, id=self.popupID_t21_variant)
-            self.Bind(wx.EVT_MENU, self.OnGenerateComplementaryT21, id=self.popupID_t21_complement)
-            self.Bind(wx.EVT_MENU, self.OnCreateCancellationT21, id=self.popupID_t21_cancel)
-            self.Bind(wx.EVT_MENU, self.OnBulkSwapT21Props, id=self.popupID_t21_bulk_swap)
+            self.Bind(wx.EVT_MENU, self.OnCopyT21, id=self.popupID_t21_copy)
         menu = wx.Menu()
         if self.exemplar.GetProp(16)[0] == 16:
             menu.Append(self.selectLotObjectsID, popupPropertyMenuSelectLotObjects)
@@ -4129,14 +4119,7 @@ class NoteBookPanel(wx.Panel):
             menu.AppendSeparator()
             menu.Append(self.popupID_t21_editor, LEXT21VisualEditorMenuItem)
             menu.Append(self.popupID_t21_props, LEXT21PropertiesMenuItem)
-            menu.Append(self.popupID_t21_conflicts, LEXT21ConflictInspectorMenuItem)
-            menu.AppendSeparator()
-            menu.Append(self.popupID_t21_override, LEXT21CloneOverrideMenuItem)
-            menu.Append(self.popupID_t21_variant, LEXT21CloneVariantMenuItem)
-            menu.Append(self.popupID_t21_complement, LEXT21GenerateComplementaryMenuItem)
-            menu.Append(self.popupID_t21_cancel, LEXT21CreateCancellationMenuItem)
-            menu.AppendSeparator()
-            menu.Append(self.popupID_t21_bulk_swap, LEXT21BulkPropSwapMenuItem)
+            menu.Append(self.popupID_t21_copy, LEXT21CopyMenuItem)
         self.PopupMenu(menu)
         menu.Destroy()
         return
@@ -4968,27 +4951,7 @@ class NoteBookPanel(wx.Panel):
                     self.parent.parent.listItems.Refresh()
                     ed = getattr(self, 'lotEditorWin', None)
                     if ed is not None and bool(ed):
-                        try:
-                            ed.RefreshT21State()
-                        except Exception:
-                            pass
-        finally:
-            dlg.Destroy()
-
-    def OnInspectT21Conflicts(self, event):
-        from .T21ManagerDlg import ConflictInspectorDlg
-
-        tile_id = self.descriptor.primary_tile_id if isinstance(self.descriptor, T21Desc) else None
-        dlg = ConflictInspectorDlg(
-            self,
-            self.virtual_dat,
-            initial_tile_id=tile_id,
-            on_open_t21=self._open_t21_desc_from_inspector,
-            on_make_complement=self._make_complement_for_desc,
-            on_create_cancel=self._create_cancel_for_desc,
-        )
-        try:
-            dlg.ShowModal()
+                        ed.RefreshT21State()
         finally:
             dlg.Destroy()
 
@@ -5001,46 +4964,10 @@ class NoteBookPanel(wx.Panel):
         frame.Show()
         page.lotEditorWin = frame
 
-    def _choose_t21_output_path(self, default_name, allow_append_current=False):
-        src_path = self.exemplar.entry.fileName or ''
-        src_protected = is_protected_archive(src_path, self._maxis_folder())
-        if allow_append_current and src_path and not src_protected and os.path.splitext(src_path)[1].lower() == '.dat':
-            choice = wx.MessageBox(
-                f"Append the new T21 to the current file?\n\n{src_path}\n\n"
-                "Choose 'No' to save to a new .dat file instead.",
-                "Destination .dat",
-                wx.YES_NO | wx.CANCEL | wx.ICON_QUESTION,
-                self,
-            )
-            if choice == wx.CANCEL:
-                return None, False
-            if choice == wx.YES:
-                return src_path, True
-
-        default_dir = os.path.dirname(src_path) if (src_path and not src_protected) else (
-            getattr(self.parent.parent, 'pluginsFolder', '') or os.getcwd()
-        )
-        dlg = wx.FileDialog(
-            self,
-            "Save T21 to .dat file",
-            defaultDir=default_dir,
-            defaultFile=default_name,
-            wildcard="SC4 DAT files (*.dat)|*.dat",
-            style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
-        )
-        try:
-            if dlg.ShowModal() != wx.ID_OK:
-                return None, False
-            out_path = dlg.GetPath()
-            append_existing = os.path.exists(out_path)
-            return out_path, append_existing
-        finally:
-            dlg.Destroy()
-
     def _publish_new_t21_entry(self, entry, is_override=False):
         tgi = tuple(entry.tgi)
         if is_override:
-            # Move superseded active T21(s) with the same TGI into shadowed descriptors
+            # The copy wins the TGI: the T21s it replaces move to the shadowed list.
             superseded = [d for d in list(self.virtual_dat.t21Descriptors) if d.tgi == tgi]
             for old_desc in superseded:
                 self.virtual_dat.UnregisterT21Descriptor(old_desc)
@@ -5052,7 +4979,6 @@ class NoteBookPanel(wx.Panel):
         self.virtual_dat.RegisterT21Descriptor(desc)
         t21_cat = self.virtual_dat.categories.get(T21_CATEGORY_ID)
         if t21_cat is not None:
-            # Re-add shadowed ancestor(s) for unified browser visibility if overridden
             if is_override:
                 for sh in self.virtual_dat.t21ShadowedDescriptors:
                     if sh.tgi == tgi and sh not in t21_cat.descriptors:
@@ -5068,128 +4994,50 @@ class NoteBookPanel(wx.Panel):
         self.parent.parent.tree.RefreshCounts()
         return desc
 
-    def OnCloneT21Override(self, event):
-        safe_stem = _safe_conversion_file_stem(self.descriptor.name)
-        out_path, append = self._choose_t21_output_path(f"zzz_{safe_stem}_Override.dat", allow_append_current=False)
-        if not out_path:
-            return
-        try:
-            entry, _ex = build_override_t21(
-                self.exemplar.entry, self.virtual_dat, out_path,
-                append_existing=append, maxis_folder=self._maxis_folder(),
-            )
-            self._publish_new_t21_entry(entry, is_override=True)
-        except Exception as exc:
-            wx.MessageBox(str(exc), "Clone Override Failed", wx.OK | wx.ICON_ERROR, self)
+    def copy_t21(self, desc, modes=None):
+        """Ask how to copy *desc*, write the copy, and open it. Returns the new descriptor or None."""
+        from .T21ManagerDlg import COPY_COMPLEMENT, COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT, CopyT21Dlg
 
-    def OnCloneT21Variant(self, event):
-        safe_stem = _safe_conversion_file_stem(self.descriptor.name)
-        out_path, append = self._choose_t21_output_path(f"{safe_stem}_Variant.dat", allow_append_current=True)
-        if not out_path:
-            return
-        try:
-            entry, _ex = build_variant_t21(
-                self.exemplar.entry, self.virtual_dat, out_path,
-                append_existing=append, maxis_folder=self._maxis_folder(),
-            )
-            self._publish_new_t21_entry(entry, is_override=False)
-        except Exception as exc:
-            wx.MessageBox(str(exc), "Clone Variant Failed", wx.OK | wx.ICON_ERROR, self)
-
-    def _make_complement_for_desc(self, desc):
-        safe_stem = _safe_conversion_file_stem(desc.name)
-        out_path, append = self._choose_t21_output_path(f"{safe_stem}_Complement.dat", allow_append_current=True)
-        if not out_path:
-            return
-        try:
-            entry, _ex = build_complementary_t21(
-                desc.entry, self.virtual_dat, out_path,
-                append_existing=append, maxis_folder=self._maxis_folder(),
-            )
-            self._publish_new_t21_entry(entry, is_override=False)
-        except Exception as exc:
-            wx.MessageBox(str(exc), "Complementary T21 Failed", wx.OK | wx.ICON_ERROR, self)
-
-    def OnGenerateComplementaryT21(self, event):
-        if isinstance(self.descriptor, T21Desc):
-            self._make_complement_for_desc(self.descriptor)
-
-    def _create_cancel_for_desc(self, desc):
-        safe_stem = _safe_conversion_file_stem(desc.name)
-        out_path, append = self._choose_t21_output_path(f"zzz_Cancel_{safe_stem}.dat", allow_append_current=False)
-        if not out_path:
-            return
-        try:
-            entry, _ex = build_cancellation_t21(
-                desc.entry, self.virtual_dat, out_path,
-                append_existing=append, maxis_folder=self._maxis_folder(),
-            )
-            self._publish_new_t21_entry(entry, is_override=True)
-        except Exception as exc:
-            wx.MessageBox(str(exc), "Cancellation T21 Failed", wx.OK | wx.ICON_ERROR, self)
-
-    def OnCreateCancellationT21(self, event):
-        if isinstance(self.descriptor, T21Desc):
-            self._create_cancel_for_desc(self.descriptor)
-
-    def OnBulkSwapT21Props(self, event):
-        from .T21ManagerDlg import BulkPropSwapDlg
-
-        src_file = self.exemplar.entry.fileName
-        if is_protected_archive(src_file, self._maxis_folder()):
-            wx.MessageBox(LEXT21ReadOnlyBaseMsg, LEXT21ReadOnlyBaseTitle, wx.OK | wx.ICON_INFORMATION, self)
-            return
-        # Scope bulk swap to all editable T21s in the same .dat file
-        same_file_descs = [
-            d for d in self.virtual_dat.t21Descriptors
-            if d.fileName == src_file and not d.is_base_game
-        ]
-        if not same_file_descs and isinstance(self.descriptor, T21Desc):
-            same_file_descs = [self.descriptor]
-        dlg = BulkPropSwapDlg(self, self.virtual_dat, same_file_descs)
+        maxis = self._maxis_folder()
+        gid = desc.tgi[1]
+        tgis = self.virtual_dat.TGIIndex
+        dlg = CopyT21Dlg(
+            self,
+            name=desc.name,
+            src_path=desc.fileName,
+            src_protected=is_protected_archive(desc.fileName, maxis),
+            plugins_dir=getattr(self.parent.parent, 'rootFolder', '') or os.getcwd(),
+            stem=_safe_conversion_file_stem(desc.name),
+            suggested_iid=allocate_unique_t21_iid(self.virtual_dat, gid),
+            iid_in_use=lambda iid: (EXEMPLAR_TYPE_ID, gid, iid) in tgis,
+            is_protected=lambda path: is_protected_archive(path, maxis),
+            modes=modes or (COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE),
+        )
         try:
             if dlg.ShowModal() != wx.ID_OK:
-                return
-            params = dlg.get_swap_params()
-            if params is None:
-                return
-            old_iid, new_iid, recalc = params
+                return None
+            mode, path, iid = dlg.mode, dlg.path, dlg.iid
         finally:
             dlg.Destroy()
+        kwargs = dict(append_existing=os.path.exists(path), maxis_folder=maxis)
+        try:
+            if mode == COPY_OVERRIDE:
+                entry, _ex = build_override_t21(desc.entry, self.virtual_dat, path, **kwargs)
+            elif mode == COPY_REMOVE:
+                entry, _ex = build_cancellation_t21(desc.entry, self.virtual_dat, path, **kwargs)
+            elif mode == COPY_VARIANT:
+                entry, _ex = build_variant_t21(desc.entry, self.virtual_dat, path, new_iid=iid, **kwargs)
+            else:
+                entry, _ex = build_complementary_t21(desc.entry, self.virtual_dat, path, new_iid=iid, **kwargs)
+        except Exception as exc:
+            logger.exception('Copying T21 %s to %s failed', desc.name, path)
+            wx.MessageBox(str(exc), LEXT21CopyFailedTitle, wx.OK | wx.ICON_ERROR, self)
+            return None
+        return self._publish_new_t21_entry(entry, is_override=mode in (COPY_OVERRIDE, COPY_REMOVE))
 
-        new_size = None
-        if recalc:
-            target_prop = self.virtual_dat.FindPropFromID(new_iid)
-            if target_prop is not None:
-                occ = target_prop.exemplar.GetProp(0x27812810)
-                if occ and len(occ) >= 3:
-                    new_size = (float(occ[0]), float(occ[2]))
-
-        modified_entries = []
-        total_swaps = 0
-        for desc in same_file_descs:
-            ex = desc.exemplar
-            cnt = swap_prop_iid_in_exemplar(ex, old_iid, new_iid, new_footprint_size=new_size, reindex=True)
-            if cnt > 0:
-                total_swaps += cnt
-                ex.Maj()
-                modified_entries.append(desc.entry)
-                self.virtual_dat.RefreshT21Descriptor(desc, ex)
-
-        if modified_entries:
-            write_t21_entries_to_dat(
-                src_file, modified_entries, self.virtual_dat,
-                append_existing=True, maxis_folder=self._maxis_folder(),
-            )
-            self.listProperties.DeleteAllItems()
-            self.FillTheList()
-            self.parent.parent.listItems.Refresh()
-            wx.MessageBox(
-                f"Replaced {total_swaps} prop placement(s) across {len(modified_entries)} T21 exemplar(s) in:\n{src_file}",
-                LEXT21BulkSwapTitle, wx.OK | wx.ICON_INFORMATION, self,
-            )
-        else:
-            wx.MessageBox("No matching prop placements were found.", LEXT21BulkSwapTitle, wx.OK | wx.ICON_INFORMATION, self)
+    def OnCopyT21(self, event):
+        if isinstance(self.descriptor, T21Desc):
+            self.copy_t21(self.descriptor)
 
     def OnConvertReward(self, event):
         ogs = list(self.exemplar.GetProp(2854081430))
@@ -7560,23 +7408,11 @@ class MainFrame(wx.Frame):
             frame.Show()
             page.lotEditorWin = frame
 
-        def _make_comp(desc):
-            self.nb.AddNewDesc(desc, self.virtualDAT, False)
-            page = self.nb.GetPage(self.nb.GetSelection())
-            page._make_complement_for_desc(desc)
+        def _copy(desc):
+            page = self.nb.AddNewDesc(desc, self.virtualDAT, False)
+            return page.copy_t21(desc)
 
-        def _make_cancel(desc):
-            self.nb.AddNewDesc(desc, self.virtualDAT, False)
-            page = self.nb.GetPage(self.nb.GetSelection())
-            page._create_cancel_for_desc(desc)
-
-        dlg = ConflictInspectorDlg(
-            self,
-            self.virtualDAT,
-            on_open_t21=_open_desc,
-            on_make_complement=_make_comp,
-            on_create_cancel=_make_cancel,
-        )
+        dlg = ConflictInspectorDlg(self, self.virtualDAT, on_open_t21=_open_desc, on_copy=_copy)
         try:
             dlg.ShowModal()
         finally:

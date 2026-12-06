@@ -27,9 +27,16 @@ import sys
 import tempfile
 import traceback
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from capture_manual_screenshots import SRC_DIR, _composite_gl_canvases, _find_maxis_dir, _pump  # noqa: E402
+from capture_manual_screenshots import (  # noqa: E402
+    SRC_DIR,
+    _composite_gl_canvases,
+    _find_maxis_dir,
+    _grab_window_pil,
+    _pump,
+)
 
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
@@ -102,6 +109,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
 
     from sc4pimx import SC4T21Data as T
     from sc4pimx import SC4T21Sim as SIM
+    from sc4pimx import T21ManagerDlg as MGR
     from sc4pimx.paths import image_db_dir
     from sc4pimx.SC4PIMApp import MainFrame
 
@@ -122,10 +130,16 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
 
     sys.excepthook = _hook
 
-    # Every modal: show it, let it paint, cancel.
+    seen_dialogs = set()
+
+    # Every modal: show it, let it paint, cancel. With --shots, save each dialog class once.
     def _fake_modal(self):
         self.Show()
         _pump(app, 250)
+        name = type(self).__name__
+        if shots and name not in seen_dialogs:
+            seen_dialogs.add(name)
+            _grab_window_pil(self, app).save(shots / f"dialog_{name}.png")
         return wx.ID_CANCEL
 
     wx.Dialog.ShowModal = _fake_modal
@@ -218,22 +232,37 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
         step("conflicts (from editor)", le._on_t21_conflicts_click, None)
         return le
 
+    counter = iter(range(1000))
+
+    def copy_as(page, desc, mode):
+        # The copy dialog accepts *mode* with a file in the temp folder instead of asking.
+        def accept(dlg):
+            dlg.Show()
+            _pump(app, 150)
+            dlg._set_mode(mode)
+            dlg.file_picker.SetPath(str(out_dir / f"{next(counter)}_{mode}.dat"))
+            dlg._on_ok(SimpleNamespace(Skip=lambda: None))
+            return wx.ID_OK if dlg.path else wx.ID_CANCEL
+
+        MGR.CopyT21Dlg.ShowModal = accept
+        try:
+            if page.copy_t21(desc, modes=(mode,)) is None:
+                raise RuntimeError("copy %s did not publish a T21" % mode)
+        finally:
+            del MGR.CopyT21Dlg.ShowModal
+
     def exercise(desc):
         print(f"\n== {desc.name}  tile={T.format_tile_ids(desc.tile_ids)}  {desc.rules_summary()}", flush=True)
         frame.nb.AddNewDesc(desc, frame.virtualDAT, False)
         page = frame.nb.GetPage(frame.nb.GetSelection())
         le = step("editor + all toggles", exercise_editor, page, desc)
         step("T21 properties (from page)", page.OnEditT21Properties, None)
-        step("conflict inspector (from page)", page.OnInspectT21Conflicts, None)
-        # Clone helpers write to a temp .dat instead of asking.
-        counter = iter(range(1000))
-        page._choose_t21_output_path = lambda name, allow_append_current=False: (
-            str(out_dir / f"{next(counter)}_{name}"), False)
-        step("clone override", page.OnCloneT21Override, None)
-        step("clone variant", page.OnCloneT21Variant, None)
-        step("complementary", page.OnGenerateComplementaryT21, None)
-        step("cancellation", page.OnCreateCancellationT21, None)
-        step("bulk swap (read-only guard)", page.OnBulkSwapT21Props, None)
+        step("copy dialog (cancelled)", page.OnCopyT21, None)
+        modes = [MGR.COPY_OVERRIDE, MGR.COPY_VARIANT, MGR.COPY_REMOVE]
+        if any(T.invert_pattern(desc.pattern, desc.pattern_size)):
+            modes.append(MGR.COPY_COMPLEMENT)
+        for mode in modes:
+            step("copy: " + mode, copy_as, page, desc, mode)
         if le is not None and le:
             step("close editor", le.Close)
         _pump(app, 100)
