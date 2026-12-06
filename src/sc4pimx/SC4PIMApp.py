@@ -3037,6 +3037,9 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
         for col, label in enumerate(self.column_labels[:self.GetColumnCount()]):
             key = self.columns[col] if col < len(self.columns) else None
             item = self.GetColumn(col)
+            # Change only the text. Writing back the image field gives the header an image slot,
+            # which hides the text of a narrow column.
+            item.SetMask(wx.LIST_MASK_TEXT)
             item.SetText(label + LEXColumnFilterMark if key in self.column_filters else label)
             self.SetColumn(col, item)
 

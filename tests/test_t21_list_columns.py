@@ -1,6 +1,8 @@
 from types import SimpleNamespace
 
-from sc4pimx.SC4PIMApp import VirtualListCtrl, _t21_column_text, _t21_column_tokens
+import wx
+
+from sc4pimx.SC4PIMApp import LEXColumnFilterMark, VirtualListCtrl, _t21_column_text, _t21_column_tokens
 from sc4pimx.SC4T21Data import FLIP_FLIPPED_ONLY, T21Desc
 
 
@@ -37,3 +39,25 @@ def test_column_filter_keeps_rows_with_any_checked_value():
     assert _list([farm, every, houses], {'zones': {'Ag'}}) == [farm, every]
     assert _list([farm, every, houses], {'zones': {'Ag', 'R-L'}, 'rot': {'0'}}) == [farm, every, houses]
     assert _list([farm, every, houses], {'rot': {'3'}}) == [farm, every]
+
+
+def test_header_label_update_writes_only_the_text():
+    class Item:
+        def __init__(self):
+            self.mask = None
+            self.text = ''
+
+        def SetMask(self, mask):
+            self.mask = mask
+
+        def SetText(self, text):
+            self.text = text
+
+    written = []
+    lc = SimpleNamespace(column_labels=['Name', 'Rot'], columns=['name', 'rot'], column_filters={'rot': {'0'}},
+                         GetColumnCount=lambda: 2, GetColumn=lambda col: Item(),
+                         SetColumn=lambda col, item: written.append(item))
+    VirtualListCtrl._update_header_labels(lc)
+    # An image field in the mask gives the header an image slot, which hides the text of a narrow column.
+    assert [i.mask for i in written] == [wx.LIST_MASK_TEXT] * 2
+    assert [i.text for i in written] == ['Name', 'Rot' + LEXColumnFilterMark]
