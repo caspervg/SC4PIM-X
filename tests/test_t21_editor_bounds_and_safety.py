@@ -159,3 +159,24 @@ def test_network_tile_resolver_s3d_zoom_offsets_and_thread_safety():
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda _: resolver.resolve(0x5D340200), range(8)))
     assert all(r.tile_id == 0x5D340200 for r in results)
+
+
+def test_model_tile_has_no_wealth_variations():
+    # Wide_Tram_in_Road.dat: 0x5C572D10 and 0x5C572D20 are two tiles with models, 0x10 apart.
+    from sc4pimx.SC4Data import RKT3
+
+    vdat = VirtualDat.__new__(VirtualDat)
+    for name, value in (("allEntries", []), ("shadowed", {}), ("shadowed_entries", {}), ("t21TileIndex", {}),
+                        ("t21Descriptors", []), ("t21ShadowedDescriptors", []), ("_networkTileResolver", None),
+                        ("cohorts", []), ("TGIIndex", {})):
+        setattr(vdat, name, value)
+    entries = [SC4Entry(struct.pack("IIIII", FSH_TYPE, NETWORK_FSH_GROUP, base + zoom, 0, 0), 0, "tram.dat")
+               for base in (0x5C572D10, 0x5C572D20) for zoom in range(5)]
+    vdat.addEntries(entries, None, False, False)
+    resolver = NetworkTileResolver(vdat)
+    resolver._resolve_tile_exemplar_s3d = lambda tid: (None, (RKT3, (0x5AD0E817, 0xBADB57F1, tid)))
+
+    asset = resolver.resolve(0x5C572D10)
+    assert asset.kind == "s3d"
+    assert asset.available_variations == (0,)
+    assert asset.best_fsh_entry(variation=1, preferred_zoom=4).tgi[2] == 0x5C572D14

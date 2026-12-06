@@ -203,7 +203,9 @@ class NetworkTileResolver:
         # Collect FSH entries across variations 0..7 and zooms 0..4
         fsh_entries: Dict[Tuple[int, int], object] = {}
         avail_vars: List[int] = []
-        for var in range(8):
+        # The game draws the model of a tile with an RKT, so wealth variations (+0x10 each) only apply to an
+        # FSH tile. For a model tile, +0x10 is often the next tile of the same pack.
+        for var in range(8) if s3d_rkt is None else (0,):
             var_base = (tid + var * 0x10) & 0xFFFFFFFF
             found_any = False
             for zoom in range(5):
