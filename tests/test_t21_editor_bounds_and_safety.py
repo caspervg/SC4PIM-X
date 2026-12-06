@@ -218,3 +218,15 @@ def test_read_only_message_names_the_copy_command():
     # The message once named a command that no longer exists.
     assert t.LEXT21CopyMenuItem in t.LEXT21ReadOnlyBaseMsg
     assert t.LEXT21CopyOverride in t.LEXT21ReadOnlyBaseMsg
+
+
+def test_freed_editor_ignores_a_second_close_and_mouse_motion():
+    from types import SimpleNamespace
+
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    # After a close frees the 2D canvas, mouse motion and a second close crashed.
+    editor = SimpleNamespace(glCanvas2D=None)
+    LotEditorWin.Free(editor)
+    LotEditorWin.OnMouseMotion(editor, SimpleNamespace())
+

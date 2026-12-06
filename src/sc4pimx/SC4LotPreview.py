@@ -4601,6 +4601,8 @@ class LotEditorWin(wx.Frame):
         self.glCanvas2D.Refresh(False)
 
     def Free(self):
+        if self.glCanvas2D is None:  # A second close of the same editor.
+            return
         self.glCanvas2D.SetCurrent()
         for k, tex in self.textures.items():
             for t in tex[0]:
@@ -8252,6 +8254,8 @@ class LotEditorWin(wx.Frame):
             self._zoom_pane(self._activePane, delta)
 
     def OnMouseMotion(self, evt):
+        if self.glCanvas2D is None:  # A close freed the editor. Queued events can still arrive.
+            return
         self.glCanvas2D.on_mouse_motion(evt)
         self._update_active_pane()
         if evt.ControlDown() and not self.dragSelect:
