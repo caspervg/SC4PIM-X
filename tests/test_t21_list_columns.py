@@ -25,7 +25,7 @@ def _list(rows, filters):
 def test_rule_columns_split_the_t21_rules():
     desc = _desc(rotations=0b0101, flips=FLIP_FLIPPED_ONLY, zones=(7, 1), wealths=(2,), pattern_size=2, prop_count=5)
     texts = {k: _t21_column_text(desc, k) for k in ('rot', 'flip', 'zones', 'wealth', 'size', 'props')}
-    assert texts == {'rot': '02', 'flip': 'Flipped', 'zones': 'R$ Ag', 'wealth': '$$', 'size': '2x2', 'props': '5'}
+    assert texts == {'rot': '02', 'flip': 'Flipped', 'zones': 'R-L Ag', 'wealth': '$$', 'size': '2x2', 'props': '5'}
     assert _t21_column_text(_desc(), 'zones') == 'All'
     assert _t21_column_tokens(_desc(), 'zones') >= {'None', 'Ag', 'Civic'}
 
@@ -35,5 +35,5 @@ def test_column_filter_keeps_rows_with_any_checked_value():
     every = _desc()
     houses = _desc(zones=(1, 2), rotations=0b0001)
     assert _list([farm, every, houses], {'zones': {'Ag'}}) == [farm, every]
-    assert _list([farm, every, houses], {'zones': {'Ag', 'R$'}, 'rot': {'0'}}) == [farm, every, houses]
+    assert _list([farm, every, houses], {'zones': {'Ag', 'R-L'}, 'rot': {'0'}}) == [farm, every, houses]
     assert _list([farm, every, houses], {'rot': {'3'}}) == [farm, every]

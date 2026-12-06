@@ -979,8 +979,8 @@ LEXT21ColSize = "Size"
 LEXT21ColProps = "Props"
 LEXT21FlipShort = ["Any", "Flipped", "Unflipped"]
 LEXT21ColumnAll = "All"
-# Short zone names for the T21 list, by zone value 0x00..0x0F.
-LEXT21ZoneCodes = ["None", "R$", "R$$", "R$$$", "C$", "C$$", "C$$$", "Ag", "I$$", "I$$$", "Military", "Airport", "Seaport", "Spaceport", "Landfill", "Civic"]
+# Short zone names for the T21 list, by zone value 0x00..0x0F. L, M, H: low, medium, high density.
+LEXT21ZoneCodes = ["None", "R-L", "R-M", "R-H", "C-L", "C-M", "C-H", "Ag", "I-M", "I-H", "Military", "Airport", "Seaport", "Spaceport", "Landfill", "Civic"]
 LEXColumnFilterAll = "All"
 LEXColumnFilterNone = "None"
 LEXColumnFilterEmpty = "(empty)"
