@@ -92,6 +92,13 @@ def test_t21_in_parsed_exemplar_kinds_and_xml_schema():
     assert vdat.categories[T21_CATEGORY_ID].Name == "Network Lots (T21)"
 
 
+def test_new_t21_defaults_match_every_zone_and_wealth_like_maxis():
+    # Maxis T21s list zones 0-15 and wealths 0-3. Zone 0 alone only matches unzoned land.
+    defaults = _make_vdat().categories[T21_CATEGORY_ID].setProperties
+    assert [int(v, 16) for v in defaults[PROP_ZONES].split(",")] == list(range(16))
+    assert [int(v, 16) for v in defaults[PROP_WEALTH].split(",")] == [0, 1, 2, 3]
+
+
 def test_cohort_inherited_t21_does_not_stub_properties():
     vdat = _make_vdat()
     # Parent cohort carries ExemplarType=0x21 and default pattern
