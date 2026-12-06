@@ -78,7 +78,7 @@ def _stage_plugins(paths, dest: Path) -> None:
             _link(p, dest / p.name)
 
 
-def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> int:
+def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, limit=None) -> int:
     tmp = Path(tempfile.mkdtemp(prefix="sc4pimx_t21_smoke_"))
     appdata = tmp / "appdata"
     (appdata / "sc4pimx").mkdir(parents=True)
@@ -326,7 +326,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
             print(f"{len(hits)} T21s match --pick", flush=True)
             resolver = vdat.GetNetworkTileResolver()
             models = [d for d in hits if resolver.resolve(d.primary_tile_id).kind == "s3d"]
-            for d in models[:2] + [d for d in hits if d not in models][:2]:
+            for d in (models[:2] + [d for d in hits if d not in models][:2])[:limit]:
                 exercise(d)
             return
 
@@ -344,7 +344,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
             hit = next((d for d in descs if pred(d) and d not in picks), None)
             if hit is not None:
                 picks.append(hit)
-        for d in picks:
+        for d in picks[:limit]:
             exercise(d)
 
     def start():
@@ -383,13 +383,14 @@ def main() -> None:
     ap.add_argument("--skip", action="append", default=[], help="skip steps whose name contains this text")
     ap.add_argument("--plugins", action="append", default=[], help="plugin file or folder to load (repeatable)")
     ap.add_argument("--pick", help="exercise the T21s whose file name contains this text")
+    ap.add_argument("--limit", type=int, help="exercise only the first N T21s")
     ap.add_argument("--shots", help="folder for editor screenshots of each simulate layout")
     args = ap.parse_args()
     SKIP.extend(args.skip)
     maxis = _find_maxis_dir(args.maxis_dir)
     if maxis is None:
         raise SystemExit("SimCity 4 install not found; pass --maxis-dir")
-    raise SystemExit(min(run(maxis, args.keep_open, args.plugins, args.pick, args.shots), 255))
+    raise SystemExit(min(run(maxis, args.keep_open, args.plugins, args.pick, args.shots, args.limit), 255))
 
 
 if __name__ == "__main__":
