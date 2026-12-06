@@ -34,7 +34,6 @@ from capture_manual_screenshots import (  # noqa: E402
     SRC_DIR,
     _composite_gl_canvases,
     _find_maxis_dir,
-    _grab_window_pil,
     _pump,
 )
 
@@ -139,7 +138,17 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None) -> 
         name = type(self).__name__
         if shots and name not in seen_dialogs:
             seen_dialogs.add(name)
-            _grab_window_pil(self, app).save(shots / f"dialog_{name}.png")
+            # On top, so the copy of its screen area shows the dialog and not another window.
+            self.SetWindowStyle(self.GetWindowStyle() | wx.STAY_ON_TOP)
+            self.Raise()
+            _pump(app, 400)
+            w, h = self.GetSize()
+            bmp = wx.Bitmap(w, h)
+            mem = wx.MemoryDC(bmp)
+            mem.Blit(0, 0, w, h, wx.WindowDC(self), 0, 0)
+            mem.SelectObject(wx.NullBitmap)
+            data = bytes(bmp.ConvertToImage().GetData())
+            Image.frombytes("RGB", (w, h), data).save(shots / f"dialog_{name}.png")
         return wx.ID_CANCEL
 
     wx.Dialog.ShowModal = _fake_modal

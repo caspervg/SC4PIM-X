@@ -1029,7 +1029,31 @@ LEXT21CopySameFile = "A copy with the same ID must go in a different file than t
 LEXT21CopyBadIid = "Type the instance ID as hex (0x...) or decimal, larger than 0."
 LEXT21CopyIidInUse = "Instance ID 0x%08X is already in use. Type a different ID."
 LEXT21CopyFailedTitle = "Copy T21"
-LEXT21NeverAppearsMsg ="The game will not show this T21:\n%s\n\nDo you want to keep these settings?"
+LEXT21GroupTile = "Name and network tiles"
+LEXT21NameLabel = "Name:"
+LEXT21TileButtons = ["Add...", "Change...", "Type IDs...", "Remove"]
+LEXT21TypeTilesMsg = "Network tile IDs, separated by commas:"
+LEXT21VariationLabel = "Preview variation:"
+LEXT21KindFlat = "Flat texture (FSH)"
+LEXT21KindModel = "3D model (S3D)"
+LEXT21KindMissing = "Not found in the loaded files"
+LEXT21GroupRotations = "Tile rotations"
+LEXT21RotationNames = ["0", "1", "2", "3"]
+LEXT21GroupFlips = "Flipped tiles"
+LEXT21FlipNames = ["Flipped and unflipped", "Flipped only", "Unflipped only"]
+LEXT21GroupPattern = "Placement pattern"
+LEXT21GridSizeLabel = "Repeats every:"
+LEXT21PatternGridHelp = "The T21 appears only on the marked cells. The grid repeats across the whole city."
+LEXT21PatternGridTip = "Pattern bytes: %s"
+LEXT21PatternPresets = ["All", "Checker", "Diagonal", "Invert", "Clear"]
+LEXT21GroupZones = "Zones next to the tile"
+LEXT21ZoneButtons = ["All", "R and C", "Unzoned", "Clear"]
+LEXT21GroupWealth = "Wealth next to the tile"
+LEXT21GroupSlope = "Slope"
+LEXT21LimitSlope = "Only on slopes between:"
+LEXT21SlopeMin = "Min:"
+LEXT21SlopeMax = "Max:"
+LEXT21NeverAppearsMsg = "The game will not show this T21:\n%s\n\nDo you want to keep these settings?"
 
 [lists]
 # Order must match SC4IconMakerDlg.ICON_STYLES.
