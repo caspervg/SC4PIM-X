@@ -5878,14 +5878,16 @@ class LotEditorWin(wx.Frame):
                 continue
             o = 0 if c.centre else (c.view - self._t21_view) & 3
             anchor = (c.tx * 16.0, -0.02, c.tz * 16.0)
-            if not (self._t21_tile_flip if c.centre else c.flipped):
+            flipped = self._t21_tile_flip if c.centre else c.flipped
+            # Like the game, mirror a flipped tile on x after its turn: turn(o) then mirror = mirror then turn(-o).
+            # A network model faces the other way from a lot object of the same turn: add a half turn.
+            o = ((-o if flipped else o) + 2) & 3
+            if not flipped:
                 self.DrawModel(
                     (0, 0, 0), viewer, rot2D, (rotation + rotMapping[o]) % 4, o,
                     assetZoom, viewZoom, model_batches, anchor=anchor,
                 )
                 continue
-            # Like the game, mirror a flipped tile on x after its turn: turn(o) then mirror = mirror then turn(-o)
-            o = -o & 3
             with render.pushed():
                 render.translate(*anchor)
                 render.scale(-1.0, 1.0, 1.0)
