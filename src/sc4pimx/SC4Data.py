@@ -493,15 +493,23 @@ class ImageListLoaderTexture(object):
         self.keepGoing = self.running = False
         self._pending = deque()
         self._decoded_all = False
+        # GUI-thread callbacks: on_progress(added, total) after each slice, on_done() once at the end.
+        self.on_progress = self.on_done = None
+        self.added = self.total = 0
+        self.done = False
 
     def Start(self):
         self.keepGoing = self.running = True
         self._pending = deque()
         self._decoded_all = False
+        self.added = 0
+        self.total = len(self.virtualDAT.allTextures)
+        self.done = False
         self.virtualDAT.textureLayerCounts.clear()
         clear_lot_texture_cache(self.virtualDAT)
         if _env_true('SC4PIM_SKIP_TEXTURE_IMAGES'):
             self.running = False
+            self.done = True
             return
         # wx objects must be created on the GUI thread, so pre-size the image
         # lists here; the FSH decoding then runs on a background worker pool.
@@ -566,10 +574,17 @@ class ImageListLoaderTexture(object):
         deadline = time.perf_counter() + self.DRAIN_SLICE_SECONDS
         while pending and time.perf_counter() < deadline:
             self._AddTextureImage(*pending.popleft())
+            self.added += 1
         if pending or not self._decoded_all:
+            if self.on_progress is not None:
+                self.on_progress(self.added, self.total)
             wx.CallLater(15, self._Drain)
-        elif self.keepGoing:
+            return
+        if self.keepGoing:
             self._FinalizeTextureLists()
+        self.done = True
+        if self.on_done is not None:
+            self.on_done()
 
     def _FinalizeTextureLists(self):
         self.virtualDAT.baseTexEntries.sort(key=functools.cmp_to_key(lambda n1, n2: self._CmpTGI(n1.tgi, n2.tgi)))

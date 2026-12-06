@@ -7663,10 +7663,26 @@ class MainFrame(wx.Frame):
         self.startupPanel.StopPulse()
         self.startupPreview.ClearPreview(destroy_embedded=True)
         self._show_main_viewer()
-        self.startupPanel.Hide()
         self.splitter.Enable(True)
-        self.Layout()
+        loader = getattr(self, 'texLoader', None)
+        if loader is not None and not loader.done:
+            # The Lot Editor texture lists are still loading: keep the bar and show their progress.
+            loader.on_progress = self._show_texture_progress
+            loader.on_done = self._hide_startup_panel
+            self._show_texture_progress(loader.added, loader.total)
+        else:
+            self._hide_startup_panel()
         _exit_after('loaddatas:done')
+
+    def _show_texture_progress(self, added, total):
+        self.startupPanel.SetStatus(startupLoadingTextures, startupTextureProgress % (added, total),
+                                    progress=(added, total))
+
+    def _hide_startup_panel(self):
+        if not self:
+            return
+        self.startupPanel.Hide()
+        self.Layout()
 
     def _show_main_viewer(self):
         if self.startupPreview.IsShown():
