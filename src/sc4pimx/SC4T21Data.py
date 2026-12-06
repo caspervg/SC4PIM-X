@@ -59,7 +59,7 @@ PROP_RKT0 = 0x27812820
 PROP_RKT4 = 0x27812824
 PROP_RKT4XM = 0x27812825
 
-# RE-verified kPropertyID_FlipsAllowed (0xCC3E4755) values:
+# kPropertyID_FlipsAllowed (0xCC3E4755) values:
 #   0 = Any tile (both flipped & unflipped)
 #   1 = Flipped tiles only
 #   2 = Unflipped tiles only
@@ -197,10 +197,7 @@ def normalize_pattern_size(raw_size: Optional[Sequence[int] | int]) -> int:
 
 
 def pattern_cell_active(pattern: Sequence[int], grid_size: int, gx: int, gz: int) -> bool:
-    """True when world grid cell (gx, gz) is enabled by *pattern* (mod *grid_size*).
-
-    Isolated here as the single source of truth for 0x49D55951 row/bit indexing.
-    """
+    """True when world grid cell (gx, gz) is enabled by *pattern* (mod *grid_size*): row gz, bit gx."""
     n = normalize_pattern_size(grid_size)
     row = int(gz) % n
     col = int(gx) % n
@@ -433,7 +430,7 @@ def format_tile_ids(tile_ids: Sequence[int]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Compact T21Desc (Memory-Safe Descriptor for 10k+ T21s)
+# T21Desc: the T21 rules that the list needs, without the exemplar
 # ---------------------------------------------------------------------------
 
 
@@ -606,15 +603,17 @@ class T21Desc:
         return format_t21_summary(self.to_config())
 
     def status_badge(self) -> str:
+        from . import translation as tr
+
         if self.is_base_game and self.is_shadowed:
-            return "Base (Overridden)"
+            return tr.LEXT21BadgeBaseOverridden
         if self.is_base_game:
-            return "Base"
+            return tr.LEXT21BadgeBase
         if self.is_shadowed:
-            return "Shadowed"
+            return tr.LEXT21BadgeShadowed
         if self.is_override:
-            return "Override"
-        return "Plugin"
+            return tr.LEXT21BadgeOverride
+        return tr.LEXT21BadgePlugin
 
     def matches_scenario(
         self,

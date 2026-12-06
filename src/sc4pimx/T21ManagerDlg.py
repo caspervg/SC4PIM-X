@@ -437,7 +437,7 @@ class CopyT21Dlg(wx.Dialog):
 
 
 # ---------------------------------------------------------------------------
-# Phase 3.3: Lazy Network Tile Picker Dialog (Zero Startup Cost)
+# Network tile picker: thumbnails are decoded when they scroll into view
 # ---------------------------------------------------------------------------
 
 

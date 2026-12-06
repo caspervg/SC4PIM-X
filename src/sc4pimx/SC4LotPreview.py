@@ -1827,11 +1827,9 @@ class LotEditorWin(wx.Frame):
         if getattr(self, "is_t21", False) and self._t21_cfg is not None:
             name = t21_display_name(self.exemplar, self.exemplar.entry)
             tid = self._t21_tid()
-            flip_lbl = "Flipped" if self._t21_tile_flip else "Unflipped"
-            self.lotContextLabel.SetLabel(
-                "T21: %s   Tile 0x%08X   R=%d %s   %dx%d"
-                % (name, tid, self._t21_tile_rot, flip_lbl, self._t21_cfg.pattern_size, self._t21_cfg.pattern_size)
-            )
+            self.lotContextLabel.SetLabel(LEXT21ContextLabel % (
+                name, tid, self._t21_tile_rot, LEXT21ContextFlip[bool(self._t21_tile_flip)], self._t21_cfg.pattern_size
+            ))
             return
         name = None
         try:
@@ -2329,10 +2327,9 @@ class LotEditorWin(wx.Frame):
             return LEXInspectorPrompt
         if getattr(self, "is_t21", False) and self._t21_cfg is not None:
             cfg = self._t21_cfg
-            flip_lbl = {FLIP_ANY: "Any", FLIP_FLIPPED_ONLY: "Flipped only", FLIP_UNFLIPPED_ONLY: "Unflipped only"}.get(
-                cfg.flips, str(cfg.flips)
-            )
-            warnings = ["Error: %s" % p for p in t21_problems(cfg)]
+            flips = (FLIP_ANY, FLIP_FLIPPED_ONLY, FLIP_UNFLIPPED_ONLY)
+            flip_lbl = LEXT21FlipNames[flips.index(cfg.flips)] if cfg.flips in flips else str(cfg.flips)
+            warnings = [LEXT21SummaryError % p for p in t21_problems(cfg)]
             for p_rec in getattr(self, "props", ()):
                 p_desc = self.virtualDAT.FindPropFromID(p_rec[12]) if hasattr(self, "virtualDAT") else None
                 if p_desc is None:
@@ -2341,17 +2338,17 @@ class LotEditorWin(wx.Frame):
                 if p_ex is None:
                     continue
                 if bin(cfg.rotations & 0x0F).count("1") > 1 and p_ex.GetProp(0x27812820) is not None:
-                    warnings.append(f"Warning: {LEXT21Rkt0Warning} ({p_desc.name})")
+                    warnings.append(LEXT21SummaryWarning % (LEXT21Rkt0Warning, p_desc.name))
                     break
                 if cfg.flips in (FLIP_ANY, FLIP_FLIPPED_ONLY) and p_ex.GetProp(0x27812824) is not None and p_ex.GetProp(0x27812825) is None:
-                    warnings.append(f"Warning: {LEXT21Rkt4FlipWarning} ({p_desc.name})")
+                    warnings.append(LEXT21SummaryWarning % (LEXT21Rkt4FlipWarning, p_desc.name))
                     break
             lines = [
-                "T21 Network Lot Summary",
+                LEXT21SummaryTitle,
                 "",
-                "Tile IDs: %s" % ", ".join("0x%08X" % t for t in cfg.tile_ids),
-                "Pattern: %dx%d (%s)" % (cfg.pattern_size, cfg.pattern_size, ", ".join("0x%02X" % b for b in cfg.pattern)),
-                "Rotations: 0x%02X  |  Flips: %s" % (cfg.rotations, flip_lbl),
+                LEXT21SummaryTiles % ", ".join("0x%08X" % t for t in cfg.tile_ids),
+                LEXT21SummaryPattern % (cfg.pattern_size, cfg.pattern_size, ", ".join("0x%02X" % b for b in cfg.pattern)),
+                LEXT21SummaryRules % (", ".join(str(r) for r in range(4) if (cfg.rotations >> r) & 1) or "-", flip_lbl),
                 "%s: %d" % (LEXAssetTypeProp, len(getattr(self, "props", []))),
                 "%s: %d" % (LEXAssetTypeFlora, len(getattr(self, "floras", []))),
             ]
