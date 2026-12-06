@@ -18,7 +18,10 @@ from OpenGL.GL import (
     GL_NEAREST,
     GL_REPEAT,
     GL_STATIC_DRAW,
+    GL_TEXTURE0,
+    GL_TEXTURE1,
     GL_TEXTURE_2D,
+    glActiveTexture,
     glBindBuffer,
     glBindSampler,
     glBindTexture,
@@ -148,49 +151,26 @@ def _decode_layers(content):
         return None
 
 
-def _blend_night_over_day(day_rgba, night_rgba):
-    """Alpha-composite the night layer over the day layer.
-
-    Night FSHes are sparse (mostly transparent except window/light pixels);
-    a straight swap would render the building black, so we blend night.rgb
-    over day.rgb using night.a as the mix factor. The composite *keeps the
-    day alpha* — the night layer is meant to modulate the existing day
-    surface, not extend it. If we used max(day.a, night.a) instead, any
-    halo or bleed in the night FSH outside the day silhouette would suddenly
-    pass the alpha test and reveal whatever LOD / shadow plane sits behind
-    the building.
-    """
-    d = np.frombuffer(day_rgba, dtype=np.uint8).reshape(-1, 4).astype(np.uint16)
-    n = np.frombuffer(night_rgba, dtype=np.uint8).reshape(-1, 4).astype(np.uint16)
-    a = n[:, 3:4]
-    inv = 255 - a
-    out = np.empty_like(d)
-    out[:, 0:3] = (d[:, 0:3] * inv + n[:, 0:3] * a) // 255
-    out[:, 3:4] = d[:, 3:4]
-    return out.astype(np.uint8).tobytes()
-
-
 def _prepare_layers(day_entry, night_entry, night_mode):
-    """Worker-side pipeline: file read + QFS + FSH decode + night blend.
+    """Worker-side pipeline: file read + QFS + FSH decode.
 
     Takes the raw entries (not pre-read bytes) so the expensive read/QFS
     step runs on the worker instead of the UI thread that scheduled it.
+    Returns ``(size, rgba, night_rgba)`` per layer. ``night_rgba`` is the
+    nightlight layer of the same size, or None: the shader draws it over the
+    lit day colour (see S3DShaders), so it is not blended in here.
     """
     day_layers = _decode_layers(snapshot_entry_content(day_entry))
     night_layers = _decode_layers(snapshot_entry_content(night_entry)) if night_mode else None
-    if night_mode and day_layers and night_layers:
-        chosen = []
-        for index, (size, day_rgba) in enumerate(day_layers):
-            if index < len(night_layers):
-                night_size, night_rgba = night_layers[index]
-                if night_size == size:
-                    chosen.append((size, _blend_night_over_day(day_rgba, night_rgba)))
-                    continue
-            chosen.append((size, day_rgba))
-        return chosen
     if night_mode and night_layers and not day_layers:
-        return night_layers
-    return day_layers or []
+        return [(size, rgba, None) for size, rgba in night_layers]
+    chosen = []
+    for index, (size, day_rgba) in enumerate(day_layers or []):
+        night_rgba = None
+        if night_layers and index < len(night_layers) and night_layers[index][0] == size:
+            night_rgba = night_layers[index][1]
+        chosen.append((size, day_rgba, night_rgba))
+    return chosen
 
 
 class S3DTexturesHolder(object):
@@ -203,6 +183,8 @@ class S3DTexturesHolder(object):
         self.textures = {}
         self.glCanvas = glCanvas
         self.night_mode = False
+        # Whether the last SetCurrentTex bound a nightlight layer on texture unit 1.
+        self.current_night = False
         # Generate mipmaps + sample model textures trilinearly/anisotropically.
         # Worth it for interactive views; the asset-thumbnail prerender turns it
         # off (set on its dedicated holder) since every texture is uploaded,
@@ -298,8 +280,10 @@ class S3DTexturesHolder(object):
         for m in modes:
             layers = cached['gl'].get(m)
             if layers:
-                for name in layers:
-                    _delete_texture(name)
+                for names in layers:
+                    for name in names:
+                        if name is not None:
+                            _delete_texture(name)
             self._texture_bytes -= int(cached['gl_bytes'].get(m, 0))
             self._texture_bytes = max(0, self._texture_bytes)
             cached['gl_bytes'][m] = 0
@@ -431,15 +415,18 @@ class S3DTexturesHolder(object):
 
         new_layers = []
         uploaded_bytes = 0
-        for size, rgba in chosen:
+        for size, rgba, night_rgba in chosen:
             try:
-                texName = create_texture_2d(
-                    size[0], size[1], rgba, channels=4,
-                    srgb=getattr(self.glCanvas, 'srgb', False),
-                    mipmaps=self.mipmaps,
-                )
-                new_layers.append(texName)
-                uploaded_bytes += int(size[0]) * int(size[1]) * 4
+                names = [
+                    create_texture_2d(
+                        size[0], size[1], data, channels=4,
+                        srgb=getattr(self.glCanvas, 'srgb', False),
+                        mipmaps=self.mipmaps,
+                    ) if data is not None else None
+                    for data in (rgba, night_rgba)
+                ]
+                new_layers.append(tuple(names))
+                uploaded_bytes += int(size[0]) * int(size[1]) * 4 * sum(1 for name in names if name is not None)
             except Exception:
                 continue
         self._free_gl_layers(cached, mode)
@@ -545,7 +532,8 @@ class S3DTexturesHolder(object):
             layer = len(layers) - 1
         elif layer < 0:
             layer = 0
-        glBindTexture(GL_TEXTURE_2D, layers[layer])
+        texture, night = layers[layer]
+        glBindTexture(GL_TEXTURE_2D, texture)
         # Maxis default per S3D Mats wiki is NEAREST; bilinear is the special
         # case (mainly road textures). Caller passes 0 for nearest, >0 for
         # linear; None preserves the upload-time default.
@@ -559,4 +547,15 @@ class S3DTexturesHolder(object):
             min_value, mag_value, wrap_s_value, wrap_t_value, mipmapped=self.mipmaps,
         )
         glBindSampler(0, sampler)
-        return layers[layer], sampler
+        # The game shows the nightlight texture as a second, clamped and unfiltered
+        # layer (cSC4ModelMaker::SwapTexturesByOffset). Unit 1 is only touched when
+        # there is one; the shader ignores it otherwise.
+        self.current_night = night is not None
+        if night is not None:
+            glActiveTexture(GL_TEXTURE1)
+            glBindTexture(GL_TEXTURE_2D, night)
+            glBindSampler(1, self.glCanvas.renderer.samplers.get(
+                GL_NEAREST, GL_NEAREST, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE, mipmapped=self.mipmaps,
+            ))
+            glActiveTexture(GL_TEXTURE0)
+        return texture, sampler

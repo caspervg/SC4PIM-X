@@ -134,7 +134,7 @@ def test_shader_programs_accept_up_to_max_instances_and_skip_redundant_material(
     lighting.program = 1
     lighting._uniforms = {
         k: i for i, k in enumerate([
-            "texture", "global_color", "ambient_color", "sun_dir", "sun_color",
+            "texture", "night_texture", "night", "global_color", "ambient_color", "sun_dir", "sun_color",
             "sky_dir", "sky_color", "terrain_normal", "terrain_shadow_amount",
             "use_environment_map", "environment_color", "prelit", "emissive",
             "mvp", "instanced", "alpha_func", "alpha_threshold", "textured",
@@ -160,7 +160,7 @@ def test_shader_programs_accept_up_to_max_instances_and_skip_redundant_material(
     calls.clear()
     lighting.set_material(alpha_func=4, alpha_threshold=0.5, textured=True, emissive=False)
     first_count = len(calls)
-    assert first_count == 4
+    assert first_count == 5
     lighting.set_material(alpha_func=4, alpha_threshold=0.5, textured=True, emissive=False)
     assert len(calls) == first_count  # redundant call skipped
 
