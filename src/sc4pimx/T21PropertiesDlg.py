@@ -31,6 +31,7 @@ from .SC4T21Data import (
     pattern_cell_active,
     replace_tile_id,
     set_pattern_cell,
+    t21_problems,
 )
 from .TablerIcons import dialog_button_sizer
 from .translation import *  # noqa: F401,F403
@@ -407,6 +408,11 @@ class T21PropertiesDialog(sc.SizedDialog):
             wx.MessageBox(msg, self.GetTitle(), wx.OK | wx.ICON_WARNING, self)
             self.tile_ctrl.SetFocus()
             return
+        problems = t21_problems(self.get_config())
+        if problems:
+            msg = LEXT21NeverAppearsMsg % "\n".join("- " + p for p in problems)
+            if wx.MessageBox(msg, self.GetTitle(), wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
+                return
         evt.Skip()
 
     def _on_tile_text_change(self, _evt) -> None:
@@ -474,8 +480,8 @@ class T21PropertiesDialog(sc.SizedDialog):
             has_pattern_size_prop=(grid_size != 4 or self.cfg.has_pattern_size_prop),
             rotations=rot_mask,
             flips=flip_val,
-            zones=zones if zones else (0x00,),
-            wealths=wealths if wealths else (0x00,),
+            zones=zones,
+            wealths=wealths,
             min_slope=float(self.min_slope_ctrl.GetValue()),
             max_slope=float(self.max_slope_ctrl.GetValue()),
             slope_kind=slope_kind,

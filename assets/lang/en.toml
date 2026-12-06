@@ -1002,6 +1002,7 @@ LEXT21Rkt0Warning = "RKT0 prop ignores tile rotation in-game"
 LEXT21Rkt4FlipWarning = "RKT4 prop on flipped tile requires matching RKT4xm"
 LEXT21BadTileIds = "These tile IDs are not valid: %s\n\nType each ID as hex (0x...) or decimal."
 LEXT21NoTileIds = "Enter at least one tile ID."
+LEXT21NeverAppearsMsg = "The game will not show this T21:\n%s\n\nDo you want to keep these settings?"
 
 [lists]
 # Order must match SC4IconMakerDlg.ICON_STYLES.
