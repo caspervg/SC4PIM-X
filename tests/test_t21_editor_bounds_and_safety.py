@@ -230,3 +230,16 @@ def test_freed_editor_ignores_a_second_close_and_mouse_motion():
     LotEditorWin.Free(editor)
     LotEditorWin.OnMouseMotion(editor, SimpleNamespace())
 
+
+def test_rhw_tile_exemplar_in_dirt_road_group_is_found():
+    # NAM El-RHW tile 0x57631310 has its AutoTileBase exemplar in the Dirtroad group, not the Highway group.
+    vdat = VirtualDat.__new__(VirtualDat)
+    for name, value in (("allEntries", []), ("shadowed", {}), ("shadowed_entries", {}), ("t21TileIndex", {}),
+                        ("t21Descriptors", []), ("t21ShadowedDescriptors", []), ("_networkTileResolver", None),
+                        ("cohorts", []), ("TGIIndex", {})):
+        setattr(vdat, name, value)
+    entry = SC4Entry(struct.pack("IIIII", EXEMPLAR_TYPE_ID, 0x6BE08658, 0x57631310, 0, 0), 0, "nam.dat")
+    vdat.addEntries([entry], None, False, False)
+    resolver = NetworkTileResolver(vdat)
+    resolver._ensure_index()
+    assert resolver._tile_exemplars[0x57631310] is entry

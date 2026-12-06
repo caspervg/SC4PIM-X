@@ -30,6 +30,20 @@ S3D_TYPE = 0x5AD0E817
 NETWORK_S3D_GROUP = 0xBADB57F1
 EXEMPLAR_TYPE = 0x6534284A
 NETWORK_TILE_EXEMPLAR_GROUP = 0xA8434037
+RAIL_TILE_EXEMPLAR_GROUP = 0xE8347989
+# Each network has its own group for tile exemplars. NAM puts the RHW tiles in the Dirtroad group.
+NETWORK_TILE_EXEMPLAR_GROUPS = frozenset((
+    NETWORK_TILE_EXEMPLAR_GROUP,  # Highway
+    0x2821ED93,  # Road
+    0xA92A02EA,  # Street
+    0xCBE084CB,  # One-way road
+    0xCB730FAC,  # Avenue
+    0xEBE084D1,  # Ground highway
+    0x6BE08658,  # Dirt road (RHW)
+    RAIL_TILE_EXEMPLAR_GROUP,
+    0x2B79DFFB,  # Light rail
+    0xEBE084C2,  # Monorail
+))
 
 MAX_THUMB_CACHE = 512
 MAX_ASSET_CACHE = 512
@@ -157,7 +171,7 @@ class NetworkTileResolver:
                         self._fsh_net[i] = entry
                     elif i not in self._fsh_fallback:
                         self._fsh_fallback[i] = entry
-                elif t == EXEMPLAR_TYPE and g == NETWORK_TILE_EXEMPLAR_GROUP:
+                elif t == EXEMPLAR_TYPE and g in NETWORK_TILE_EXEMPLAR_GROUPS:
                     self._tile_exemplars[i] = entry
                 elif t == SC4PATH_TYPE:
                     if g in SC4PATH_GIDS or i not in self._sc4path_by_iid:
@@ -199,7 +213,7 @@ class NetworkTileResolver:
         return info
 
     def _resolve_tile_exemplar_s3d(self, tile_id: int):
-        """Check AutoTileBase Exemplar (0x6534284A, 0xA8434037, tile_id) for RKT.
+        """Check the AutoTileBase exemplar of *tile_id* in a network tile group for an RKT.
 
         Thread-safe: decodes snapshot bytes into a private temporary SC4Entry
         without reading or mutating the shared *entry* attributes.
