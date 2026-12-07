@@ -54,7 +54,7 @@ def _make_t21(
     zones=(0x00,),
     wealths=(0x00,),
     min_slope=0.0,
-    max_slope=64.0,
+    max_slope=T.DEFAULT_MAX_SLOPE,
     props=(),
     file_name="mod.dat",
 ):

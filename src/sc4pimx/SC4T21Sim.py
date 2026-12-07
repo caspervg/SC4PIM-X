@@ -22,10 +22,13 @@ VARIATION = (
     1, 1, 2, 1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 7, 7, 7, 1, 1, 1,
 )
 # Sidewalk paving that the game draws under a flat tile, per zone * 4 + wealth (0x100a20490).
-# 1: worn, 2: plain, 3: high wealth, 4: dirt. The FSH instance is 0x08000000 + n * 0x00100000.
+# 1: worn, 2: plain, 3: high wealth, 4: dirt. The FSH instance is UNDER_TEXTURE_BASE + n * UNDER_TEXTURE_STEP.
 UNDER_TEXTURE = (
     (0, 1, 2, 3) + (2, 1, 2, 3) * 6 + (4,) * 4 + (2, 1, 2, 2) * 2 + (2, 1, 2, 3) * 4 + (4,) * 4 + (2, 1, 2, 3)
 )
+UNDER_TEXTURE_BASE = 0x08000000
+UNDER_TEXTURE_STEP = 0x00100000
+UNDER_DIRT = 4
 RAIL = NET_INDEX["rail"]
 EDGES = ((-1, 0), (0, -1), (1, 0), (0, 1))  # W, N, E, S
 DIAGONALS = ((-1, -1), (-1, 1), (1, -1), (1, 1))
@@ -51,9 +54,10 @@ def under_texture_for(zone: int, wealth: int, rail_only: bool = False) -> int:
     """FSH instance of the sidewalk texture under a flat tile, or 0 for none.
     A rail tile without road gets dirt next to any zone."""
     if rail_only:
-        return 0x08400000 if zone else 0
-    n = UNDER_TEXTURE[(zone & 15) * 4 + (wealth & 3)]
-    return 0x08000000 + n * 0x00100000 if n else 0
+        n = UNDER_DIRT if zone else 0
+    else:
+        n = UNDER_TEXTURE[(zone & 15) * 4 + (wealth & 3)]
+    return UNDER_TEXTURE_BASE + n * UNDER_TEXTURE_STEP if n else 0
 
 
 def view_to_view(px: float, pz: float, from_rot: int, dx: int, dz: int, to_rot: int) -> Tuple[float, float]:

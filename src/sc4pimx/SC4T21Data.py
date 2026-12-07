@@ -85,6 +85,7 @@ class Zone:
     code: int
     group: int
     colour: Tuple[float, float, float]  # of the zoned cells in the T21 Editor
+    checks_diagonals: bool = False  # when the edge cells give this zone, the diagonal cells also count
 
     @property
     def wealthless(self) -> bool:
@@ -94,21 +95,21 @@ class Zone:
 
 _GREEN, _BLUE, _AG, _YELLOW, _GREY = (0.3, 0.8, 0.3), (0.3, 0.5, 0.95), (0.85, 0.75, 0.3), (0.9, 0.8, 0.2), (0.6, 0.6, 0.6)
 ZONES = (
-    Zone(0x00, ZONE_GROUP_NONE, _GREY),
+    Zone(0x00, ZONE_GROUP_NONE, _GREY, checks_diagonals=True),
     Zone(0x01, ZONE_GROUP_R, _GREEN),
     Zone(0x02, ZONE_GROUP_R, _GREEN),
     Zone(0x03, ZONE_GROUP_R, _GREEN),
     Zone(0x04, ZONE_GROUP_C, _BLUE),
     Zone(0x05, ZONE_GROUP_C, _BLUE),
     Zone(0x06, ZONE_GROUP_C, _BLUE),
-    Zone(0x07, ZONE_GROUP_I, _AG),  # agriculture
+    Zone(0x07, ZONE_GROUP_I, _AG, checks_diagonals=True),  # agriculture
     Zone(0x08, ZONE_GROUP_I, _YELLOW),
     Zone(0x09, ZONE_GROUP_I, _YELLOW),
     Zone(0x0A, ZONE_GROUP_OTHER, _GREY),  # military
     Zone(0x0B, ZONE_GROUP_OTHER, _GREY),  # airport
     Zone(0x0C, ZONE_GROUP_OTHER, _GREY),  # seaport
     Zone(0x0D, ZONE_GROUP_OTHER, _GREY),  # spaceport
-    Zone(0x0E, ZONE_GROUP_OTHER, _GREY),  # landfill
+    Zone(0x0E, ZONE_GROUP_OTHER, _GREY, checks_diagonals=True),  # landfill
     Zone(0x0F, ZONE_GROUP_CIVIC, _GREY),  # civic: plopped buildings
 )
 # Zone values per group, in the order of LEXT21ZoneGroups.
@@ -390,8 +391,8 @@ def parse_t21_config(exemplar) -> T21Config:
     flips = int(raw_flip[0]) if (raw_flip is not None and len(raw_flip) > 0) else FLIP_ANY
 
     # Absent zone/wealth means the game never matches; out-of-range codes are ignored.
-    zones = tuple(sorted({int(z) for z in exemplar.GetProp(PROP_ZONES) or () if 0 <= int(z) < 16}))
-    wealths = tuple(sorted({int(w) for w in exemplar.GetProp(PROP_WEALTH) or () if 0 <= int(w) < 4}))
+    zones = tuple(sorted({int(z) for z in exemplar.GetProp(PROP_ZONES) or () if int(z) in ALL_ZONES}))
+    wealths = tuple(sorted({int(w) for w in exemplar.GetProp(PROP_WEALTH) or () if int(w) in ALL_WEALTHS}))
 
     # The game reads only the network pair for T21s (0x699B08A4/0xE99B068C are ignored).
     net_min = exemplar.GetProp(PROP_NET_MIN_SLOPE)
@@ -675,13 +676,15 @@ def network_zone(own: int, edges: Sequence[int], diagonals: Sequence[int] = ()) 
     count when the edges give none, agriculture or landfill."""
     if own:
         return own
-    best = 0
-    for group in (edges, diagonals):
-        if group is diagonals and best not in (0, 7, 14):
-            break
-        for zone in group:
-            if NETWORK_ZONE_PRIORITY[zone] < NETWORK_ZONE_PRIORITY[best]:
-                best = zone
+    best = _top_zone(0, edges)
+    return _top_zone(best, diagonals) if ZONES[best].checks_diagonals else best
+
+
+def _top_zone(best: int, zones: Sequence[int]) -> int:
+    """The zone of the highest rank of *best* and *zones*; the first one wins a tie."""
+    for zone in zones:
+        if NETWORK_ZONE_PRIORITY[zone] < NETWORK_ZONE_PRIORITY[best]:
+            best = zone
     return best
 
 
