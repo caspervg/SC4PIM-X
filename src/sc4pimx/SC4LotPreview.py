@@ -104,6 +104,7 @@ from .SC4CityContext import (
     scene_stats,
     season_for_month,
 )
+from .SC4Constants import RKT0, RKT4, RKT4XM
 from .SC4Data import *
 from .SC4DataFunctions import (
     LOT_CONFIG_PROPERTY_FIRST,
@@ -2350,10 +2351,10 @@ class LotEditorWin(wx.Frame):
                 p_ex = getattr(p_desc, "exemplar", None)
                 if p_ex is None:
                     continue
-                if bin(cfg.rotations & 0x0F).count("1") > 1 and p_ex.GetProp(0x27812820) is not None:
+                if bin(cfg.rotations & 0x0F).count("1") > 1 and p_ex.GetProp(RKT0) is not None:
                     warnings.append(LEXT21SummaryWarning % (LEXT21Rkt0Warning, p_desc.name))
                     break
-                if cfg.flips in (FLIP_ANY, FLIP_FLIPPED_ONLY) and p_ex.GetProp(0x27812824) is not None and p_ex.GetProp(0x27812825) is None:
+                if cfg.flips in (FLIP_ANY, FLIP_FLIPPED_ONLY) and p_ex.GetProp(RKT4) is not None and p_ex.GetProp(RKT4XM) is None:
                     warnings.append(LEXT21SummaryWarning % (LEXT21Rkt4FlipWarning, p_desc.name))
                     break
             lines = [

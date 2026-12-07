@@ -203,3 +203,23 @@ def test_rhw_tile_exemplar_in_dirt_road_group_is_found():
     resolver = NetworkTileResolver(vdat)
     resolver._ensure_index()
     assert resolver._tile_exemplars[0x57631310] is entry
+
+
+def test_rkt4_warning_looks_for_the_rkt4xm_model():
+    from types import SimpleNamespace
+
+    from sc4pimx import translation as t
+    from sc4pimx.SC4Constants import RKT4, RKT4XM, RKT5
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4T21Data import new_t21_config
+
+    def summary(prop_ids):
+        prop = SimpleNamespace(name="Lamp", exemplar=SimpleNamespace(GetProp=lambda pid: [1] if pid in prop_ids else None))
+        editor = SimpleNamespace(exemplar=None, is_t21=True, _t21_cfg=new_t21_config((0x4B00,), "T21"),
+                                 props=[lot_object_row(0x1234)], floras=[],
+                                 virtualDAT=SimpleNamespace(FindPropFromID=lambda iid: prop))
+        return LotEditorWin._lot_summary_text(editor)
+
+    # 0x27812825 is RKT5, not RKT4xm: a prop with RKT4 and RKT5 still lacks the flipped model.
+    assert t.LEXT21Rkt4FlipWarning in summary({RKT4, RKT5})
+    assert t.LEXT21Rkt4FlipWarning not in summary({RKT4, RKT4XM})
