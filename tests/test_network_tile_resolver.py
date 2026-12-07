@@ -133,3 +133,19 @@ def test_the_tile_list_reads_its_files_without_the_resolver_lock(monkeypatch):
 
     assert resolved == ["fsh"]
     assert [t.tile_id for t in tiles] == [TILE]
+
+
+def test_the_tile_list_and_resolve_agree_on_the_kind():
+    vdat = make_vdat()
+    _fsh_tile(vdat, TILE)
+    _tile_exemplar(vdat, TILE, cohort_tgi=(0, 0, 0))  # FSH and an RKT: the game draws the model
+    _fsh_tile(vdat, 0x5D550000)
+    plain, _ex = make_exemplar_entry(vdat, (EXEMPLAR_TYPE, ROAD_TILE_GROUP, 0x5D550000), [(PROP_EXEMPLAR_TYPE, [1])])
+    empty, _ex = make_exemplar_entry(vdat, (EXEMPLAR_TYPE, ROAD_TILE_GROUP, 0x5D560000), [(PROP_EXEMPLAR_TYPE, [1])])
+    vdat.addEntries([plain, empty], None, False, False)
+    resolver = NetworkTileResolver(vdat)
+
+    kinds = {t.tile_id: t.kind for t in resolver.list_browseable_tiles()}
+
+    assert kinds == {TILE: "s3d", 0x5D550000: "fsh", 0x5D560000: "missing"}
+    assert kinds == {tid: resolver.resolve(tid).kind for tid in kinds}

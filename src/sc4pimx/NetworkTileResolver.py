@@ -88,7 +88,7 @@ class BrowseableNetworkTile:
     """Canonical network tile entry for NetworkTilePickerDlg."""
 
     tile_id: int
-    kind: str  # "fsh" | "s3d"
+    kind: str  # "fsh" | "s3d" | "missing", as in NetworkTileAsset
     has_sc4path: bool
     t21_count: int
     source_file: str
@@ -403,10 +403,26 @@ class NetworkTileResolver:
             return None
         return load_texture([entries.get((variation, zoom)) or entries.get((0, zoom)) for zoom in range(ZOOM_LEVELS)])
 
-    def _scan_tiles(self, fsh):
-        """(FSH runs, FSH widths) for the tile list. Reads the files, so call it without the lock."""
+    def _scan_tiles(self, fsh, tile_exemplars):
+        """(FSH widths, tile ID -> RKT) for the tile list. Reads the files, so call it without the lock."""
         runs = [iid for iid in sorted(fsh) if all((iid + z) in fsh for z in range(1, 5))]
-        return runs, _fsh_widths({fsh[i + z] for i in runs for z in (0, 1)})
+        widths = _fsh_widths({fsh[i + z] for i in runs for z in (0, 1)})
+        rkts: Dict[int, object] = {}
+        by_file: Dict[str, list] = {}
+        for tid, entry in tile_exemplars.items():
+            by_file.setdefault(getattr(entry, "fileName", "") or "", []).append((tid, entry))
+        for file_name, group in by_file.items():
+            try:
+                fh = open(file_name, "rb")
+            except OSError:
+                fh = None
+            try:
+                for tid, entry in sorted(group, key=lambda item: getattr(item[1], "initialFileLocation", 0)):
+                    rkts[tid] = self._tile_rkt(entry, fh)
+            finally:
+                if fh is not None:
+                    fh.close()
+        return runs, widths, rkts
 
     def list_browseable_tiles(self) -> List[BrowseableNetworkTile]:
         """Collapse zoom (+0..+4) and variation (+var*0x10) entries into canonical base tiles."""
@@ -419,8 +435,8 @@ class NetworkTileResolver:
             tile_exemplars = self._tile_exemplars
             sc4paths = self._sc4path_by_iid
         if scan is None:
-            scan = self._scan_tiles(fsh)
-        runs, widths = scan
+            scan = self._scan_tiles(fsh, tile_exemplars)
+        runs, widths, rkts = scan
 
         t21_index = getattr(self.virtual_dat, "t21TileIndex", {}) or {}
         bases: Dict[int, Dict[str, object]] = {}
@@ -457,16 +473,18 @@ class NetworkTileResolver:
             else:
                 rec["variations"].add(var_slot)
 
+        # The same kind as resolve(): a model when the tile exemplar has an RKT, else the FSH.
         for iid, entry in tile_exemplars.items():
+            has_model = rkts.get(iid) is not None
             rec = bases.get(iid)
-            if rec is None:
-                bases[iid] = {
-                    "kind": "s3d",
-                    "source_file": getattr(entry, "fileName", "") or "",
-                    "variations": set(),
-                }
-            else:
-                rec["kind"] = "s3d"
+            if rec is not None and not has_model:
+                continue
+            fsh_entries, avail_vars = self._collect_fsh(iid, has_model)
+            bases[iid] = {
+                "kind": "s3d" if has_model else "fsh" if fsh_entries else "missing",
+                "source_file": getattr(entry, "fileName", "") or "",
+                "variations": set(avail_vars),
+            }
 
         items: List[BrowseableNetworkTile] = []
         for tid in sorted(bases.keys()):
