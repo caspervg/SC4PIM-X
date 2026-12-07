@@ -130,6 +130,36 @@ def _fsh_widths(entries) -> Dict[int, Optional[int]]:
     return widths
 
 
+def load_sc4path_info(virtual_dat, iid: int, fallback: Optional[Dict[int, object]] = None) -> Dict[str, object]:
+    """The SC4Path *iid* as {"iid", "path_file", "entry", "error"}. Looks in the SC4Path groups, then in
+    *fallback* (instance ID -> entry). Thread-safe: the entry does not change."""
+    iid = int(iid) & 0xFFFFFFFF
+    info: Dict[str, object] = {"iid": iid, "path_file": None, "entry": None, "error": "missing"}
+    entry = None
+    for gid in SC4PATH_GIDS:
+        entry = virtual_dat.getEntry(SC4PATH_TYPE, gid, iid)
+        if entry is not None:
+            break
+    if entry is None and fallback is not None:
+        entry = fallback.get(iid)
+    if entry is None:
+        return info
+    info["entry"] = entry
+    try:
+        content = snapshot_entry_content(entry)
+        if content is None:
+            info["error"] = "unreadable"
+            return info
+        info["path_file"] = parse_sc4path(content)
+        info["error"] = ""
+    except SC4PathParseError as exc:
+        info["error"] = f"parse error: {exc}"
+    except Exception as exc:
+        logger.warning("Failed to load SC4Path 0x%08X", iid, exc_info=True)
+        info["error"] = f"load error: {exc}"
+    return info
+
+
 class NetworkTileResolver:
     """Lazy network tile asset resolver bound to a VirtualDat instance."""
 
@@ -188,33 +218,6 @@ class NetworkTileResolver:
         if entry is not None:
             return entry
         return self._fsh_fallback.get(iid)
-
-    def _resolve_sc4path(self, tile_id: int) -> Dict[str, object]:
-        tid = int(tile_id) & 0xFFFFFFFF
-        info: Dict[str, object] = {"iid": tid, "path_file": None, "entry": None, "error": "missing"}
-        entry = None
-        for gid in SC4PATH_GIDS:
-            entry = self.virtual_dat.getEntry(SC4PATH_TYPE, gid, tid)
-            if entry is not None:
-                break
-        if entry is None:
-            entry = self._sc4path_by_iid.get(tid)
-        if entry is None:
-            return info
-        info["entry"] = entry
-        try:
-            content = snapshot_entry_content(entry)
-            if content is None:
-                info["error"] = "unreadable"
-                return info
-            info["path_file"] = parse_sc4path(content)
-            info["error"] = ""
-        except SC4PathParseError as exc:
-            info["error"] = f"parse error: {exc}"
-        except Exception as exc:
-            logger.debug("Failed to parse SC4Path 0x%08X: %s", tid, exc)
-            info["error"] = f"load error: {exc}"
-        return info
 
     def _resolve_tile_exemplar_s3d(self, tile_id: int):
         """Check the AutoTileBase exemplar of *tile_id* in a network tile group for an RKT.
@@ -296,7 +299,7 @@ class NetworkTileResolver:
             if s3d_entry is not None:
                 source_file = getattr(s3d_entry, "fileName", "") or ""
 
-        sc4path_info = self._resolve_sc4path(tid)
+        sc4path_info = load_sc4path_info(self.virtual_dat, tid, self._sc4path_by_iid)
         label = "0x%08X" % tid
         if source_file:
             label = f"{label} ({os.path.basename(source_file)})"

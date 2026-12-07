@@ -171,3 +171,24 @@ def test_point_transforms_and_orientation():
     assert rotate_local_point(point, 3).y_north == pytest.approx(2.0)
     assert point_to_lot_2d(1, 2, 0, point) == pytest.approx((22.0, 32.0))
     assert point_to_lot_3d(1, 2, 0, point) == pytest.approx((22.0, 3.65, 32.0))
+
+
+def test_one_sc4path_lookup_serves_the_lot_editor_and_the_network_tiles():
+    from types import SimpleNamespace
+
+    from sc4pimx.NetworkTileResolver import load_sc4path_info
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4PathReader import SC4PATH_GIDS, SC4PATH_TYPE
+
+    text = SAMPLE_V11.encode("ascii")
+    entry = SimpleNamespace(tgi=(SC4PATH_TYPE, SC4PATH_GIDS[0], 0x5000), content=text, rawContent=text)
+    vdat = SimpleNamespace(getEntry=lambda t, g, i: entry if (t, g, i) == entry.tgi else None)
+    editor = SimpleNamespace(virtualDAT=vdat, _sc4path_cache={})
+
+    info = LotEditorWin._resolve_sc4path_info(editor, 0x5000)
+
+    assert info["entry"] is entry and info["error"] == "" and info["path_file"] is not None
+    # The lookup does not drop the loaded content of the entry.
+    assert entry.content is text
+    assert LotEditorWin._resolve_sc4path_info(editor, 0x5000) is info
+    assert load_sc4path_info(vdat, 0x5001)["error"] == "missing"

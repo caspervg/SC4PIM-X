@@ -64,7 +64,7 @@ from . import FSHConverter, SC4IconMakerDlg, SC4Matrix, UITheme, treeDnD
 from .ATCReader import ATC
 from .config import load_lot_editor, save_lot_editor
 from .LotTextures import PREVIEW_ZOOM, load_lot_texture, zoom_images
-from .NetworkTileResolver import RAIL_TILE_EXEMPLAR_GROUP
+from .NetworkTileResolver import RAIL_TILE_EXEMPLAR_GROUP, load_sc4path_info
 from .paths import background_path
 from .S3DShaders import (
     DAY_PRESET,
@@ -126,12 +126,6 @@ from .SC4NetworkRules import (
     rotated,
 )
 from .SC4OpenGL import MyCanvasBase
-from .SC4PathReader import (
-    SC4PATH_GIDS,
-    SC4PATH_TYPE,
-    SC4PathParseError,
-    parse_sc4path,
-)
 from .SC4PropTiming import (
     clamp_date,
     is_night,
@@ -5052,34 +5046,10 @@ class LotEditorWin(wx.Frame):
         iid = int(iid) & 0xFFFFFFFF
         if iid == 0:
             return {"iid": 0, "path_file": None, "entry": None, "error": ""}
-        cached = self._sc4path_cache.get(iid)
-        if cached is not None:
-            return cached
-        info = {"iid": iid, "path_file": None, "entry": None, "error": "missing"}
-        entry = self._find_sc4path_entry(iid)
-        if entry is not None:
-            info["entry"] = entry
-            try:
-                entry.read_file(None, True, True)
-                info["path_file"] = parse_sc4path(entry.content)
-                info["error"] = ""
-            except SC4PathParseError as exc:
-                info["error"] = "parse error: %s" % exc
-            except Exception as exc:
-                logger.exception("Failed to load SC4Path 0x%08X", iid)
-                info["error"] = "load error: %s" % exc
-            finally:
-                entry.rawContent = None
-                entry.content = None
-        self._sc4path_cache[iid] = info
+        info = self._sc4path_cache.get(iid)
+        if info is None:
+            info = self._sc4path_cache[iid] = load_sc4path_info(self.virtualDAT, iid)
         return info
-
-    def _find_sc4path_entry(self, iid):
-        for gid in SC4PATH_GIDS:
-            entry = self.virtualDAT.getEntry(SC4PATH_TYPE, gid, iid)
-            if entry is not None:
-                return entry
-        return None
 
     def _build_t21_bar(self, parent):
         """Toolbar of the T21 editor: the tile under preview, how to show it, and the T21 actions."""
