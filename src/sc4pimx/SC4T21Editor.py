@@ -663,6 +663,7 @@ class T21EditorMixin:
         rul0 = self._t21_rules()[0] if self._t21_sim and current is not None else None
         self._t21_ring_btn.Enable(bool(self._t21_sim and rul0 and next_in_ring(rul0, current) is not None))
         read_only = self._t21_is_read_only()
+        self._t21_pick_btn.Enable(not read_only)
         self._t21_pattern_panel.load(cfg.pattern, cfg.pattern_size)
         self._t21_pattern_panel.Enable(not read_only)
         self._t21_sim_lbl.SetLabel(self._t21_sim_text)
@@ -760,6 +761,8 @@ class T21EditorMixin:
         self._request_draw()
 
     def _on_t21_pick_tile(self, _evt):
+        if self._t21_is_read_only():
+            return
         self._t21_sim_base = None
         from .T21ManagerDlg import pick_network_tile
 
@@ -780,7 +783,9 @@ class T21EditorMixin:
         ))
 
     def _t21_write_config(self, cfg):
-        """Write *cfg* to the T21 and show the result everywhere it appears."""
+        """Write *cfg* to the T21 and show the result everywhere it appears. A read-only T21 does not change."""
+        if self._t21_is_read_only():
+            return
         apply_t21_config(self.exemplar, cfg, self.virtualDAT.properties)
         self.exemplar.modified = True
         self._t21_config_changed()

@@ -177,3 +177,20 @@ def test_a_shadowed_t21_tab_does_not_save(monkeypatch):
     App.NoteBookPanel.OnSaveTab(page, None)
 
     assert shown and shown[0][0] == App.LEXT21ShadowedReadOnlyMsg
+
+
+def test_a_read_only_t21_does_not_change(monkeypatch):
+    from sc4pimx import SC4T21Editor as LP
+    from sc4pimx import T21ManagerDlg
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    written, picked = [], []
+    monkeypatch.setattr(LP, "apply_t21_config", lambda *a: written.append(a))
+    monkeypatch.setattr(T21ManagerDlg, "pick_network_tile", lambda *a: picked.append(a) or 0x4B00)
+    ed = SimpleNamespace(_t21_is_read_only=lambda: True, _t21_config_changed=lambda: None)
+    ed._t21_write_config = lambda cfg: LotEditorWin._t21_write_config(ed, cfg)
+
+    LotEditorWin._on_t21_pick_tile(ed, None)
+    LotEditorWin._t21_write_config(ed, object())
+
+    assert written == [] and picked == []
