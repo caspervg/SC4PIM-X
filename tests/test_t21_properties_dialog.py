@@ -384,3 +384,21 @@ def test_a_filter_keystroke_does_not_analyse_the_tile_again(monkeypatch, tmp_pat
         assert calls.count("analyze_tile_conflicts") == 0 and calls.count("pattern_claims") <= 1
     finally:
         dlg.Destroy()
+
+
+def test_a_tile_id_edit_in_the_property_table_moves_the_t21_to_the_new_tile(tmp_path):
+    from sc4pimx.SC4DatTools import CreateAProp
+    from sc4pimx.SC4PIMApp import NoteBookPanel
+    from sc4pimx.SC4T21Data import PROP_NETWORK_TILE_ID
+
+    vdat, source, _nb, _opened = _t21_vdat(tmp_path)
+    vdat.RegisterT21Descriptor(source)
+    refreshed = []
+    page = SimpleNamespace(descriptor=source, exemplar=source.entry.exemplar, virtual_dat=vdat,
+                           lotEditorWin=SimpleNamespace(RefreshT21State=lambda: refreshed.append(True)))
+    page.exemplar.AddTextProp(CreateAProp(vdat.properties[PROP_NETWORK_TILE_ID], [0x5000]))
+
+    NoteBookPanel._refresh_t21_rules(page)
+
+    assert source.tile_ids == (0x5000,) and vdat.t21TileIndex == {0x5000: [source]}
+    assert refreshed == [True]

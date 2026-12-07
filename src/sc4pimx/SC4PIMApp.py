@@ -3254,6 +3254,15 @@ class NoteBookPanel(wx.Panel):
     def _safe_exemplar_name(self):
         return t21_display_name(self.exemplar, self.exemplar.entry)
 
+    def _refresh_t21_rules(self):
+        """After a table edit, the T21 list, the tile index and the T21 Editor show the new rules."""
+        if not isinstance(self.descriptor, T21Desc):
+            return
+        self.virtual_dat.RefreshT21Descriptor(self.descriptor, self.exemplar)
+        ed = getattr(self, 'lotEditorWin', None)
+        if ed:
+            ed.RefreshT21State()
+
     def _show_name_in_tab(self):
         # Not currentPage: the T21 Editor or a tab close can act on a tab that is not selected.
         index = self.parent.FindPage(self)
@@ -3663,6 +3672,7 @@ class NoteBookPanel(wx.Panel):
                 listItems.SetItem(idx, 4, '%s' % formatted)
                 self.bSave.Enable(True)
                 self.descriptor.name = self._safe_exemplar_name()
+                self._refresh_t21_rules()
                 self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
                 self.parent.parent.listItems.Refresh()
                 self.listProperties.DeleteAllItems()
@@ -3702,6 +3712,7 @@ class NoteBookPanel(wx.Panel):
                 listItems.SetItem(idx, 4, '%s' % formatted)
                 self.bSave.Enable(True)
                 self.descriptor.name = self._safe_exemplar_name()
+                self._refresh_t21_rules()
                 self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
                 self.parent.parent.listItems.Refresh()
                 self.listProperties.DeleteAllItems()
@@ -3749,6 +3760,7 @@ class NoteBookPanel(wx.Panel):
             listItems.SetItem(idx, 4, '%s' % formatted)
             self.bSave.Enable(True)
             self.descriptor.name = self._safe_exemplar_name()
+            self._refresh_t21_rules()
             self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
             self.parent.parent.listItems.Refresh()
             self.listProperties.DeleteAllItems()
@@ -5699,6 +5711,7 @@ class NoteBookPanel(wx.Panel):
                     self.FillTheList()
                     self.bSave.Enable(True)
                     self.descriptor.name = self._safe_exemplar_name()
+                    self._refresh_t21_rules()
                     self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
                     self.parent.parent.tree.Recategorize(self.descriptor)
                     self.parent.parent.listItems.Refresh()
@@ -5760,6 +5773,7 @@ class NoteBookPanel(wx.Panel):
             self.FillTheList()
             self.bSave.Enable(True)
             self.descriptor.name = self._safe_exemplar_name()
+            self._refresh_t21_rules()
             self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
             self.parent.parent.tree.Recategorize(self.descriptor)
             self.parent.parent.listItems.Refresh()
@@ -5788,6 +5802,7 @@ class NoteBookPanel(wx.Panel):
             self.FillTheList()
             self.bSave.Enable(True)
             self.descriptor.name = self._safe_exemplar_name()
+            self._refresh_t21_rules()
             self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
             self.parent.parent.tree.Recategorize(self.descriptor)
             self.parent.parent.listItems.Refresh()
