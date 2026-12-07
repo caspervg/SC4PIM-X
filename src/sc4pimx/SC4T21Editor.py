@@ -165,16 +165,10 @@ class T21EditorMixin:
         self._t21_tile_flip = self._t21_cfg.flips == FLIP_FLIPPED_ONLY
         self._t21_tile_id = None
         self._t21_piece_labels = {}
-        resolver = virtualDAT.GetNetworkTileResolver()
-        asset = resolver.resolve(self._t21_tid())
-        self._t21_variation = resolver.suggest_variation_for_t21(asset, self._t21_cfg.wealths)
+        self._t21_select_tile(self._t21_tid())
         self._t21_user_view_rot = {"2d": 0, "3d": 0}
         self._t21_sync_camera()
         self._t21_tile_viewers = {}
-        self._t21_sim_layout = default_layout(self._t21_tid())
-        self._t21_sim_piece = None
-        self._t21_sim_base = None
-        self._t21_sim_anchor = None
         cfg, n = self._t21_cfg, normalize_pattern_size(self._t21_cfg.pattern_size)
         self._t21_sim_origin = next(
             ([x, z] for z in range(n) for x in range(n) if pattern_cell_active(cfg.pattern, n, x, z)), [0, 0]
@@ -693,19 +687,24 @@ class T21EditorMixin:
         self._request_draw()
 
     def _on_t21_tile_select(self, _evt):
-        self._t21_sim_base = None
         idx = self._t21_tile_choice.GetSelection()
         ids = self._t21_cfg.tile_ids
         if not 0 <= idx < len(ids) or ids[idx] == self._t21_tid():
             return
-        self._t21_tile_id = ids[idx]
-        self._t21_sim_piece = None
-        self._t21_sim_layout = default_layout(self._t21_tile_id)
-        resolver = self.virtualDAT.GetNetworkTileResolver()
-        self._t21_variation = resolver.suggest_variation_for_t21(resolver.resolve(self._t21_tile_id), self._t21_cfg.wealths)
+        self._t21_select_tile(ids[idx])
         self._load_t21_backdrop()
         self._update_lot_context()
         self._request_draw()
+
+    def _t21_select_tile(self, tid):
+        """Preview tile *tid* in its default layout, with the variation that suits the wealths of the T21."""
+        self._t21_tile_id = tid
+        self._t21_sim_base = None
+        self._t21_sim_piece = None
+        self._t21_sim_anchor = None
+        self._t21_sim_layout = default_layout(tid)
+        resolver = self.virtualDAT.GetNetworkTileResolver()
+        self._t21_variation = resolver.suggest_variation_for_t21(resolver.resolve(tid), self._t21_cfg.wealths)
 
     def _on_t21_overlay_toggle(self, _evt):
         self._t21_show_paths = self._t21_paths_cb.IsChecked()
@@ -726,24 +725,24 @@ class T21EditorMixin:
         self._t21_sim_refresh()
 
     def _on_t21_piece_select(self, _evt):
-        self._t21_sim_base = None
         idx = self._t21_piece_choice.GetSelection()
         if 0 <= idx < len(self._t21_piece_ids):
+            self._t21_sim_base = None
             self._t21_sim_piece = (self._t21_piece_ids[idx], 0)
             self._t21_sim_layout = "piece"
             self._t21_sim_refresh()
 
     def _on_t21_sim_turn(self, _evt):
-        self._t21_sim_base = None
         if self._t21_sim_piece is not None:
+            self._t21_sim_base = None
             self._t21_sim_piece = (self._t21_sim_piece[0], (self._t21_sim_piece[1] + 1) % 4)
             self._t21_sim_refresh()
 
     def _on_t21_sim_ring(self, _evt):
-        self._t21_sim_base = None
         rul0 = self._t21_rules()[0]
         nxt = next_in_ring(rul0, self._t21_sim_piece[0]) if rul0 and self._t21_sim_piece else None
         if nxt is not None:
+            self._t21_sim_base = None
             self._t21_sim_piece = (nxt, 0)
             self._t21_sim_refresh()
 
@@ -760,16 +759,14 @@ class T21EditorMixin:
     def _on_t21_pick_tile(self, _evt):
         if self._t21_is_read_only():
             return
-        self._t21_sim_base = None
         from .T21ManagerDlg import pick_network_tile
 
         tid = self._t21_tid()
         new_tid = pick_network_tile(self, self.virtualDAT, tid)
-        if new_tid is None:
+        if new_tid is None or new_tid == tid:
             return
         cfg = dataclasses.replace(self._t21_cfg, tile_ids=replace_tile_id(self._t21_cfg.tile_ids, tid, new_tid))
-        self._t21_tile_id = new_tid
-        self._t21_sim_piece = None
+        self._t21_select_tile(new_tid)
         self._t21_write_config(cfg)
 
     def _on_t21_pattern_change(self, pattern, size):

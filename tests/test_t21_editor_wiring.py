@@ -237,3 +237,47 @@ def test_a_turn_of_the_3d_view_stays_when_the_tile_rotation_changes():
 
     assert ed.rotation3D == t21_view_rotation(1, 1, False)
     assert ed.rotation2D == t21_view_rotation(0, 1, False)
+
+
+def _tile_editor(monkeypatch, picked):
+    from sc4pimx import SC4T21Editor as LP
+    from sc4pimx import T21ManagerDlg
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4T21Data import new_t21_config
+
+    monkeypatch.setattr(T21ManagerDlg, "pick_network_tile", lambda *a: picked)
+    monkeypatch.setattr(LP, "default_layout", lambda tid: "piece" if tid == 0x5D340100 else "single")
+    resolver = SimpleNamespace(resolve=lambda tid: tid, suggest_variation_for_t21=lambda asset, wealths: 3)
+    written = []
+    ed = SimpleNamespace(_t21_cfg=new_t21_config((0x4B00, 0x4C00), "T21"), _t21_tile_id=0x4B00,
+                         _t21_sim_base="adopted", _t21_sim_piece=(1, 0), _t21_sim_anchor=None,
+                         _t21_sim_layout="run", _t21_variation=0, _t21_is_read_only=lambda: False,
+                         _t21_tile_choice=SimpleNamespace(GetSelection=lambda: 0),
+                         virtualDAT=SimpleNamespace(GetNetworkTileResolver=lambda: resolver),
+                         _t21_write_config=written.append)
+    for name in ("_t21_tid", "_t21_select_tile"):
+        setattr(ed, name, getattr(LotEditorWin, name).__get__(ed))
+    return ed, written
+
+
+def test_a_cancelled_tile_pick_or_the_same_tile_keeps_the_adopted_neighbourhood(monkeypatch):
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    ed, written = _tile_editor(monkeypatch, None)
+
+    LotEditorWin._on_t21_pick_tile(ed, None)
+    LotEditorWin._on_t21_tile_select(ed, None)
+
+    assert ed._t21_sim_base == "adopted" and ed._t21_sim_layout == "run" and written == []
+
+
+def test_change_tile_sets_the_layout_and_the_variation_of_the_new_tile(monkeypatch):
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    ed, written = _tile_editor(monkeypatch, 0x5D340100)
+
+    LotEditorWin._on_t21_pick_tile(ed, None)
+
+    assert written[0].tile_ids == (0x5D340100, 0x4C00)
+    assert ed._t21_tile_id == 0x5D340100 and ed._t21_sim_layout == "piece" and ed._t21_variation == 3
+    assert ed._t21_sim_base is None and ed._t21_sim_piece is None
