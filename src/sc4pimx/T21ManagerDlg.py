@@ -576,7 +576,11 @@ class _LazyTileGrid(wx.VScrolledWindow):
         def _worker():
             if gen != self._generation:
                 return
-            pil_img = self._resolver.get_tile_thumbnail_pil(tile_id, variation=0, size=64)
+            try:
+                pil_img = self._resolver.get_tile_thumbnail_pil(tile_id, variation=0, size=64)
+            except Exception:
+                logger.warning("No thumbnail for network tile 0x%08X", tile_id, exc_info=True)
+                pil_img = None
             if gen != self._generation:
                 return
             wx.CallAfter(self._on_thumb_ready, gen, tile_id, pil_img)
@@ -588,13 +592,16 @@ class _LazyTileGrid(wx.VScrolledWindow):
             return
         self._pending.discard(tile_id)
         try:
-            self._bitmaps[tile_id] = BitmapFromPIL(pil_img)
-            if len(self._bitmaps) > 512:
-                # Keep memory bounded
-                self._bitmaps.pop(next(iter(self._bitmaps)))
-            self.Refresh(False)
+            bitmap = BitmapFromPIL(pil_img) if pil_img is not None else None
         except Exception:
-            pass
+            logger.warning("No thumbnail for network tile 0x%08X", tile_id, exc_info=True)
+            bitmap = None
+        # None: the tile keeps its empty square and is not asked for again.
+        self._bitmaps[tile_id] = bitmap
+        if len(self._bitmaps) > 512:
+            # Keep memory bounded
+            self._bitmaps.pop(next(iter(self._bitmaps)))
+        self.Refresh(False)
 
     def _on_paint(self, _evt) -> None:
         dc = wx.AutoBufferedPaintDC(self)

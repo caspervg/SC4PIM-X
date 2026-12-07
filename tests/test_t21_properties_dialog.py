@@ -402,3 +402,32 @@ def test_a_tile_id_edit_in_the_property_table_moves_the_t21_to_the_new_tile(tmp_
 
     assert source.tile_ids == (0x5000,) and vdat.t21TileIndex == {0x5000: [source]}
     assert refreshed == [True]
+
+
+def test_a_tile_thumbnail_that_fails_is_logged_and_not_asked_again(caplog):
+    import logging
+
+    import wx
+
+    from sc4pimx.T21ManagerDlg import _LazyTileGrid
+
+    global _APP
+    _APP = wx.App.Get() or wx.App(False)
+    calls = []
+
+    def broken(tile_id, **_kw):
+        calls.append(tile_id)
+        raise ValueError("bad FSH")
+
+    frame = wx.Frame(None)
+    grid = _LazyTileGrid(frame, SimpleNamespace(get_tile_thumbnail_pil=broken), None, None)
+    try:
+        with caplog.at_level(logging.WARNING):
+            grid._request_thumb(0x4B00)
+            grid._executor.shutdown(wait=True)
+            wx.GetApp().ProcessPendingEvents()
+            grid._request_thumb(0x4B00)
+        assert calls == [0x4B00]
+        assert any("0x00004B00" in r.getMessage() for r in caplog.records)
+    finally:
+        frame.Destroy()
