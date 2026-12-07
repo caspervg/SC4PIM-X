@@ -55,7 +55,6 @@ from .SC4Constants import EXEMPLAR_TYPE as _BUILDING_EXEMPLAR_TYPE
 from .SC4Constants import LTEXT_TYPE as _LTEXT_TYPE
 from .SC4MenuScanner import EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP, invalidate_menu_cache
 from .SC4T21Data import (
-    EXEMPLAR_TYPE_T21,
     FLIP_ANY,
     FLIP_FLIPPED_ONLY,
     FLIP_UNFLIPPED_ONLY,
@@ -745,7 +744,7 @@ def _deduplicate_entries(entries):
     return [by_tgi[tgi] for tgi in order]
 
 
-def publish_new_t21_entry(nb, virtual_dat, maxis_folder, entry, is_override=False):
+def publish_new_t21_entry(nb, virtual_dat, entry, is_override=False):
     """Register a new T21 entry, list it, and open it in a tab of *nb*. Returns its descriptor."""
     tgi = tuple(entry.tgi)
     if is_override:
@@ -757,17 +756,12 @@ def publish_new_t21_entry(nb, virtual_dat, maxis_folder, entry, is_override=Fals
             virtual_dat.RegisterT21Descriptor(old_desc, shadowed=True)
         _remove_descriptors_for_tgis(virtual_dat, (tgi,))
     virtual_dat.addEntries([entry], None, False, False)
-    desc = T21Desc(entry, virtual_dat, maxis_folder=maxis_folder, release_exemplar=False)
-    virtual_dat.RegisterT21Descriptor(desc)
     t21_cat = virtual_dat.categories.get(T21_CATEGORY_ID)
-    if t21_cat is not None:
-        if is_override:
-            for sh in virtual_dat.t21ShadowedDescriptors:
-                if sh.tgi == tgi and sh not in t21_cat.descriptors:
-                    t21_cat.descriptors.append(sh)
-        if desc not in t21_cat.descriptors:
-            t21_cat.descriptors.append(desc)
-            desc.cats.append(t21_cat.ID)
+    if t21_cat is not None and is_override:
+        for sh in virtual_dat.t21ShadowedDescriptors:
+            if sh.tgi == tgi and sh not in t21_cat.descriptors:
+                t21_cat.descriptors.append(sh)
+    desc = virtual_dat.AddT21Entry(entry, release_exemplar=False)
     if is_override:
         nb.RefreshOpenDescriptor(desc, virtual_dat)
     nb.AddNewDesc(desc, virtual_dat, False)
@@ -1148,10 +1142,7 @@ def _remove_patch_submenu_member(virtual_dat, menu_id, target_tgi):
                 _write_entries_atomic(file_name, remaining_entries, bRecompress=False)
             else:
                 os.unlink(file_name)
-            if hasattr(virtual_dat, 'cohorts') and entry in virtual_dat.cohorts:
-                virtual_dat.cohorts.remove(entry)
-            if hasattr(virtual_dat, 'allEntries') and entry in virtual_dat.allEntries:
-                virtual_dat.allEntries.remove(entry)
+            virtual_dat.RemoveEntry(entry)
         touched += 1
     if touched:
         invalidate_menu_cache(virtual_dat)
@@ -2627,32 +2618,14 @@ class MyTreeCtrl(wx.TreeCtrl):
         # the unified T21 browser can display and clone them as safe overrides
         # without parsing unrelated SimCity_1..5.dat exemplars.
         if is_standard and entry.tgi[0] == EXEMPLAR_TYPE and entry.tgi[1] == T21_GROUP_ID:
-            if 'exemplar' not in entry.__dict__:
-                try:
-                    entry.read_file(None, True, True)
-                except OSError as exc:
-                    logger.warning('Skipping unreadable entry %s in %s: %s',
-                                   entry.tgi, entry.fileName, exc)
-                    return
-                exemplar = SC4Exemplar(entry, virtual_dat)
-                entry.exemplar = exemplar
+            if 'exemplar' in entry.__dict__:
                 entry.rawContent = None
                 entry.content = None
-            else:
-                entry.rawContent = None
-                entry.content = None
-                exemplar = entry.exemplar
-            _0x10 = exemplar.GetProp(16)
-            if _0x10 is not None and _0x10[0] == EXEMPLAR_TYPE_T21:
-                desc = T21Desc(entry, virtual_dat, release_exemplar=True)
-                virtual_dat.RegisterT21Descriptor(desc)
-                t21_cat = virtual_dat.categories.get(T21_CATEGORY_ID)
-                if t21_cat is not None:
-                    t21_cat.descriptors.append(desc)
-                    desc.cats.append(t21_cat.ID)
-            else:
-                entry.exemplar.free()
-                del entry.exemplar
+            try:
+                virtual_dat.AddT21Entry(entry)
+            except OSError as exc:
+                logger.warning('Skipping unreadable entry %s in %s: %s',
+                               entry.tgi, entry.fileName, exc)
             return
         if not is_standard and entry.tgi[0] == EXEMPLAR_TYPE:
             if 'exemplar' not in entry.__dict__:
@@ -2671,16 +2644,11 @@ class MyTreeCtrl(wx.TreeCtrl):
                 entry.rawContent = None
                 entry.content = None
                 exemplar = entry.exemplar
+            if exemplar.IsT21():
+                virtual_dat.AddT21Entry(entry)
+                return
             desc = None
             _0x10 = exemplar.GetProp(16)
-            if _0x10 is not None and _0x10[0] == EXEMPLAR_TYPE_T21:
-                desc = T21Desc(entry, virtual_dat, release_exemplar=True)
-                virtual_dat.RegisterT21Descriptor(desc)
-                t21_cat = virtual_dat.categories.get(T21_CATEGORY_ID)
-                if t21_cat is not None:
-                    t21_cat.descriptors.append(desc)
-                    desc.cats.append(t21_cat.ID)
-                return
             if _0x10 is not None and _0x10[0] == 30:
                 desc = PropDesc(entry)
             if _0x10 is not None and _0x10[0] == 2:
@@ -4214,7 +4182,7 @@ class NoteBookPanel(wx.Panel):
                 menu.AppendSeparator()
             menu.Append(self.popupID14, popupPropertyMenuItem14 % includedCats[0][0])
         bSep = False
-        if self.exemplar.GetProp(16)[0] not in (16, EXEMPLAR_TYPE_T21):
+        if self.exemplar.GetProp(16)[0] != 16 and not self.exemplar.IsT21():
             if self.exemplar.GetProp(662775840) is None and self.exemplar.GetProp(662775843) is None:
                 if not bSep:
                     bSep = True
@@ -4271,7 +4239,7 @@ class NoteBookPanel(wx.Panel):
             if _tp.has_transit_presets(self.virtual_dat):
                 menu.AppendSeparator()
                 menu.Append(self.popupID39, LEXTransitPresetMenuItem)
-        if self.exemplar.GetProp(16)[0] == EXEMPLAR_TYPE_T21:
+        if self.exemplar.IsT21():
             menu.AppendSeparator()
             menu.Append(self.popupID_t21_editor, LEXT21VisualEditorMenuItem)
             menu.Append(self.popupID_t21_props, LEXT21PropertiesMenuItem)
@@ -5122,7 +5090,7 @@ class NoteBookPanel(wx.Panel):
         return frame
 
     def _publish_new_t21_entry(self, entry, is_override=False):
-        return publish_new_t21_entry(self.parent, self.virtual_dat, self._maxis_folder(), entry, is_override)
+        return publish_new_t21_entry(self.parent, self.virtual_dat, entry, is_override)
 
     def copy_t21(self, desc, modes=None):
         """Ask how to copy *desc*, write the copy, and open it. Returns the new descriptor or None."""
@@ -7569,7 +7537,7 @@ class MainFrame(wx.Frame):
             logger.exception('Writing a new T21 to %s failed', path)
             wx.MessageBox(str(exc), LEXT21NewTitle, wx.OK | wx.ICON_ERROR, self)
             return None
-        publish_new_t21_entry(self.nb, vdat, maxis, entry)
+        publish_new_t21_entry(self.nb, vdat, entry)
         page = self.nb.GetPage(self.nb.GetSelection())
         page.OnOpenT21Editor(None)
         return page.lotEditorWin

@@ -120,7 +120,6 @@ from .SC4DataFunctions import (
 from .SC4LETools import *
 from .SC4LightingProfiles import lighting_profile, lighting_profiles
 from .SC4NetworkRules import (
-    network_rules,
     next_in_ring,
     piece_name,
     place_rule,
@@ -5372,10 +5371,10 @@ class LotEditorWin(wx.Frame):
 
     def _t21_rules(self):
         """(RUL0, RUL1, tile ID -> RUL0 pieces that lay it) of the loaded plugins."""
-        if getattr(self.virtualDAT, "_t21_network_rules", None) is None:
+        if not self.virtualDAT.HasNetworkRules():
             with wx.BusyCursor():
-                return network_rules(self.virtualDAT)
-        return network_rules(self.virtualDAT)
+                return self.virtualDAT.GetNetworkRules()
+        return self.virtualDAT.GetNetworkRules()
 
     def _t21_piece_cells(self, rule_id, turns):
         rul0, rul1, _index = self._t21_rules()

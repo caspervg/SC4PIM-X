@@ -155,6 +155,11 @@ class NetworkTileResolver:
             self._thumb_cache.clear()
             self._browse_list = None
 
+    def invalidate_t21_counts(self) -> None:
+        """Drop the tile list, which counts the T21s of each tile. The other caches stay."""
+        with self._lock:
+            self._browse_list = None
+
     def _ensure_index(self) -> None:
         if self._indexed:
             return

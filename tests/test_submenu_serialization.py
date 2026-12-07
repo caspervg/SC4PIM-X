@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+from conftest import make_vdat
+
 from sc4pimx.SC4DatTools import CreateAProp
 from sc4pimx.SC4MenuScanner import EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP
 from sc4pimx.SC4PIMApp import (
@@ -173,9 +175,8 @@ def test_direct_batch_removal_removes_submenu_and_clears_empty_property(tmp_path
 def test_patch_cohort_member_removal_updates_and_unlinks_empty_file(tmp_path):
     targets_prop = _property(0x0062E78A, "Exemplar Patch Targets", 1)
     submenu_prop = _property(0xAA1DD399, "Building Submenus", 1)
-    virtual_dat = SimpleNamespace(
-        properties={targets_prop.ID: targets_prop, submenu_prop.ID: submenu_prop},
-    )
+    virtual_dat = make_vdat(read_properties=False)
+    virtual_dat.properties = {targets_prop.ID: targets_prop, submenu_prop.ID: submenu_prop}
     package = tmp_path / "SubmenuPatch_0xAAAA0001.SC4Desc"
     cohort = _new_exemplar_patch_entry(
         0x55550001,
@@ -187,9 +188,8 @@ def test_patch_cohort_member_removal_updates_and_unlinks_empty_file(tmp_path):
         ],
     )
     _write_entries_atomic(str(package), [cohort])
-    virtual_dat.cohorts = [cohort]
-    virtual_dat.allEntries = [cohort]
-    virtual_dat.GetAllEntriesFromFile = lambda path: [cohort] if path == str(package) else []
+    virtual_dat.addEntries([cohort], None, False, False)
+    virtual_dat.cohorts.append(cohort)
 
     assert _remove_patch_submenu_member(
         virtual_dat, 0xAAAA0001, (0x6534284A, 0x11111111, 0x22222222),
@@ -202,3 +202,5 @@ def test_patch_cohort_member_removal_updates_and_unlinks_empty_file(tmp_path):
     ) == 1
     assert not package.exists()
     assert virtual_dat.cohorts == []
+    assert virtual_dat.allEntries == []
+    assert virtual_dat.TGIIndex == {}
