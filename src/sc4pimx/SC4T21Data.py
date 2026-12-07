@@ -425,6 +425,7 @@ class T21Desc:
         "entry",
         "virtual_dat",
         "name",
+        "has_name_prop",
         "tile_ids",
         "pattern",
         "pattern_size",
@@ -476,6 +477,7 @@ class T21Desc:
                 self._exemplar_ref = ex
         else:
             self.name = t21_display_name(None, entry)
+            self.has_name_prop = False
             self.tile_ids = (0,)
             self.pattern = (0x0F, 0x0F, 0x0F, 0x0F)
             self.pattern_size = 4
@@ -529,6 +531,7 @@ class T21Desc:
         """Synchronize compact summary fields from a live SC4Exemplar."""
         cfg = parse_t21_config(exemplar)
         self.name = cfg.name if cfg.name.strip() else t21_display_name(exemplar, self.entry)
+        self.has_name_prop = cfg.has_name_prop
         self.tile_ids = cfg.tile_ids
         self.pattern = cfg.pattern
         self.pattern_size = cfg.pattern_size
@@ -547,8 +550,8 @@ class T21Desc:
 
     def to_config(self) -> T21Config:
         return T21Config(
-            name=self.name,
-            has_name_prop=not self.name.startswith("T21 0x"),
+            name=self.name if self.has_name_prop else "",
+            has_name_prop=self.has_name_prop,
             tile_ids=self.tile_ids,
             pattern=self.pattern,
             has_pattern_prop=True,

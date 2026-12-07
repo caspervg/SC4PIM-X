@@ -290,3 +290,16 @@ def test_engine_cell_rules():
     bare = T21Desc(entry2, vdat)
     assert bare.pattern == (0x0F,) * 4  # non-4-byte pattern is ignored by the game
     assert not bare.applies_at(0, 0, zone=0, wealth=0, rotation=0, flipped=False)  # no zones/wealth: never
+
+
+def test_to_config_keeps_a_name_that_looks_like_the_fallback():
+    vdat = make_vdat()
+    named, _ = _make_exemplar(vdat, [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]),
+                                     (PROP_EXEMPLAR_NAME, ["T21 0xDEADBEEF trees"])])
+    cfg = T21Desc(named, vdat).to_config()
+    assert cfg.has_name_prop and cfg.name == "T21 0xDEADBEEF trees"
+
+    unnamed, _ = _make_exemplar(vdat, [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21])], tgi=(EXEMPLAR_TYPE_ID, T21_GROUP_ID, 2))
+    desc = T21Desc(unnamed, vdat)
+    assert desc.name == "T21 0x00000002"
+    assert not desc.to_config().has_name_prop and desc.to_config().name == ""
