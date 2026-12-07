@@ -369,6 +369,7 @@ def CreateAPropFromString(prop, value):
     count = prop.Count
     if prop.Type != 'String':
         parts = [p for p in value.split(',') if p.strip() != '']
+        value = ','.join(parts)
         if count == 1 and len(parts) <= 1:
             count = 0
         else:
@@ -376,7 +377,7 @@ def CreateAPropFromString(prop, value):
     elif count == 1:
         count = 0
     if prop.Type == 'Bool':
-        value = ','.join(_normalize_bool_text_value(v) for v in value.split(','))
+        value = ','.join(_normalize_bool_text_value(v) for v in parts)
     if prop.Type == 'String':
         count = 1
         buffer = '0x%08x:{"%s"}=%s:%d:("%s")' % (prop.ID, prop.Name, prop.Type, count, value)
