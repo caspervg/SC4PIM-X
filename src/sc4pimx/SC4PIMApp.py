@@ -655,12 +655,38 @@ def _plugins_folder(frame):
     return getattr(frame, 'rootFolder', '') or _default_plugins_root()
 
 
-def _ask_t21_copy(parent, virtual_dat, plugins_dir, *, name, src_path, gid, modes):
-    """Show Copy T21, or New T21 for COPY_NEW. Returns (mode, path, iid, name), or None on Cancel."""
+def load_order_key(path, scan_jobs):
+    """The place of *path* in the load order of *scan_jobs* (see MainFrame.LoadDatas), or None if no job loads it.
+    A file with a larger key loads later and wins a TGI. In a folder, VirtualDat loads the files first, then the
+    subfolders, each sorted by name without case."""
+    target = os.path.normcase(os.path.abspath(path))
+    found = None
+    for index, (kind, name, recurse) in enumerate(scan_jobs):
+        base = os.path.normcase(os.path.abspath(name))
+        if kind == 'file':
+            if base == target:
+                found = (index, ())
+            continue
+        try:
+            rel = os.path.relpath(target, base)
+        except ValueError:
+            continue  # another drive
+        parts = rel.split(os.sep)
+        if parts[0] == os.pardir or (len(parts) > 1 and not recurse):
+            continue
+        # A later job that loads the file again wins.
+        found = (index, tuple((1, p.lower()) for p in parts[:-1]) + ((0, parts[-1].lower()),))
+    return found
+
+
+def _ask_t21_copy(parent, virtual_dat, plugins_dir, *, name, src_path, gid, modes, scan_jobs=(), tgi=None):
+    """Show Copy T21, or New T21 for COPY_NEW. Returns (mode, path, iid, name, wins), or None on Cancel.
+    *wins* is False when the file loads before the file that gives the T21 of *tgi* now."""
     from .T21ManagerDlg import CopyT21Dlg
 
     maxis = virtual_dat.maxis_folder
     tgis = virtual_dat.TGIIndex
+    winner = virtual_dat.getEntry(*tgi) if tgi is not None else None
     dlg = CopyT21Dlg(
         parent,
         name=name,
@@ -672,11 +698,13 @@ def _ask_t21_copy(parent, virtual_dat, plugins_dir, *, name, src_path, gid, mode
         iid_in_use=lambda iid: (EXEMPLAR_TYPE_ID, gid, iid) in tgis,
         is_protected=lambda path: is_protected_archive(path, maxis),
         modes=modes,
+        load_key=(lambda path: load_order_key(path, scan_jobs)) if scan_jobs else None,
+        winner_path=winner.fileName if winner is not None else '',
     )
     try:
         if dlg.ShowModal() != wx.ID_OK:
             return None
-        return dlg.mode, dlg.path, dlg.iid, dlg.name
+        return dlg.mode, dlg.path, dlg.iid, dlg.name, dlg.wins
     finally:
         dlg.Destroy()
 
@@ -776,10 +804,15 @@ def _deduplicate_entries(entries):
     return [by_tgi[tgi] for tgi in order]
 
 
-def publish_new_t21_entry(nb, virtual_dat, entry, is_override=False):
-    """Register a new T21 entry, list it, and open it in a tab of *nb*. Returns its descriptor."""
+def publish_new_t21_entry(nb, virtual_dat, entry, is_override=False, shadowed=False):
+    """Register a new T21 entry, list it, and open it in a tab of *nb*. Returns its descriptor.
+    *shadowed*: the file of *entry* loads before the file of the T21 with the same TGI, so the game keeps that T21."""
     tgi = tuple(entry.tgi)
-    if is_override:
+    if shadowed:
+        virtual_dat.shadowed.setdefault(tgi, []).append(entry.fileName)
+        virtual_dat.shadowed_entries.setdefault(tgi, []).append(entry)
+        is_override = False
+    elif is_override:
         # The copy wins the TGI: the T21s it replaces move to the shadowed list.
         superseded = [d for d in list(virtual_dat.t21Descriptors) if d.tgi == tgi]
         for old_desc in superseded:
@@ -787,13 +820,14 @@ def publish_new_t21_entry(nb, virtual_dat, entry, is_override=False):
             old_desc.is_shadowed = True
             virtual_dat.RegisterT21Descriptor(old_desc, shadowed=True)
         _remove_descriptors_for_tgis(virtual_dat, (tgi,))
-    virtual_dat.addEntries([entry], None, False, False)
+    if not shadowed:
+        virtual_dat.addEntries([entry], None, False, False)
     t21_cat = virtual_dat.categories.get(T21_CATEGORY_ID)
     if t21_cat is not None and is_override:
         for sh in virtual_dat.t21ShadowedDescriptors:
             if sh.tgi == tgi and sh not in t21_cat.descriptors:
                 t21_cat.descriptors.append(sh)
-    desc = virtual_dat.AddT21Entry(entry, release_exemplar=False)
+    desc = virtual_dat.AddT21Entry(entry, shadowed=shadowed, release_exemplar=False)
     if is_override:
         nb.RefreshOpenDescriptor(desc, virtual_dat)
     nb.AddNewDesc(desc, virtual_dat, False)
@@ -4972,19 +5006,21 @@ class NoteBookPanel(wx.Panel):
     def _open_t21_desc_from_inspector(self, desc):
         return self.parent.open_t21_editor(desc, self.virtual_dat)
 
-    def _publish_new_t21_entry(self, entry, is_override=False):
-        return publish_new_t21_entry(self.parent, self.virtual_dat, entry, is_override)
+    def _publish_new_t21_entry(self, entry, is_override=False, shadowed=False):
+        return publish_new_t21_entry(self.parent, self.virtual_dat, entry, is_override, shadowed)
 
     def copy_t21(self, desc, modes=None):
         """Ask how to copy *desc*, write the copy, and open it. Returns the new descriptor or None."""
         from .T21ManagerDlg import COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT
 
-        choice = _ask_t21_copy(self, self.virtual_dat, _plugins_folder(self.parent.parent), name=desc.name,
+        frame = self.parent.parent
+        choice = _ask_t21_copy(self, self.virtual_dat, _plugins_folder(frame), name=desc.name,
                                src_path=desc.fileName, gid=desc.tgi[1],
-                               modes=modes or (COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE))
+                               modes=modes or (COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE),
+                               scan_jobs=getattr(frame, 'scanJobs', ()), tgi=desc.tgi)
         if choice is None:
             return None
-        mode, path, iid, _name = choice
+        mode, path, iid, _name, wins = choice
         try:
             entry, _ex = build_t21_copy(mode, desc.entry, self.virtual_dat, path, new_iid=iid,
                                         append_existing=os.path.exists(path), maxis_folder=self._maxis_folder())
@@ -4992,7 +5028,7 @@ class NoteBookPanel(wx.Panel):
             logger.exception('Copying T21 %s to %s failed', desc.name, path)
             wx.MessageBox(str(exc), LEXT21CopyFailedTitle, wx.OK | wx.ICON_ERROR, self)
             return None
-        return self._publish_new_t21_entry(entry, is_override=mode in SAME_ID_MODES)
+        return self._publish_new_t21_entry(entry, is_override=mode in SAME_ID_MODES, shadowed=not wins)
 
     def OnCopyT21(self, event):
         if isinstance(self.descriptor, T21Desc):
@@ -6991,6 +7027,8 @@ class MainFrame(wx.Frame):
                 if normalised == plugins_root:
                     recurse = False
                 jobs.append(('folder', path, recurse))
+        # Copy T21 reads the load order from it.
+        self.scanJobs = jobs
 
         logger.debug('Starting data load in main window')
         dlg = self.startupPanel
@@ -7398,10 +7436,10 @@ class MainFrame(wx.Frame):
                 return None
         # Piece LTEXTs are often hover sentences, so they make poor default names.
         choice = _ask_t21_copy(self, vdat, _plugins_folder(self), name="T21 0x%08X" % tile_id, src_path="",
-                               gid=T21_GROUP_ID, modes=(COPY_NEW,))
+                               gid=T21_GROUP_ID, modes=(COPY_NEW,), scan_jobs=getattr(self, 'scanJobs', ()))
         if choice is None:
             return None
-        _mode, path, iid, name = choice
+        _mode, path, iid, name, _wins = choice
         try:
             entry, _ex = build_new_t21([tile_id], vdat, path, name=name, new_iid=iid,
                                        append_existing=os.path.exists(path), maxis_folder=vdat.maxis_folder)

@@ -99,6 +99,7 @@ def test_copy_dialog_falls_back_to_the_plugins_folder(monkeypatch, tmp_path):
         def __init__(self, parent, **kw):
             seen.update(kw)
             self.mode, self.path, self.iid, self.name = kw["modes"][0], "p.dat", 7, kw["name"]
+            self.wins = True
 
         def ShowModal(self):
             return wx.ID_OK
@@ -110,7 +111,7 @@ def test_copy_dialog_falls_back_to_the_plugins_folder(monkeypatch, tmp_path):
     vdat = SimpleNamespace(maxis_folder=None, TGIIndex={(0x6534284A, 0x10, 5): None}, allEntries=[], cohorts=[])
     monkeypatch.setattr(SC4PIMApp, "allocate_unique_t21_iid", lambda v, gid: 6)
     choice = SC4PIMApp._ask_t21_copy(None, vdat, "P", name="T21 0x00004B00", src_path="", gid=0x10, modes=("new",))
-    assert choice == ("new", "p.dat", 7, "T21 0x00004B00")
+    assert choice == ("new", "p.dat", 7, "T21 0x00004B00", True)
     assert seen["plugins_dir"] == "P" and seen["src_protected"] is False and seen["destroyed"]
     assert seen["iid_in_use"](5) and not seen["iid_in_use"](6)
 
@@ -180,3 +181,140 @@ def test_a_copy_goes_only_in_a_file_that_the_game_loads():
     assert copy_path_problem(COPY_NEW, "P/Lamps.txt", "", never) == translation.LEXT21CopyNotGameFile
     assert copy_path_problem(COPY_NEW, "P/Lamps.DAT", "", never) is None
     assert copy_path_problem(COPY_NEW, "P/Lamps.SC4Lot", "", never) is None
+
+
+def test_load_order_follows_the_scan_of_the_folders(tmp_path):
+    import os
+
+    from sc4pimx.SC4PIMApp import load_order_key
+
+    plugins, nam = str(tmp_path / "Plugins"), str(tmp_path / "Plugins" / "NAM")
+    jobs = [("file", str(tmp_path / "SimCity_1.dat"), False), ("folder", plugins, False), ("folder", nam, True)]
+    order = [
+        str(tmp_path / "SimCity_1.dat"),
+        os.path.join(plugins, "zzz_Override.dat"),
+        os.path.join(nam, "b.dat"),
+        os.path.join(nam, "Z", "a.dat"),
+        os.path.join(nam, "Z", "z", "a.dat"),
+    ]
+    keys = [load_order_key(path, jobs) for path in order]
+    assert None not in keys and keys == sorted(keys)
+    # The Plugins folder is scanned without its subfolders.
+    assert load_order_key(os.path.join(plugins, "Other", "a.dat"), jobs) is None
+    assert load_order_key(str(tmp_path / "elsewhere.dat"), jobs) is None
+
+
+def test_a_copy_with_the_same_id_that_loads_first_is_flagged(monkeypatch, tmp_path):
+    import os
+
+    import wx
+
+    from sc4pimx import T21ManagerDlg
+    from sc4pimx.T21ManagerDlg import COPY_OVERRIDE, COPY_VARIANT
+
+    shown = []
+    monkeypatch.setattr(T21ManagerDlg.wx, "MessageBox", lambda *a: shown.append(a[0]))
+    order = {"a.dat": 1, "rhw.dat": 2, "zzzz.dat": 3}
+    dlg = _copy_dialog((COPY_OVERRIDE, COPY_VARIANT), name="Lamps", src_path=str(tmp_path / "rhw.dat"),
+                       load_key=lambda path: order.get(os.path.basename(path)), winner_path="rhw.dat")
+    try:
+        def ok(path):
+            picker = dlg.file_picker
+            picker.SetPath(str(tmp_path / path))
+            picker.ProcessEvent(wx.FileDirPickerEvent(wx.wxEVT_FILEPICKER_CHANGED, picker, picker.GetId(),
+                                                      picker.GetPath()))
+            dlg.ProcessEvent(wx.CommandEvent(wx.wxEVT_BUTTON, wx.ID_OK))
+            return dlg.path, dlg.wins, dlg.file_note.GetLabel()
+
+        assert ok("a.dat") == (str(tmp_path / "a.dat"), False, translation.LEXT21CopyLoadsFirst)
+        assert ok("zzzz.dat")[1:] == (True, translation.LEXT21CopyFileNew)
+        dlg.path = ""
+        assert ok("unscanned.dat")[0] == ""
+        assert shown == [translation.LEXT21CopyNotLoaded]
+    finally:
+        dlg.Destroy()
+
+
+def _t21_vdat(tmp_path):
+    """A VirtualDat with one T21 for tile 0x4B00 in rhw.dat, and a notebook fake that records the open tabs."""
+    from conftest import make_exemplar_entry, make_vdat
+
+    from sc4pimx.SC4T21Data import (
+        EXEMPLAR_TYPE_ID,
+        EXEMPLAR_TYPE_T21,
+        PROP_EXEMPLAR_NAME,
+        PROP_EXEMPLAR_TYPE,
+        PROP_NETWORK_TILE_ID,
+        T21_GROUP_ID,
+    )
+
+    vdat = make_vdat()
+    entry, _ex = make_exemplar_entry(
+        vdat, (EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x1001),
+        [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_EXEMPLAR_NAME, ["Lamps"]), (PROP_NETWORK_TILE_ID, [0x4B00])],
+        file_name=str(tmp_path / "rhw.dat"))
+    vdat.addEntries([entry], None, False, False)
+    source = vdat.AddT21Entry(entry, release_exemplar=False)
+    opened = []
+    frame = SimpleNamespace(listItemsCat=None, tree=SimpleNamespace(RefreshCounts=lambda: None))
+    nb = SimpleNamespace(parent=frame, AddNewDesc=lambda d, *a: opened.append(d),
+                         RefreshOpenDescriptor=lambda d, v: None)
+    return vdat, source, nb, opened
+
+
+def test_remove_copy_replaces_the_t21_and_leaves_its_tile(tmp_path):
+    from sc4pimx.SC4PIMApp import publish_new_t21_entry
+    from sc4pimx.SC4T21Data import COPY_REMOVE, T21_CATEGORY_ID, build_t21_copy
+
+    vdat, source, nb, opened = _t21_vdat(tmp_path)
+    entry, _ex = build_t21_copy(COPY_REMOVE, source.entry, vdat, str(tmp_path / "zzz_Remove.dat"))
+
+    removal = publish_new_t21_entry(nb, vdat, entry, is_override=True)
+
+    assert vdat.getEntry(*source.tgi) is entry
+    assert source.is_shadowed and vdat.t21ShadowedDescriptors == [source]
+    assert vdat.t21Descriptors == [removal] and vdat.t21TileIndex == {}
+    assert {id(d) for d in vdat.categories[T21_CATEGORY_ID].descriptors} == {id(source), id(removal)}
+    assert opened == [removal]
+
+
+def test_a_same_id_copy_that_loads_first_is_listed_as_shadowed(tmp_path):
+    from sc4pimx.SC4PIMApp import publish_new_t21_entry
+    from sc4pimx.SC4T21Data import COPY_OVERRIDE, build_t21_copy
+
+    vdat, source, nb, opened = _t21_vdat(tmp_path)
+    entry, _ex = build_t21_copy(COPY_OVERRIDE, source.entry, vdat, str(tmp_path / "a_Override.dat"))
+
+    copy = publish_new_t21_entry(nb, vdat, entry, is_override=True, shadowed=True)
+
+    assert vdat.getEntry(*source.tgi) is source.entry
+    assert not source.is_shadowed and copy.is_shadowed
+    assert vdat.t21TileIndex == {0x4B00: [source]} and vdat.t21ShadowedDescriptors == [copy]
+    assert entry in vdat.LoadedEntriesOfFile(entry.fileName)
+    assert opened == [copy]
+
+
+def test_copy_t21_writes_the_copy_of_the_chosen_kind(monkeypatch):
+    from sc4pimx import SC4PIMApp as App
+    from sc4pimx.SC4T21Data import COPY_COMPLEMENT, COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT
+
+    built, published = [], []
+    source = SimpleNamespace(name="Lamps", fileName="rhw.dat", tgi=(1, 2, 3), entry="source entry")
+    page = SimpleNamespace(virtual_dat=None, parent=SimpleNamespace(parent=SimpleNamespace(rootFolder="P")),
+                           _maxis_folder=lambda: None,
+                           _publish_new_t21_entry=lambda e, **kw: published.append(kw) or "desc")
+    monkeypatch.setattr(App, "build_t21_copy",
+                        lambda mode, src, vdat, path, new_iid=None, **kw: built.append((mode, src, new_iid)) or
+                        ("entry", None))
+    for mode, wins in ((COPY_OVERRIDE, True), (COPY_REMOVE, False), (COPY_VARIANT, True), (COPY_COMPLEMENT, True)):
+        monkeypatch.setattr(App, "_ask_t21_copy", lambda *a, m=mode, w=wins, **kw: (m, "out.dat", 9, "Lamps", w))
+        assert App.NoteBookPanel.copy_t21(page, source) == "desc"
+
+    assert [m for m, _src, _iid in built] == [COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT, COPY_COMPLEMENT]
+    assert all(src == "source entry" and iid == 9 for _m, src, iid in built)
+    assert published == [
+        {"is_override": True, "shadowed": False},
+        {"is_override": True, "shadowed": True},
+        {"is_override": False, "shadowed": False},
+        {"is_override": False, "shadowed": False},
+    ]

@@ -325,12 +325,15 @@ def copy_default_path(mode: str, stem: str, src_path: str, src_protected: bool, 
 GAME_FILE_EXTENSIONS = (".dat", ".sc4desc", ".sc4lot", ".sc4model")
 
 
-def copy_path_problem(mode: str, path: str, src_path: str, is_protected: Callable[[str], bool]) -> Optional[str]:
-    """Why *path* cannot take the copy, or None."""
+def copy_path_problem(mode: str, path: str, src_path: str, is_protected: Callable[[str], bool],
+                      is_loaded: Optional[Callable[[str], bool]] = None) -> Optional[str]:
+    """Why *path* cannot take the copy, or None. *is_loaded* tells if the app loads a file; None skips that check."""
     if not path.strip():
         return LEXT21CopyNoFile
     if os.path.splitext(path)[1].lower() not in GAME_FILE_EXTENSIONS:
         return LEXT21CopyNotGameFile
+    if is_loaded is not None and not is_loaded(path):
+        return LEXT21CopyNotLoaded
     if is_protected(path):
         return LEXT21CopyProtectedFile
     same = src_path and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(src_path))
@@ -344,7 +347,10 @@ class CopyT21Dlg(wx.Dialog):
 
     def __init__(self, parent, *, name: str, src_path: str, src_protected: bool, plugins_dir: str,
                  stem_of: Callable[[str], str], suggested_iid: int, iid_in_use: Callable[[int], bool],
-                 is_protected: Callable[[str], bool], modes=(COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE)):
+                 is_protected: Callable[[str], bool], modes=(COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE),
+                 load_key: Optional[Callable[[str], Optional[tuple]]] = None, winner_path: str = ""):
+        """*load_key* gives the load order of a file, or None if the app does not load it.
+        *winner_path* is the file that gives the T21 with the source ID now."""
         title = LEXT21NewTitle if COPY_NEW in modes else LEXT21CopyTitle % name
         super().__init__(parent, wx.ID_ANY, title, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self._src_path = src_path
@@ -353,12 +359,15 @@ class CopyT21Dlg(wx.Dialog):
         self._stem_of = stem_of
         self._iid_in_use = iid_in_use
         self._is_protected = is_protected
+        self._load_key = load_key
+        self._winner_path = winner_path
         self._modes = list(modes)
         self._path_edited = False
         self.mode = self._modes[0]
         self.path = ""
         self.iid: Optional[int] = None
         self.name = name
+        self.wins = True
 
         labels = {
             COPY_OVERRIDE: (LEXT21CopyOverride, LEXT21CopyOverrideHelp),
@@ -431,13 +440,27 @@ class CopyT21Dlg(wx.Dialog):
         self._path_edited = True
         self._update_note()
 
+    def _target_wins(self, path: str) -> bool:
+        """False if a copy with the same ID in *path* loads before the T21 that the game uses now."""
+        if self.mode not in SAME_ID_MODES or self._load_key is None or not self._winner_path:
+            return True
+        winner = self._load_key(self._winner_path)
+        key = self._load_key(path)
+        return winner is None or (key is not None and key > winner)
+
     def _update_note(self) -> None:
         path = self.file_picker.GetPath()
-        self.file_note.SetLabel(LEXT21CopyFileExists if path and os.path.exists(path) else LEXT21CopyFileNew)
+        if path and not self._target_wins(path):
+            note = LEXT21CopyLoadsFirst
+        else:
+            note = LEXT21CopyFileExists if path and os.path.exists(path) else LEXT21CopyFileNew
+        self.file_note.SetLabel(note)
+        self.Layout()
 
     def _on_ok(self, evt) -> None:
         path = self.file_picker.GetPath()
-        problem = copy_path_problem(self.mode, path, self._src_path, self._is_protected)
+        is_loaded = (lambda p: self._load_key(p) is not None) if self._load_key is not None else None
+        problem = copy_path_problem(self.mode, path, self._src_path, self._is_protected, is_loaded)
         iid = None
         name = self._typed_name()
         if problem is None and not name:
@@ -452,6 +475,7 @@ class CopyT21Dlg(wx.Dialog):
             wx.MessageBox(problem, self.GetTitle(), wx.OK | wx.ICON_WARNING, self)
             return
         self.path, self.iid, self.name = path, iid, name
+        self.wins = self._target_wins(path)
         evt.Skip()
 
 
