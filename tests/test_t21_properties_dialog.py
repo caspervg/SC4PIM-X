@@ -451,3 +451,24 @@ def test_ok_without_a_change_leaves_the_t21_as_it_is(tmp_path):
         assert [(p.id, p.ToStr()) for p in exemplar.props] != before
     finally:
         dlg.Destroy()
+
+
+def test_a_read_only_t21_has_no_enabled_control(tmp_path):
+    import wx
+
+    global _APP
+    _APP = wx.App.Get() or wx.App(False)
+    vdat, source, _nb, _opened = _t21_vdat(tmp_path)
+    dlg = T21PropertiesDialog(None, source.entry.exemplar, vdat, read_only=True)
+    try:
+        def controls(window):
+            for child in window.GetChildren():
+                yield child
+                yield from controls(child)
+
+        editable = (wx.CheckBox, wx.RadioButton, wx.TextCtrl, wx.Choice, wx.AnyButton)
+        enabled = [c for c in controls(dlg) if isinstance(c, editable) and c.IsEnabled()]
+        # The variation choice only changes the preview.
+        assert enabled == [dlg.var_choice, dlg.FindWindow(wx.ID_CANCEL)]
+    finally:
+        dlg.Destroy()

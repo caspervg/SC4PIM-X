@@ -297,11 +297,12 @@ class T21PropertiesDialog(sc.SizedDialog):
             cb.SetValue(z in self.cfg.zones)
         zone_box.Add(zgrid, 0, wx.ALL, 4)
         z_btns = wx.BoxSizer(wx.HORIZONTAL)
+        self._zone_buttons = []
         for label, on in zip(LEXT21ZoneButtons, (True, False)):
             b = wx.Button(sb, label=label, size=(-1, 22), style=wx.BU_EXACTFIT)
             b.Bind(wx.EVT_BUTTON, lambda _e, v=on: self._set_zones(range(16), v))
             z_btns.Add(b, 0, wx.RIGHT, 3)
-            self._zone_heads.append((b, ()))
+            self._zone_buttons.append(b)
         zone_box.Add(z_btns, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 4)
         pane.GetSizer().Add(zone_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         self._sync_zone_heads()
@@ -342,7 +343,7 @@ class T21PropertiesDialog(sc.SizedDialog):
             for ctrl in (self.name_ctrl, self.pattern_panel, self.slope_cb,
                          *self.tile_buttons, *self.rot_checks, *self.flip_radios.values(),
                          *self.wealth_checks.values(), *self.zone_checks.values(),
-                         *(h for h, _zones in self._zone_heads)):
+                         *(h for h, _zones in self._zone_heads), *self._zone_buttons):
                 ctrl.Enable(False)
 
         self.SetButtonSizer(dialog_button_sizer(self, wx.CANCEL if self.read_only else (wx.OK | wx.CANCEL)))
@@ -447,8 +448,6 @@ class T21PropertiesDialog(sc.SizedDialog):
 
     def _sync_zone_heads(self) -> None:
         for head, zones in self._zone_heads:
-            if not zones:
-                continue
             n = sum(self.zone_checks[z].IsChecked() for z in zones)
             head.Set3StateValue(
                 wx.CHK_CHECKED if n == len(zones) else wx.CHK_UNCHECKED if n == 0 else wx.CHK_UNDETERMINED
