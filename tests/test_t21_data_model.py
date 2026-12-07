@@ -312,3 +312,15 @@ def test_configs_are_keys_of_the_conflict_report():
     b = T21Config(tile_ids=(0x4B00,), zones=(1,), wealths=(1,))
     report = TileConflictReport(0x4B00, active=[a, b], odds=dict(zip((a, b), pick_odds([a, b]))))
     assert report.odds == {a: 2, b: 2}
+
+
+def test_desc_holds_the_parsed_rules():
+    from dataclasses import fields
+
+    vdat = make_vdat()
+    entry, ex = _make_exemplar(vdat, [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_NETWORK_TILE_ID, [0x4B00]),
+                                      (PROP_PATTERN_SIZE, [3]), (PROP_ZONES, [5]), (PROP_NET_MAX_SLOPE, [9.0])])
+    cfg = parse_t21_config(ex)
+    desc = T21Desc(entry, vdat)
+    assert isinstance(desc, T21Config)
+    assert all(getattr(desc, f.name) == getattr(cfg, f.name) for f in fields(T21Config) if f.name != "name")

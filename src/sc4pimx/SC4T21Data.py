@@ -10,7 +10,7 @@ import logging
 import math
 import os
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .SC4BaseGame import is_base_game_entry, is_protected_archive
@@ -63,6 +63,15 @@ PROP_NET_MAX_SLOPE = 0xAA120973
 FLIP_ANY = 0
 FLIP_FLIPPED_ONLY = 1
 FLIP_UNFLIPPED_ONLY = 2
+
+# Rules that the game uses when the exemplar does not set them.
+DEFAULT_PATTERN = (0x0F, 0x0F, 0x0F, 0x0F)
+DEFAULT_PATTERN_SIZE = 4
+ALL_ROTATIONS = 0x0F
+DEFAULT_MAX_SLOPE = 64.0
+# A missing zone or wealth list never matches. New T21s list all values, as Maxis T21s do.
+ALL_ZONES = tuple(range(16))
+ALL_WEALTHS = tuple(range(4))
 
 # Zone labels (matching new_properties.xml 0x88EDC793 options)
 ZONE_NAMES = {
@@ -135,7 +144,7 @@ def normalize_pattern(raw_pattern: Optional[Sequence[int]], default_all: bool = 
     """Normalize a 0x49D55951 value to a 4-tuple of Uint8 bytes."""
     if raw_pattern is None or len(raw_pattern) == 0:
         if default_all:
-            return (0x0F, 0x0F, 0x0F, 0x0F)
+            return DEFAULT_PATTERN
         return (0x00, 0x00, 0x00, 0x00)
     vals = [int(b) & 0xFF for b in raw_pattern[:4]]
     while len(vals) < 4:
@@ -146,17 +155,15 @@ def normalize_pattern(raw_pattern: Optional[Sequence[int]], default_all: bool = 
 def normalize_pattern_size(raw_size: Optional[Sequence[int] | int]) -> int:
     """Normalize 0xCA81B8D4 grid dimension N into [1..4] (default 4)."""
     if raw_size is None:
-        return 4
+        return DEFAULT_PATTERN_SIZE
     if isinstance(raw_size, (list, tuple)):
         if not raw_size:
-            return 4
+            return DEFAULT_PATTERN_SIZE
         val = int(raw_size[0])
     else:
         val = int(raw_size)
-    if val < 1:
-        return 4
-    if val > 4:
-        return 4
+    if not 1 <= val <= 4:
+        return DEFAULT_PATTERN_SIZE
     return val
 
 
@@ -210,7 +217,7 @@ def flips_to_states(flip_value: int) -> Set[int]:
 # ---------------------------------------------------------------------------
 
 
-@dataclass(eq=False)
+@dataclass(eq=False, slots=True)
 class T21Config:
     """Structured representation of a T21 exemplar's applicability properties.
     Equality is identity, so a config can be a dict key, as a T21Desc can."""
@@ -218,21 +225,51 @@ class T21Config:
     name: str = ""
     has_name_prop: bool = True
     tile_ids: Tuple[int, ...] = (0,)
-    pattern: Tuple[int, int, int, int] = (0x0F, 0x0F, 0x0F, 0x0F)
+    pattern: Tuple[int, int, int, int] = DEFAULT_PATTERN
     has_pattern_prop: bool = True
-    pattern_size: int = 4
+    pattern_size: int = DEFAULT_PATTERN_SIZE
     has_pattern_size_prop: bool = False
-    rotations: int = 0x0F
+    rotations: int = ALL_ROTATIONS
     flips: int = FLIP_ANY
     zones: Tuple[int, ...] = ()
     wealths: Tuple[int, ...] = ()
     min_slope: float = 0.0
-    max_slope: float = 64.0
+    max_slope: float = DEFAULT_MAX_SLOPE
     slope_kind: str = "none"  # "network" (0xAA120972/3 present) | "none" (game default 0..64)
 
     @property
     def primary_tile_id(self) -> int:
         return self.tile_ids[0] if self.tile_ids else 0
+
+    def matches_scenario(
+        self,
+        *,
+        zone: Optional[int] = None,
+        wealth: Optional[int] = None,
+        rotation: Optional[int] = None,
+        flipped: Optional[bool] = None,
+        slope: Optional[float] = None,
+    ) -> bool:
+        """True if this T21 applies to the given preview scenario filters."""
+        if zone is not None and zone not in self.zones:
+            return False
+        if wealth is not None and wealth not in self.wealths:
+            return False
+        if rotation is not None and not ((self.rotations >> (rotation % 4)) & 1):
+            return False
+        if flipped is not None:
+            flip_state = 1 if flipped else 0
+            if flip_state not in flips_to_states(self.flips):
+                return False
+        if slope is not None:
+            if not (self.min_slope <= slope <= self.max_slope):
+                return False
+        return True
+
+    def applies_at(self, x: int, z: int, zone: int, wealth: int, rotation: int, flipped: bool, slope: float = 0.0) -> bool:
+        """Game test (cSC4NetworkLotManager::IsLotCompatible) for world cell (x, z)."""
+        return pattern_cell_active(self.pattern, self.pattern_size, x, z) and self.matches_scenario(
+            zone=zone, wealth=wealth, rotation=rotation, flipped=flipped, slope=slope)
 
 
 def t21_display_name(exemplar, entry=None) -> str:
@@ -264,7 +301,7 @@ def parse_t21_config(exemplar) -> T21Config:
     raw_pat = exemplar.GetProp(PROP_PATTERN)
     has_pat = raw_pat is not None and len(raw_pat) > 0
     # The game only honours an exactly-4-byte pattern; anything else means every cell.
-    pattern = tuple(int(b) & 0xFF for b in raw_pat) if raw_pat is not None and len(raw_pat) == 4 else (0x0F,) * 4
+    pattern = tuple(int(b) & 0xFF for b in raw_pat) if raw_pat is not None and len(raw_pat) == 4 else DEFAULT_PATTERN
 
     raw_size = exemplar.GetProp(PROP_PATTERN_SIZE)
     has_size = raw_size is not None and len(raw_size) > 0
@@ -272,7 +309,7 @@ def parse_t21_config(exemplar) -> T21Config:
     pattern_size = 0 if has_size and int(raw_size[0]) == 0 else normalize_pattern_size(raw_size)
 
     raw_rot = exemplar.GetProp(PROP_ROTATIONS)
-    rotations = (int(raw_rot[0]) & 0x0F) if (raw_rot is not None and len(raw_rot) > 0) else 0x0F
+    rotations = (int(raw_rot[0]) & 0x0F) if (raw_rot is not None and len(raw_rot) > 0) else ALL_ROTATIONS
 
     raw_flip = exemplar.GetProp(PROP_FLIPS)
     flips = int(raw_flip[0]) if (raw_flip is not None and len(raw_flip) > 0) else FLIP_ANY
@@ -286,7 +323,7 @@ def parse_t21_config(exemplar) -> T21Config:
     net_max = exemplar.GetProp(PROP_NET_MAX_SLOPE)
     slope_kind = "network" if (net_min or net_max) else "none"
     min_slope = float(net_min[0]) if net_min else 0.0
-    max_slope = float(net_max[0]) if net_max else 64.0
+    max_slope = float(net_max[0]) if net_max else DEFAULT_MAX_SLOPE
 
     return T21Config(
         name=name,
@@ -414,29 +451,18 @@ def _extract_prop_iids_and_count(exemplar) -> Tuple[Tuple[int, ...], int]:
     return tuple(sorted(iids)), count
 
 
-class T21Desc:
+class T21Desc(T21Config):
     """Lightweight descriptor for a Type 21 (Network Lot) exemplar.
 
-    Extracts all metadata needed for browsing, filtering, conflict detection,
-    and sibling lookups into compact __slots__ so the heavy SC4Exemplar Prop
-    tree can be freed immediately during startup and re-parsed lazily on open.
+    Holds the rules as a T21Config, and the metadata for browsing, filtering, conflict detection
+    and sibling lookups, in __slots__. So the heavy SC4Exemplar Prop tree can be freed during
+    startup and re-parsed lazily on open. *name* is the display name.
+    Equality is identity, as for T21Config.
     """
 
     __slots__ = (
         "entry",
         "virtual_dat",
-        "name",
-        "has_name_prop",
-        "tile_ids",
-        "pattern",
-        "pattern_size",
-        "rotations",
-        "flips",
-        "zones",
-        "wealths",
-        "min_slope",
-        "max_slope",
-        "slope_kind",
         "prop_iids",
         "prop_count",
         "is_base_game",
@@ -455,6 +481,7 @@ class T21Desc:
         is_shadowed: bool = False,
         release_exemplar: bool = False,
     ):
+        T21Config.__init__(self, name=t21_display_name(None, entry), has_name_prop=False)
         self.entry = entry
         self.virtual_dat = virtual_dat or getattr(entry, "virtual_dat", None)
         if maxis_folder is None:
@@ -464,6 +491,8 @@ class T21Desc:
         self.is_override = False
         self.cats = []
         self._exemplar_ref = None
+        self.prop_iids = ()
+        self.prop_count = 0
 
         ex = getattr(entry, "exemplar", None)
         if ex is not None:
@@ -476,21 +505,6 @@ class T21Desc:
                     pass
             else:
                 self._exemplar_ref = ex
-        else:
-            self.name = t21_display_name(None, entry)
-            self.has_name_prop = False
-            self.tile_ids = (0,)
-            self.pattern = (0x0F, 0x0F, 0x0F, 0x0F)
-            self.pattern_size = 4
-            self.rotations = 0x0F
-            self.flips = FLIP_ANY
-            self.zones = ()
-            self.wealths = ()
-            self.min_slope = 0.0
-            self.max_slope = 64.0
-            self.slope_kind = "none"
-            self.prop_iids = ()
-            self.prop_count = 0
 
     @property
     def tgi(self) -> Tuple[int, int, int]:
@@ -499,10 +513,6 @@ class T21Desc:
     @property
     def fileName(self) -> str:
         return getattr(self.entry, "fileName", "") or ""
-
-    @property
-    def primary_tile_id(self) -> int:
-        return self.tile_ids[0] if self.tile_ids else 0
 
     @property
     def exemplar(self) -> SC4Exemplar:
@@ -531,18 +541,10 @@ class T21Desc:
     def refresh_from_exemplar(self, exemplar: SC4Exemplar) -> None:
         """Synchronize compact summary fields from a live SC4Exemplar."""
         cfg = parse_t21_config(exemplar)
-        self.name = cfg.name if cfg.name.strip() else t21_display_name(exemplar, self.entry)
-        self.has_name_prop = cfg.has_name_prop
-        self.tile_ids = cfg.tile_ids
-        self.pattern = cfg.pattern
-        self.pattern_size = cfg.pattern_size
-        self.rotations = cfg.rotations
-        self.flips = cfg.flips
-        self.zones = cfg.zones
-        self.wealths = cfg.wealths
-        self.min_slope = cfg.min_slope
-        self.max_slope = cfg.max_slope
-        self.slope_kind = cfg.slope_kind
+        for f in fields(T21Config):
+            setattr(self, f.name, getattr(cfg, f.name))
+        if not cfg.name.strip():
+            self.name = t21_display_name(exemplar, self.entry)
         self.prop_iids, self.prop_count = _extract_prop_iids_and_count(exemplar)
 
         if self.virtual_dat is not None and not self.is_shadowed:
@@ -550,25 +552,14 @@ class T21Desc:
             self.is_override = len(providers) > 1
 
     def to_config(self) -> T21Config:
-        return T21Config(
-            name=self.name if self.has_name_prop else "",
-            has_name_prop=self.has_name_prop,
-            tile_ids=self.tile_ids,
-            pattern=self.pattern,
-            has_pattern_prop=True,
-            pattern_size=self.pattern_size,
-            has_pattern_size_prop=(self.pattern_size != 4),
-            rotations=self.rotations,
-            flips=self.flips,
-            zones=self.zones,
-            wealths=self.wealths,
-            min_slope=self.min_slope,
-            max_slope=self.max_slope,
-            slope_kind=self.slope_kind,
-        )
+        """A plain copy of the rules, with the name of the exemplar rather than the display name."""
+        cfg = T21Config(**{f.name: getattr(self, f.name) for f in fields(T21Config)})
+        if not self.has_name_prop:
+            cfg.name = ""
+        return cfg
 
     def rules_summary(self) -> str:
-        return format_t21_summary(self.to_config())
+        return format_t21_summary(self)
 
     def status_badge(self) -> str:
         from . import translation as tr
@@ -582,40 +573,6 @@ class T21Desc:
         if self.is_override:
             return tr.LEXT21BadgeOverride
         return tr.LEXT21BadgePlugin
-
-    def matches_scenario(
-        self,
-        *,
-        zone: Optional[int] = None,
-        wealth: Optional[int] = None,
-        rotation: Optional[int] = None,
-        flipped: Optional[bool] = None,
-        slope: Optional[float] = None,
-    ) -> bool:
-        """True if this T21 applies to the given preview scenario filters."""
-        if zone is not None and zone not in self.zones:
-            return False
-        if wealth is not None and wealth not in self.wealths:
-            return False
-        if rotation is not None and not ((self.rotations >> (rotation % 4)) & 1):
-            return False
-        if flipped is not None:
-            flip_state = 1 if flipped else 0
-            if flip_state not in flips_to_states(self.flips):
-                return False
-        if slope is not None:
-            if not (self.min_slope <= slope <= self.max_slope):
-                return False
-        return True
-
-    def applies_at(self, x: int, z: int, zone: int, wealth: int, rotation: int, flipped: bool, slope: float = 0.0) -> bool:
-        """Game test (cSC4NetworkLotManager::IsLotCompatible) for world cell (x, z)."""
-        return pattern_cell_active(self.pattern, self.pattern_size, x, z) and self.matches_scenario(
-            zone=zone, wealth=wealth, rotation=rotation, flipped=flipped, slope=slope)
-
-
-T21Config.matches_scenario = T21Desc.matches_scenario
-T21Config.applies_at = T21Desc.applies_at
 
 
 # Game's network-cell zone/wealth reduction (GetZoneTypeForNetwork / GetWealthForNetwork).
@@ -840,11 +797,8 @@ def _exemplar_entry(raw: bytes, tgi: Tuple[int, int, int], out_path: str, virtua
 
 def new_t21_config(tile_ids: Sequence[int], name: str) -> T21Config:
     """Rules of a new T21, as Maxis sets them: every cell, rotation, flip, zone and wealth, slope 0 to 64."""
-    return T21Config(
-        name=name, tile_ids=tuple(tile_ids), pattern=(0x0F,) * 4, pattern_size=4, has_pattern_size_prop=True,
-        rotations=0x0F, flips=FLIP_ANY, zones=tuple(range(16)), wealths=tuple(range(4)),
-        min_slope=0.0, max_slope=64.0, slope_kind="network",
-    )
+    return T21Config(name=name, tile_ids=tuple(tile_ids), has_pattern_size_prop=True, zones=ALL_ZONES,
+                     wealths=ALL_WEALTHS, slope_kind="network")
 
 
 def build_new_t21(
