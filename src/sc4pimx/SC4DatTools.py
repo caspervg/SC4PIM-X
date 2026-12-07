@@ -442,7 +442,10 @@ class SC4Exemplar():
     __slots__ = ('modified', 'entry', 'virtualDAT', 'buffer', 'props',
                  'parentCohort', 'sig', 'nbrProp', 'link')
 
-    def __init__(self, entry, virtualDAT):
+    def __init__(self, entry, virtualDAT, detached=False):
+        """With *detached*, every property is parsed whatever the exemplar type, and the parent link uses only a
+        cohort that is loaded already. So a worker thread can parse its own copy without a change to shared
+        entries."""
         self.modified = False
         self.entry = entry
         self.virtualDAT = virtualDAT
@@ -457,7 +460,7 @@ class SC4Exemplar():
         self.props = []
         self.parentCohort = (0, 0, 0)
         if entry:
-            self.DecodeBuffer(False)
+            self.DecodeBuffer(False, detached)
         self.buffer = None
         return
 
@@ -528,7 +531,7 @@ class SC4Exemplar():
 
         return newBuff
 
-    def DecodeBinary(self, bLazy=True):
+    def DecodeBinary(self, bLazy=True, detached=False):
         # Hot path: this runs ~67k times during a warm Finalize and parses
         # ~440k Prop records. The previous implementation wrapped the buffer
         # in a BytesIO and went through ``Prop.__init__`` via ``map(lambda
@@ -541,12 +544,12 @@ class SC4Exemplar():
         unpack_from = struct.unpack_from
         self.sig = bytes(buf[:8]).decode("latin-1")
         self.parentCohort = unpack_from('III', buf, 8)
-        self.LinkToParent()
+        self.LinkToParent(detached)
         nbrProp = unpack_from('I', buf, 20)[0]
         self.nbrProp = nbrProp
         # self.props is still empty here, so GetProp(16) resolves via the
         # parent cohort -- exactly what each Prop would compute individually.
-        kind = self.GetProp(16)
+        kind = None if detached else self.GetProp(16)
         if kind is not None and kind[0] not in PARSED_EXEMPLAR_KINDS:
             # Whole-exemplar skip: every Prop would no-op with id=0 anyway.
             # Synthesise minimal stubs without parsing the buffer.
@@ -622,19 +625,19 @@ class SC4Exemplar():
             props[i] = p
         self.props = props
 
-    def DecodeBuffer(self, bLazy=True):
+    def DecodeBuffer(self, bLazy=True, detached=False):
         self.props = []
         magic = self.buffer[:4]
         if isinstance(magic, bytes):
             if magic in (b'CQZB', b'EQZB'):
-                return self.DecodeBinary(bLazy)
+                return self.DecodeBinary(bLazy, detached)
             if magic in (b'EQZT', b'CQZT'):
-                return self.DecodeText(bLazy)
+                return self.DecodeText(bLazy, detached)
         else:
             if magic in ('CQZB', 'EQZB'):
-                return self.DecodeBinary(bLazy)
+                return self.DecodeBinary(bLazy, detached)
             if magic in ('EQZT', 'CQZT'):
-                return self.DecodeText(bLazy)
+                return self.DecodeText(bLazy, detached)
         self.LogUndecodable(magic)
 
     def LogUndecodable(self, magic):
@@ -652,7 +655,7 @@ class SC4Exemplar():
         if record is not None:
             record(entry, 'unrecognized body (%d bytes, magic %r)' % (size, magic))
 
-    def DecodeText(self, bLazy=True):
+    def DecodeText(self, bLazy=True, detached=False):
         global textEx
         textEx += 1
         text = self.buffer
@@ -669,14 +672,15 @@ class SC4Exemplar():
             self.parentCohort = key
         else:
             self.parentCohort = (key[2], key[0], key[1])
-        self.LinkToParent()
+        self.LinkToParent(detached)
         self.nbrProp = int(lines[2].split('=')[1], 16)
         lines = lines[3:]
         self.props = []
+        kind = None if detached else _KIND_UNSET
         for x in lines:
             if x != '':
                 try:
-                    prop = Prop(x, False, self)
+                    prop = Prop(x, False, self, kind=kind)
                     self.props.append(prop)
                 except Exception:
                     pass
@@ -724,11 +728,14 @@ class SC4Exemplar():
             ex = getattr(link, 'exemplar', None)
         return result
 
-    def LinkToParent(self):
+    def LinkToParent(self, detached=False):
         self.link = None
         if self.parentCohort != (0, 0, 0):
             self.link = self.virtualDAT.getEntry(self.parentCohort[0], self.parentCohort[1], self.parentCohort[2])
-            if self.link is not None:
+            if detached:
+                if self.link is not None and 'exemplar' not in self.link.__dict__:
+                    self.link = None
+            elif self.link is not None:
                 if 'exemplar' not in self.link.__dict__:
                     logger.debug('Loading required cohort 0x%08X 0x%08X 0x%08X',
                                  self.parentCohort[0], self.parentCohort[1], self.parentCohort[2])

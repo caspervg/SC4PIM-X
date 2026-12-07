@@ -208,15 +208,16 @@ class NetworkTileResolver:
     def _resolve_tile_exemplar_s3d(self, tile_id: int):
         """Check the AutoTileBase exemplar of *tile_id* in a network tile group for an RKT.
 
-        Thread-safe: decodes snapshot bytes into a private temporary SC4Entry
-        without reading or mutating the shared *entry* attributes.
+        Thread-safe: an exemplar that the loader did not parse is parsed from a snapshot into a private,
+        detached exemplar. No shared entry changes.
         """
         entry = self._tile_exemplars.get(tile_id)
         if entry is None:
             return None, None
         try:
             ex = getattr(entry, "exemplar", None)
-            if ex is None:
+            # The loader keeps only empty stubs when the parent cohort has an exemplar type that it does not parse.
+            if ex is None or not any(p.id for p in ex.props):
                 content = snapshot_entry_content(entry)
                 if content is None:
                     return entry, None
@@ -225,8 +226,7 @@ class NetworkTileResolver:
                 tmp_entry = SC4Entry(tmp_hdr, 0, getattr(entry, "fileName", "") or "")
                 tmp_entry.content = content
                 tmp_entry.rawContent = content
-                tmp_entry.virtual_dat = self.virtual_dat
-                ex = SC4Exemplar(tmp_entry, self.virtual_dat)
+                ex = SC4Exemplar(tmp_entry, self.virtual_dat, detached=True)
             rkt = first_rkt(ex)
             if rkt is not None and len(rkt[1]) >= (8 if rkt[0] == RKT4 else 3):
                 return entry, rkt
