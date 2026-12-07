@@ -8,12 +8,15 @@ Ported in part from sc4-plop-and-paint (Turn, PieceLayout, SolveCrossing, base t
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from .SC4Constants import LTEXT_TYPE
 from .textutil import read_ltext
+
+logger = logging.getLogger(__name__)
 
 RUL_TYPE = 0x0A5BCF4B
 RUL_GROUP = 0xAA5BCF57
@@ -380,10 +383,15 @@ def next_in_ring(rul0: Rul0, rule_id: int) -> Optional[int]:
 
 
 def load_rul_text(virtual_dat, instance: int) -> Optional[str]:
+    """Text of the RUL file *instance*, or None when it is missing or cannot be read."""
     entry = virtual_dat.getEntry(RUL_TYPE, RUL_GROUP, instance)
     if entry is None:
         return None
-    entry.read_file(None, True, True)
+    try:
+        entry.read_file(None, True, True)
+    except Exception:
+        logger.warning("Cannot read RUL 0x%08X in %s", instance, getattr(entry, "fileName", "?"), exc_info=True)
+        return None
     content = entry.content
     return content.decode("latin-1") if isinstance(content, (bytes, bytearray)) else content
 

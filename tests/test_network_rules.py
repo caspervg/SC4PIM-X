@@ -85,3 +85,24 @@ def test_piece_name_is_the_first_text_line_and_survives_an_unreadable_ltext():
     assert R.piece_name(vdat, R.Rule(2, place_query_id=2)) == ""
     assert R.piece_name(vdat, R.Rule(3, place_query_id=3)) == ""
     assert R.piece_name(vdat, R.Rule(4)) == ""
+
+
+def _rul_dat(texts):
+    """A VirtualDat stand-in with RUL entries: instance -> text, or None for an entry that cannot be read."""
+    from types import SimpleNamespace
+
+    def entry(text):
+        if text is None:
+            def broken_read(*_args):
+                raise OSError("file is gone")
+            return SimpleNamespace(content=None, fileName="gone.dat", read_file=broken_read)
+        return SimpleNamespace(content=text.encode("latin-1"), read_file=lambda *_args: None)
+
+    entries = {i: entry(t) for i, t in texts.items()}
+    return SimpleNamespace(getEntry=lambda t, g, i: entries.get(i) if (t, g) == (R.RUL_TYPE, R.RUL_GROUP) else None)
+
+
+def test_rul_files_that_cannot_be_read_give_no_rules():
+    vdat = _rul_dat({R.RUL0_IID: None, R.RUL1_IID: None})
+    assert R.load_rul_text(vdat, R.RUL0_IID) is None
+    assert R.load_network_rules(vdat) == (None, {}, {})
