@@ -547,7 +547,7 @@ class T21EditorMixin:
             return
         centre = world.network[(0, 0)]
         if (centre.rotation, centre.flipped) != (self._t21_tile_rot, self._t21_tile_flip):
-            self._t21_tile_rot, self._t21_tile_flip = centre.rotation, centre.flipped
+            self._t21_set_tile_state(centre.rotation, centre.flipped)
             self._t21_sync_camera()
         world.origin = tuple(self._t21_sim_origin)
         world.seed = self._t21_sim_seed
@@ -737,7 +737,7 @@ class T21EditorMixin:
             self._sync_t21_bar()  # a toggle button changed its own state
             return
         self._t21_sim_base = None
-        self._t21_tile_rot, self._t21_tile_flip = rot, bool(flip)
+        self._t21_set_tile_state(rot, flip)
         if self._t21_sim and self._t21_sim_layout == "piece":
             placed = self._t21_piece_turn_for(rot, bool(flip))
             if placed is None:
@@ -746,6 +746,12 @@ class T21EditorMixin:
                 self._t21_sim_piece, self._t21_sim_anchor = placed
         self._t21_sync_camera()
         self._t21_sim_refresh()
+
+    def _t21_set_tile_state(self, rot, flip):
+        if bool(flip) != self._t21_tile_flip:
+            # The boxes of the selection are on screen, and a flip mirrors the screen.
+            self.quadSelected = [[16.0 - q[2], q[1], 16.0 - q[0], q[3]] for q in self.quadSelected]
+        self._t21_tile_rot, self._t21_tile_flip = rot, bool(flip)
 
     def _t21_piece_turn_for(self, rot, flip):
         """(piece, anchor) of a turn of the piece on view that has a cell of the tile in *rot* and *flip*, or None."""
@@ -918,7 +924,7 @@ class T21EditorMixin:
         base = other._t21_world_base()
         self._t21_sim_base = base._replace(offset=(base.offset[0] + cell.dx, base.offset[1] + cell.dz))
         self._t21_tile_id = cell.tile
-        self._t21_tile_rot, self._t21_tile_flip = cell.rotation, cell.flipped
+        self._t21_set_tile_state(cell.rotation, cell.flipped)
         self._t21_sync_camera()
         self._load_t21_backdrop()
         self._update_lot_context()

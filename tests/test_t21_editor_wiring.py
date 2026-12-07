@@ -293,8 +293,9 @@ def _piece_editor(cells_for_turn):
                          _t21_sim_piece=(7, 0), _t21_sim_anchor=None, _t21_sim_base=None, _t21_tid=lambda: 0x4B00,
                          _t21_piece_cells=lambda rule, turns: cells_for_turn(turns),
                          _t21_sync_camera=lambda: None, _t21_sim_refresh=lambda: refreshed.append(True),
-                         _sync_t21_bar=lambda: None)
+                         _sync_t21_bar=lambda: None, quadSelected=[])
     ed._t21_piece_turn_for = LotEditorWin._t21_piece_turn_for.__get__(ed)
+    ed._t21_set_tile_state = LotEditorWin._t21_set_tile_state.__get__(ed)
     ed._t21_show_tile_state = LotEditorWin._t21_show_tile_state.__get__(ed)
     return ed, refreshed
 
@@ -478,10 +479,10 @@ def test_a_neighbour_editor_keeps_the_world_of_the_first_editor():
         ed = SimpleNamespace(_t21_cfg=SimpleNamespace(tile_ids=(0x4B00,)), _t21_tile_id=0x4B00, _t21_tile_rot=1,
                              _t21_tile_flip=False, _t21_sim=False, _t21_sim_layout="run", _t21_sim_piece=None,
                              _t21_sim_anchor=None, _t21_sim_base=None, _t21_sim_sides=[(1, 1), (1, 1)],
-                             _t21_sim_seed=0, _t21_sim_origin=[0, 0])
+                             _t21_sim_seed=0, _t21_sim_origin=[0, 0], quadSelected=[])
         for name in ("_t21_sync_camera", "_load_t21_backdrop", "_update_lot_context", "_request_draw"):
             setattr(ed, name, lambda: None)
-        for name in ("_t21_tid", "_t21_world_base"):
+        for name in ("_t21_tid", "_t21_world_base", "_t21_set_tile_state"):
             setattr(ed, name, getattr(LotEditorWin, name).__get__(ed))
         return ed
 

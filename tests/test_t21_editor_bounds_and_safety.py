@@ -492,3 +492,16 @@ def test_a_t21_prop_moves_at_most_one_tile_off_its_tile():
     assert ed.x_and_box()[0] == 1.0 - 16.0 * T21_PROP_REACH
     ed.MoveByAmount(-2.0, 0.0, 0)
     assert ed.x_and_box()[0] == 1.0 - 16.0 * T21_PROP_REACH
+
+
+def test_a_click_after_the_flip_changes_keeps_the_selected_prop_in_place():
+    from types import SimpleNamespace
+
+    row = lot_object_row(0x1234, 4.0, 6.0, orient=1, object_id=1)
+    ed = _FlippedT21Editor(row[:])
+
+    LotEditorWin._t21_set_tile_state(ed, 0, False)
+    ed.OnMouseUp(SimpleNamespace(ControlDown=lambda: False))
+
+    assert ed.quadSelected == [[3.0, 5.0, 5.0, 7.0]]
+    assert ed.row() == row
