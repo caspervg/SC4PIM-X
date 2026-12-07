@@ -6093,6 +6093,15 @@ class SC4NoteBook(wx.Notebook):
         page = self.GetCurrentPage()
         if page is None or page.descriptor is not descriptor:
             page = self.AddNewDesc(descriptor, virtualDAT, False)
+        frame = page.lotEditorWin
+        if frame and not frame.IsBeingDeleted():
+            if frame.is_t21 and frame.exemplar is page.exemplar:
+                if frame.IsIconized():
+                    frame.Iconize(False)
+                frame.Raise()
+                return frame
+            # OnClose closes only the editor that the page keeps.
+            frame.Close(True)
         frame = LotEditorWin(page, -1, LEXT21EditorTitle + ' - ' + page.descriptor.name, size=T21_EDITOR_SIZE)
         frame.descPage = page
         frame.Display(page.exemplar, page.virtual_dat)
