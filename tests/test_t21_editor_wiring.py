@@ -92,7 +92,8 @@ def test_a_tab_that_shows_another_item_closes_its_editor():
 
 
 def _t21_editor(monkeypatch, page_exemplar):
-    from sc4pimx import SC4LotPreview as LP
+    from sc4pimx import SC4T21Editor as LP
+    from sc4pimx.SC4LotPreview import LotEditorWin
 
     monkeypatch.setattr(LP, "parse_t21_config", lambda ex: None)
     monkeypatch.setattr(LP, "t21_display_name", lambda ex, entry: "New name")
@@ -108,8 +109,8 @@ def _t21_editor(monkeypatch, page_exemplar):
     for name in ("_load_t21_backdrop", "_update_lot_context", "UpdateSelectionInspector", "_request_draw",
                  "UpdatePIM"):
         setattr(ed, name, lambda: None)
-    ed._own_page = lambda: LP.LotEditorWin._own_page(ed)
-    LP.LotEditorWin._t21_config_changed(ed)
+    ed._own_page = lambda: LotEditorWin._own_page(ed)
+    LotEditorWin._t21_config_changed(ed)
     return page, titles, refreshed
 
 
