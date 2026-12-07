@@ -466,14 +466,11 @@ class SC4Exemplar():
         return bool(kind is not None and len(kind) > 0 and kind[0] == T21_EXEMPLAR_KIND)
 
     def ReindexLotConfig(self, renum=False):
-        lotObjects = []
-        removeIds = []
+        # Use only the local lot objects. GetProp also reads the cohort, and its objects became local copies.
+        local = sorted((p for p in self.props if 2297284864 <= p.id < 2297286144), key=lambda p: p.id)
+        lotObjects = [p.values[:] for p in local]
+        removeIds = [p.id for p in local]
         objectID = 0
-        for id in range(2297284864, 2297286144):
-            values = self.GetProp(id)
-            if values is not None:
-                lotObjects.append(values[:])
-                removeIds.append(id)
 
         for id in removeIds:
             self.RemoveProp(id)

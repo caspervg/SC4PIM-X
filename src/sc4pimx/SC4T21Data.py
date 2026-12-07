@@ -1061,7 +1061,6 @@ def build_complementary_t21(
     new_iid: Optional[int] = None,
     gid: Optional[int] = None,
     append_existing: bool = False,
-    clear_objects: bool = False,
     maxis_folder: Optional[str] = None,
 ) -> Tuple[SC4Entry, SC4Exemplar]:
     """Clone *src_entry* as a new variant with inverted 0x49D55951 across 0xCA81B8D4."""
@@ -1087,12 +1086,6 @@ def build_complementary_t21(
     if PROP_EXEMPLAR_NAME in props_def:
         base_name = t21_display_name(ex, src_entry)
         ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_NAME], [base_name + " (Complement)"]))
-
-    if clear_objects:
-        for lcp in range(LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST + 1):
-            if ex.GetProp(lcp) is not None:
-                ex.RemoveProp(lcp)
-        ex.ReindexLotConfig(False)
 
     ex.Maj()
     write_t21_entries_to_dat(

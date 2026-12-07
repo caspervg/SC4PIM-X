@@ -384,3 +384,20 @@ def test_complement_refuses_a_pattern_size_that_is_not_valid(tmp_path):
     assert T.complement_pattern(T21Config(pattern=(0x01, 0, 0, 0), pattern_size=5)) is None
     assert T.complement_pattern(T21Config(pattern=(0x01, 0, 0, 0), pattern_size=2)) == (0x02, 0x03, 0, 0)
     assert T.complement_pattern(T21Config(pattern=(0x03, 0x03, 0, 0), pattern_size=2)) is None
+
+
+def test_reindex_moves_only_the_local_lot_objects():
+    # A T21 save reindexes the lot objects. The objects of the cohort must stay in the cohort.
+    vdat = make_vdat()
+    cohort_tgi = (0x05342849, T21_GROUP_ID, 0x33335555)
+    add_cohort(vdat, cohort_tgi, [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]),
+                                  (LOT_CONFIG_PROPERTY_FIRST, lot_object_row(0xCAFEBABE))])
+    _entry, bare = make_exemplar_entry(vdat, (EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x7001), [], cohort_tgi=cohort_tgi)
+    bare.ReindexLotConfig(False)
+    assert not [p for p in bare.props if p.id >= LOT_CONFIG_PROPERTY_FIRST]
+
+    own = lot_object_row(0xAABB0001)
+    _entry, ex = make_exemplar_entry(vdat, (EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x7002),
+                                     [(LOT_CONFIG_PROPERTY_FIRST + 3, own)], cohort_tgi=cohort_tgi)
+    ex.ReindexLotConfig(False)
+    assert [(p.id, p.values) for p in ex.props if p.id >= LOT_CONFIG_PROPERTY_FIRST] == [(LOT_CONFIG_PROPERTY_FIRST, own)]
