@@ -210,9 +210,10 @@ def flips_to_states(flip_value: int) -> Set[int]:
 # ---------------------------------------------------------------------------
 
 
-@dataclass
+@dataclass(eq=False)
 class T21Config:
-    """Structured representation of a T21 exemplar's applicability properties."""
+    """Structured representation of a T21 exemplar's applicability properties.
+    Equality is identity, so a config can be a dict key, as a T21Desc can."""
 
     name: str = ""
     has_name_prop: bool = True

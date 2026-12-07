@@ -303,3 +303,12 @@ def test_to_config_keeps_a_name_that_looks_like_the_fallback():
     desc = T21Desc(unnamed, vdat)
     assert desc.name == "T21 0x00000002"
     assert not desc.to_config().has_name_prop and desc.to_config().name == ""
+
+
+def test_configs_are_keys_of_the_conflict_report():
+    from sc4pimx.SC4T21Data import TileConflictReport, pick_odds
+
+    a = T21Config(tile_ids=(0x4B00,), zones=(1,), wealths=(1,))
+    b = T21Config(tile_ids=(0x4B00,), zones=(1,), wealths=(1,))
+    report = TileConflictReport(0x4B00, active=[a, b], odds=dict(zip((a, b), pick_odds([a, b]))))
+    assert report.odds == {a: 2, b: 2}
