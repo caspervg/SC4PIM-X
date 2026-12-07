@@ -164,6 +164,7 @@ class NetworkTileResolver:
         self._tile_scan = None
         # Each invalidate adds 1. A worker that started before it does not store its result in a cache.
         self._generation = 0
+        self._warned = set()
 
     def invalidate(self) -> None:
         with self._lock:
@@ -178,6 +179,15 @@ class NetworkTileResolver:
             self._thumb_cache.clear()
             self._browse_list = None
             self._tile_scan = None
+
+    def _warn_once(self, entry, message: str, *args) -> None:
+        """Log the current exception as a warning, once for each entry."""
+        key = (getattr(entry, "fileName", ""), tuple(getattr(entry, "tgi", ())))
+        with self._lock:
+            if key in self._warned:
+                return
+            self._warned.add(key)
+        logger.warning(message, *args, exc_info=True)
 
     def invalidate_t21_counts(self) -> None:
         """Drop the tile list, which counts the T21s of each tile. The other caches stay."""
@@ -254,7 +264,8 @@ class NetworkTileResolver:
             if rkt is not None and len(rkt[1]) >= (8 if rkt[0] == RKT4 else 3):
                 return rkt
         except Exception:
-            logger.debug("Failed reading AutoTileBase exemplar 0x%08X", entry.tgi[2], exc_info=True)
+            self._warn_once(entry, "Network tile 0x%08X shows no 3D model: its tile exemplar in %s cannot be read. "
+                            "Check or replace that file.", entry.tgi[2], getattr(entry, "fileName", ""))
         return None
 
     def _resolve_tile_exemplar_s3d(self, tile_id: int):
@@ -344,7 +355,8 @@ class NetworkTileResolver:
                 img = img.resize((size, size), Image.Resampling.LANCZOS)
             return img
         except Exception:
-            logger.debug("Failed decoding network FSH %s", getattr(entry, "tgi", None), exc_info=True)
+            self._warn_once(entry, "Network tile texture 0x%08X shows as a placeholder: it cannot be decoded from %s. "
+                            "Check or replace that file.", entry.tgi[2], getattr(entry, "fileName", ""))
             return None
 
     def get_tile_thumbnail_pil(self, tile_id: int, variation: int = 0, size: int = 64) -> Image.Image:
@@ -401,7 +413,14 @@ class NetworkTileResolver:
         entries = self.resolve(tile_id).fsh_entries
         if not entries:
             return None
-        return load_texture([entries.get((variation, zoom)) or entries.get((0, zoom)) for zoom in range(ZOOM_LEVELS)])
+        picked = [entries.get((variation, zoom)) or entries.get((0, zoom)) for zoom in range(ZOOM_LEVELS)]
+        try:
+            return load_texture(picked)
+        except Exception:
+            entry = next(e for e in picked if e is not None)
+            self._warn_once(entry, "Network tile 0x%08X shows no texture: an FSH in %s cannot be decoded. "
+                            "Check or replace that file.", tile_id & 0xFFFFFFFF, getattr(entry, "fileName", ""))
+            return None
 
     def _scan_tiles(self, fsh, tile_exemplars):
         """(FSH widths, tile ID -> RKT) for the tile list. Reads the files, so call it without the lock."""

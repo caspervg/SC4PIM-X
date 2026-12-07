@@ -1,3 +1,4 @@
+import logging
 import struct
 import threading
 
@@ -177,3 +178,20 @@ def test_the_t21_counts_of_the_tile_list_follow_every_t21_change():
 
     vdat.UnregisterT21Descriptor(desc)
     assert counts() == {TILE: 0, other: 0}
+
+
+def test_a_bad_tile_texture_logs_one_warning(caplog):
+    vdat = make_vdat(read_properties=False)
+    for entry in _fsh_tile(vdat, TILE):
+        entry.content = entry.rawContent = b"SHPI broken"
+    resolver = NetworkTileResolver(vdat)
+
+    with caplog.at_level(logging.WARNING, logger="sc4pimx.NetworkTileResolver"):
+        assert resolver.load_texture(TILE) is None
+        assert resolver.load_texture(TILE) is None
+        resolver.get_tile_thumbnail_pil(TILE, size=64)
+        resolver.get_tile_thumbnail_pil(TILE, size=32)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2
+    assert all("0x5D54000" in w and "tiles.dat" in w for w in warnings)
