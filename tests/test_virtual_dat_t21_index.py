@@ -97,14 +97,16 @@ def test_only_a_rul_or_ltext_change_drops_the_network_rules():
     assert vdat._tile_piece_names is None
 
 
-def test_shadowed_entries_keep_only_exemplars():
+def test_overridden_entries_of_every_type_stay_with_their_file():
+    # A save of a.dat writes every entry of a.dat, also the ones that b.dat overrides.
     vdat = make_vdat(read_properties=False)
     ex_tgi, other_tgi = (EXEMPLAR_TYPE_ID, 1, 1), (0x1234, 1, 1)
     old_ex, old_other = _plain_entry(ex_tgi, "a.dat"), _plain_entry(other_tgi, "a.dat")
     vdat.addEntries([old_ex, old_other], None, False, False)
     vdat.addEntries([_plain_entry(ex_tgi, "b.dat"), _plain_entry(other_tgi, "b.dat")], None, False, False)
     assert vdat.shadowed == {ex_tgi: ["a.dat"], other_tgi: ["a.dat"]}
-    assert vdat.shadowed_entries == {ex_tgi: [old_ex]}
+    assert vdat.shadowed_entries == {ex_tgi: [old_ex], other_tgi: [old_other]}
+    assert set(map(id, vdat.LoadedEntriesOfFile("a.dat"))) == {id(old_ex), id(old_other)}
 
 
 def test_index_shadowed_t21s_lists_each_file_once_and_warns_on_a_bad_file(caplog):

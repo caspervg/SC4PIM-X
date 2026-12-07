@@ -9,7 +9,7 @@ import wx
 
 from .dat_cache import DatFileCache, serialize_entries
 from .paths import data_file_path, image_db_dir, image_db_path, sc4path_thumb_dir, sc4path_thumb_path
-from .SC4Constants import EXEMPLAR_TYPE, LTEXT_TYPE, T21_CATEGORY_ID
+from .SC4Constants import LTEXT_TYPE, T21_CATEGORY_ID
 from .SC4DataFunctions import (
     LOT_CONFIG_PROPERTY_FIRST,
     LOT_CONFIG_PROPERTY_LAST,
@@ -525,9 +525,8 @@ class VirtualDat(object):
                     old = all_entries[existing]
                     if old.fileName != entry.fileName:
                         shadowed.setdefault(tgi, []).append(old.fileName)
-                        if tgi[0] == EXEMPLAR_TYPE:
-                            self.shadowed_entries.setdefault(tgi, []).append(old)
-                            self._drop_shadowed_body(old)
+                        self.shadowed_entries.setdefault(tgi, []).append(old)
+                        self._drop_shadowed_body(old)
                     all_entries[existing] = entry
                     replaced += 1
         else:
@@ -545,9 +544,8 @@ class VirtualDat(object):
                     old = all_entries[existing]
                     if old.fileName != entry.fileName:
                         shadowed.setdefault(tgi, []).append(old.fileName)
-                        if tgi[0] == EXEMPLAR_TYPE:
-                            self.shadowed_entries.setdefault(tgi, []).append(old)
-                            self._drop_shadowed_body(old)
+                        self.shadowed_entries.setdefault(tgi, []).append(old)
+                        self._drop_shadowed_body(old)
                     all_entries[existing] = entry
                     replaced += 1
                 tree.UpdateEntry(entry, self, bStandard, dlg)
