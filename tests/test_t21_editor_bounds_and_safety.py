@@ -3,6 +3,7 @@
 import struct
 
 import pytest
+from conftest import lot_object_row, make_vdat
 
 from sc4pimx.NetworkTileResolver import (
     FSH_TYPE,
@@ -18,22 +19,11 @@ from sc4pimx.SC4T21Data import (
     is_protected_archive,
     write_t21_entries_to_dat,
 )
-from sc4pimx.SC4VirtualDat import VirtualDat
 
 
 def test_lot_object_exceeds_bounds_relaxed_for_t21():
     # Prop centered at x = -2.0m, z = 18.5m (overhanging a 1x1 tile)
-    overhang_prop = [
-        1, 0, 0,
-        ToUnsigned(int(-2.0 * 65536)),
-        ToUnsigned(int(-3.5 * 65536)),
-        ToUnsigned(int(18.5 * 65536)),
-        ToUnsigned(int(-3.0 * 65536)),
-        ToUnsigned(int(17.5 * 65536)),
-        ToUnsigned(int(-1.0 * 65536)),
-        ToUnsigned(int(19.5 * 65536)),
-        0, 1, 0x12345678,
-    ]
+    overhang_prop = lot_object_row(0x12345678, -2.0, 18.5, y=-3.5, object_id=1)
     assert LotObjectExceedsBounds(overhang_prop, 1, 1, is_t21=False) is True
     assert LotObjectExceedsBounds(overhang_prop, 1, 1, is_t21=True) is False
 
@@ -79,16 +69,7 @@ def test_protected_archive_guard(tmp_path):
 
 
 def test_network_tile_resolver_fsh_variations_and_browseable_collapse():
-    vdat = VirtualDat.__new__(VirtualDat)
-    vdat.allEntries = []
-    vdat.shadowed = {}
-    vdat.shadowed_entries = {}
-    vdat.t21TileIndex = {}
-    vdat.t21Descriptors = []
-    vdat.t21ShadowedDescriptors = []
-    vdat._networkTileResolver = None
-    vdat.cohorts = []
-    vdat.TGIIndex = {}
+    vdat = make_vdat(read_properties=False)
     entries = []
     # Add zooms 0..4 for tile 0x00004B00 var 0 and var 1 (+0x10)
     for var in (0, 1):
@@ -129,16 +110,7 @@ def test_network_tile_resolver_s3d_zoom_offsets_and_thread_safety():
 
     from sc4pimx.NetworkTileResolver import NETWORK_S3D_GROUP, S3D_TYPE
 
-    vdat = VirtualDat.__new__(VirtualDat)
-    vdat.allEntries = []
-    vdat.shadowed = {}
-    vdat.shadowed_entries = {}
-    vdat.t21TileIndex = {}
-    vdat.t21Descriptors = []
-    vdat.t21ShadowedDescriptors = []
-    vdat._networkTileResolver = None
-    vdat.cohorts = []
-    vdat.TGIIndex = {}
+    vdat = make_vdat(read_properties=False)
 
     # Add 5 zooms x 4 rotations of an S3D model in 0xBADB57F1
     entries = []
@@ -167,11 +139,7 @@ def test_model_tile_has_no_wealth_variations():
     # Wide_Tram_in_Road.dat: 0x5C572D10 and 0x5C572D20 are two tiles with models, 0x10 apart.
     from sc4pimx.SC4Data import RKT3
 
-    vdat = VirtualDat.__new__(VirtualDat)
-    for name, value in (("allEntries", []), ("shadowed", {}), ("shadowed_entries", {}), ("t21TileIndex", {}),
-                        ("t21Descriptors", []), ("t21ShadowedDescriptors", []), ("_networkTileResolver", None),
-                        ("cohorts", []), ("TGIIndex", {})):
-        setattr(vdat, name, value)
+    vdat = make_vdat(read_properties=False)
     entries = [SC4Entry(struct.pack("IIIII", FSH_TYPE, NETWORK_FSH_GROUP, base + zoom, 0, 0), 0, "tram.dat")
                for base in (0x5C572D10, 0x5C572D20) for zoom in range(5)]
     vdat.addEntries(entries, None, False, False)
@@ -185,11 +153,7 @@ def test_model_tile_has_no_wealth_variations():
 
 
 def test_tile_picker_lists_only_tiles():
-    vdat = VirtualDat.__new__(VirtualDat)
-    for name, value in (("allEntries", []), ("shadowed", {}), ("shadowed_entries", {}), ("t21TileIndex", {}),
-                        ("t21Descriptors", []), ("t21ShadowedDescriptors", []), ("_networkTileResolver", None),
-                        ("cohorts", []), ("TGIIndex", {})):
-        setattr(vdat, name, value)
+    vdat = make_vdat(read_properties=False)
     iids = [0x02000100, 0x02000101]  # BAT textures: no zoom set
     iids += [0x5D540000 + z for z in range(10)]  # NAM tiles at +0 and +5
     iids += [0x5D54001A + z for z in range(5)]  # a tile that ends in A
@@ -233,11 +197,7 @@ def test_freed_editor_ignores_a_second_close_and_mouse_motion():
 
 def test_rhw_tile_exemplar_in_dirt_road_group_is_found():
     # NAM El-RHW tile 0x57631310 has its AutoTileBase exemplar in the Dirtroad group, not the Highway group.
-    vdat = VirtualDat.__new__(VirtualDat)
-    for name, value in (("allEntries", []), ("shadowed", {}), ("shadowed_entries", {}), ("t21TileIndex", {}),
-                        ("t21Descriptors", []), ("t21ShadowedDescriptors", []), ("_networkTileResolver", None),
-                        ("cohorts", []), ("TGIIndex", {})):
-        setattr(vdat, name, value)
+    vdat = make_vdat(read_properties=False)
     entry = SC4Entry(struct.pack("IIIII", EXEMPLAR_TYPE_ID, 0x6BE08658, 0x57631310, 0, 0), 0, "nam.dat")
     vdat.addEntries([entry], None, False, False)
     resolver = NetworkTileResolver(vdat)

@@ -1,13 +1,11 @@
 """Unit tests for SC4T21Data parsing, transforms, and cohort inheritance."""
 
-import struct
+from conftest import add_cohort, lot_object_row, make_exemplar_entry, make_vdat
 
-from sc4pimx.SC4DataFunctions import ToCoord, ToUnsigned
+from sc4pimx.SC4DataFunctions import ToCoord
 from sc4pimx.SC4DatTools import (
     PARSED_EXEMPLAR_KINDS,
     T21_EXEMPLAR_KIND,
-    CreateAProp,
-    SC4Entry,
     SC4Exemplar,
 )
 from sc4pimx.SC4T21Data import (
@@ -43,50 +41,16 @@ from sc4pimx.SC4T21Data import (
     t21_display_name,
     t21_view_rotation,
 )
-from sc4pimx.SC4VirtualDat import VirtualDat
-
-
-def _make_vdat():
-    vdat = VirtualDat.__new__(VirtualDat)
-    vdat.allEntries = []
-    vdat.shadowed = {}
-    vdat.shadowed_entries = {}
-    vdat.t21TileIndex = {}
-    vdat.t21Descriptors = []
-    vdat.t21ShadowedDescriptors = []
-    vdat._networkTileResolver = None
-    vdat.cohorts = []
-    vdat.TGIIndex = {}
-    vdat.properties = {}
-    vdat.categories = {}
-    vdat.builtin_family_names = {}
-    vdat.lotStages = {}
-    vdat.baseTex = {}
-    vdat.zoning = {}
-    vdat.rootCategory = None
-    vdat.ReadProperties()
-    return vdat
 
 
 def _make_exemplar(vdat, props_list, *, tgi=(EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x5E54B900), cohort_tgi=(0, 0, 0), file_name="test.dat"):
-    body = b"EQZB1###" + struct.pack("IIII", cohort_tgi[0], cohort_tgi[1], cohort_tgi[2], 0)
-    header = struct.pack("IIIII", tgi[0], tgi[1], tgi[2], 0, len(body))
-    entry = SC4Entry(header, 0, file_name)
-    entry.content = body
-    entry.rawContent = body
-    entry.virtual_dat = vdat
-    ex = SC4Exemplar(entry, vdat)
-    entry.exemplar = ex
-    for prop_id, vals in props_list:
-        ex.AddTextProp(CreateAProp(vdat.properties[prop_id], vals))
-    ex.Maj()
-    return entry, ex
+    return make_exemplar_entry(vdat, tgi, props_list, cohort_tgi=cohort_tgi, file_name=file_name)
 
 
 def test_t21_in_parsed_exemplar_kinds_and_xml_schema():
     assert T21_EXEMPLAR_KIND == 33
     assert T21_EXEMPLAR_KIND in PARSED_EXEMPLAR_KINDS
-    vdat = _make_vdat()
+    vdat = make_vdat()
     assert PROP_PATTERN_SIZE in vdat.properties
     assert T21_CATEGORY_ID in vdat.categories
     assert vdat.categories[T21_CATEGORY_ID].Name == "Network Lots (T21)"
@@ -94,27 +58,16 @@ def test_t21_in_parsed_exemplar_kinds_and_xml_schema():
 
 def test_new_t21_defaults_match_every_zone_and_wealth_like_maxis():
     # Maxis T21s list zones 0-15 and wealths 0-3. Zone 0 alone only matches unzoned land.
-    defaults = _make_vdat().categories[T21_CATEGORY_ID].setProperties
+    defaults = make_vdat().categories[T21_CATEGORY_ID].setProperties
     assert [int(v, 16) for v in defaults[PROP_ZONES].split(",")] == list(range(16))
     assert [int(v, 16) for v in defaults[PROP_WEALTH].split(",")] == [0, 1, 2, 3]
 
 
 def test_cohort_inherited_t21_does_not_stub_properties():
-    vdat = _make_vdat()
+    vdat = make_vdat()
     # Parent cohort carries ExemplarType=0x21 and default pattern
     cohort_tgi = (0x05342849, T21_GROUP_ID, 0x11112222)
-    c_body = b"CQZB1###" + struct.pack("IIII", 0, 0, 0, 0)
-    c_header = struct.pack("IIIII", cohort_tgi[0], cohort_tgi[1], cohort_tgi[2], 0, len(c_body))
-    c_entry = SC4Entry(c_header, 0, "cohort.dat")
-    c_entry.content = c_body
-    c_entry.rawContent = c_body
-    c_ex = SC4Exemplar(c_entry, vdat)
-    c_ex.AddTextProp(CreateAProp(vdat.properties[PROP_EXEMPLAR_TYPE], [EXEMPLAR_TYPE_T21]))
-    c_ex.AddTextProp(CreateAProp(vdat.properties[PROP_PATTERN], [0x0A, 0x05, 0x0A, 0x05]))
-    c_ex.Maj()
-    c_entry.exemplar = c_ex
-    vdat.addEntries([c_entry], None, False, False)
-    vdat.cohorts.append(c_entry)
+    add_cohort(vdat, cohort_tgi, [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_PATTERN, [0x0A, 0x05, 0x0A, 0x05])])
 
     # Child T21 inherits 0x10 and 0x49D55951 from parent cohort
     child_entry, child_ex = _make_exemplar(
@@ -137,7 +90,7 @@ def test_cohort_inherited_t21_does_not_stub_properties():
 
 
 def test_parse_and_apply_t21_config_roundtrip():
-    vdat = _make_vdat()
+    vdat = make_vdat()
     entry, ex = _make_exemplar(
         vdat,
         [
@@ -210,17 +163,7 @@ def test_coordinate_and_flip_involution():
         assert (bx, bz, bo) == (4.25, 11.5, o)
 
     # LotObject row flip involution
-    row = [
-        1, 0, 1,
-        ToUnsigned(int(3.0 * 65536)),
-        ToUnsigned(int(-1.5 * 65536)),
-        ToUnsigned(int(12.0 * 65536)),
-        ToUnsigned(int(2.0 * 65536)),
-        ToUnsigned(int(11.0 * 65536)),
-        ToUnsigned(int(4.0 * 65536)),
-        ToUnsigned(int(13.0 * 65536)),
-        0, 7, 0xAABBCCDD,
-    ]
+    row = lot_object_row(0xAABBCCDD, 3.0, 12.0, y=-1.5, orient=1, object_id=7)
     flipped = flip_lot_object_values(row)
     assert flipped[2] == 3
     assert abs(ToCoord(flipped[3]) - 13.0) < 1e-4
@@ -259,7 +202,7 @@ def test_replacing_one_tile_id_keeps_the_others():
 
 
 def test_t21_desc_compact_extraction_and_release():
-    vdat = _make_vdat()
+    vdat = make_vdat()
     entry, ex = _make_exemplar(
         vdat,
         [
@@ -284,7 +227,7 @@ def test_t21_desc_compact_extraction_and_release():
 def test_create_prop_from_string_multi_iid_network_tile_id():
     from sc4pimx.SC4Data import CreateAPropFromString
 
-    vdat = _make_vdat()
+    vdat = make_vdat()
     prop_def = vdat.properties[PROP_NETWORK_TILE_ID]
     single = CreateAPropFromString(prop_def, "0x5C500000")
     multi = CreateAPropFromString(prop_def, "0x5C500000,0x5C500001")
@@ -310,7 +253,7 @@ def test_engine_cell_rules():
     assert network_wealth([], [2]) == 2
     assert network_wealth([]) == 0
 
-    vdat = _make_vdat()
+    vdat = make_vdat()
     entry, _ex = _make_exemplar(
         vdat,
         [

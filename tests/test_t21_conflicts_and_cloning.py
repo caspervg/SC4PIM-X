@@ -1,11 +1,10 @@
 """Unit tests for T21 conflict detection, heatmap, cloning, and cancellation."""
 
-import struct
-
 import pytest
+from conftest import add_cohort, lot_object_row, make_exemplar_entry, make_vdat
 
-from sc4pimx.SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, ToUnsigned
-from sc4pimx.SC4DatTools import CreateAProp, DatFile, SC4Entry, SC4Exemplar
+from sc4pimx.SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST
+from sc4pimx.SC4DatTools import DatFile
 from sc4pimx.SC4T21Data import (
     EXEMPLAR_TYPE_ID,
     EXEMPLAR_TYPE_T21,
@@ -38,7 +37,6 @@ from sc4pimx.SC4T21Data import (
     t21_problems,
     write_t21_entries_to_dat,
 )
-from sc4pimx.SC4VirtualDat import VirtualDat
 
 
 def _make_t21(
@@ -58,69 +56,31 @@ def _make_t21(
     props=(),
     file_name="mod.dat",
 ):
-    body = b"EQZB1###" + struct.pack("IIII", 0, 0, 0, 0)
-    tgi = (EXEMPLAR_TYPE_ID, T21_GROUP_ID, iid)
-    header = struct.pack("IIIII", tgi[0], tgi[1], tgi[2], 0, len(body))
-    entry = SC4Entry(header, 0, file_name)
-    entry.content = body
-    entry.rawContent = body
-    entry.virtual_dat = vdat
-    ex = SC4Exemplar(entry, vdat)
-    entry.exemplar = ex
-    ex.AddTextProp(CreateAProp(vdat.properties[PROP_EXEMPLAR_TYPE], [EXEMPLAR_TYPE_T21]))
-    ex.AddTextProp(CreateAProp(vdat.properties[PROP_EXEMPLAR_NAME], [name]))
-    ex.AddTextProp(CreateAProp(vdat.properties[PROP_EXEMPLAR_ID], [iid]))
-    ex.AddTextProp(CreateAProp(vdat.properties[PROP_NETWORK_TILE_ID], [tile_id]))
-    ex.AddTextProp(CreateAProp(vdat.properties[PROP_PATTERN], list(pattern)))
+    props_list = [
+        (PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]),
+        (PROP_EXEMPLAR_NAME, [name]),
+        (PROP_EXEMPLAR_ID, [iid]),
+        (PROP_NETWORK_TILE_ID, [tile_id]),
+        (PROP_PATTERN, list(pattern)),
+    ]
     if pattern_size != 4:
-        ex.AddTextProp(CreateAProp(vdat.properties[PROP_PATTERN_SIZE], [pattern_size]))
-    ex.AddTextProp(CreateAProp(vdat.properties[PROP_ROTATIONS], [rotations]))
-    ex.AddTextProp(CreateAProp(vdat.properties[PROP_FLIPS], [flips]))
-    ex.AddTextProp(CreateAProp(vdat.properties[PROP_ZONES], list(zones)))
-    ex.AddTextProp(CreateAProp(vdat.properties[PROP_WEALTH], list(wealths)))
-    ex.AddTextProp(CreateAProp(vdat.properties[PROP_NET_MIN_SLOPE], [min_slope]))
-    ex.AddTextProp(CreateAProp(vdat.properties[PROP_NET_MAX_SLOPE], [max_slope]))
-    for idx, prop_iid in enumerate(props):
-        row = [
-            1, 0, 0,
-            ToUnsigned(int(8.0 * 65536)),
-            0,
-            ToUnsigned(int(8.0 * 65536)),
-            ToUnsigned(int(7.0 * 65536)),
-            ToUnsigned(int(7.0 * 65536)),
-            ToUnsigned(int(9.0 * 65536)),
-            ToUnsigned(int(9.0 * 65536)),
-            0, idx, prop_iid,
-        ]
-        ex.AddTextProp(CreateAProp(vdat.properties[LOT_CONFIG_PROPERTY_FIRST + idx], row))
-    ex.Maj()
+        props_list.append((PROP_PATTERN_SIZE, [pattern_size]))
+    props_list += [
+        (PROP_ROTATIONS, [rotations]),
+        (PROP_FLIPS, [flips]),
+        (PROP_ZONES, list(zones)),
+        (PROP_WEALTH, list(wealths)),
+        (PROP_NET_MIN_SLOPE, [min_slope]),
+        (PROP_NET_MAX_SLOPE, [max_slope]),
+    ]
+    props_list += [(LOT_CONFIG_PROPERTY_FIRST + idx, lot_object_row(prop_iid, object_id=idx))
+                   for idx, prop_iid in enumerate(props)]
+    entry, _ex = make_exemplar_entry(vdat, (EXEMPLAR_TYPE_ID, T21_GROUP_ID, iid), props_list, file_name=file_name)
     return entry, T21Desc(entry, vdat)
 
 
-def _make_vdat():
-    vdat = VirtualDat.__new__(VirtualDat)
-    vdat.allEntries = []
-    vdat.shadowed = {}
-    vdat.shadowed_entries = {}
-    vdat.t21TileIndex = {}
-    vdat.t21Descriptors = []
-    vdat.t21ShadowedDescriptors = []
-    vdat._networkTileResolver = None
-    vdat.cohorts = []
-    vdat.TGIIndex = {}
-    vdat.properties = {}
-    vdat.categories = {}
-    vdat.builtin_family_names = {}
-    vdat.lotStages = {}
-    vdat.baseTex = {}
-    vdat.zoning = {}
-    vdat.rootCategory = None
-    vdat.ReadProperties()
-    return vdat
-
-
 def test_odds_follow_every_rule_dimension_and_the_pattern_lcm():
-    vdat = _make_vdat()
+    vdat = make_vdat()
     _, a = _make_t21(vdat, 0x1001, name="A", pattern=(0x01, 0x02, 0x04, 0x08), flips=FLIP_UNFLIPPED_ONLY, wealths=(1,))
     _, b_comp_pat = _make_t21(vdat, 0x1002, name="B_pat", pattern=(0x0E, 0x0D, 0x0B, 0x07), flips=FLIP_UNFLIPPED_ONLY, wealths=(1,))
     _, b_comp_flip = _make_t21(vdat, 0x1003, name="B_flip", pattern=(0x01, 0x02, 0x04, 0x08), flips=FLIP_FLIPPED_ONLY, wealths=(1,))
@@ -151,7 +111,7 @@ def test_odds_follow_every_rule_dimension_and_the_pattern_lcm():
 
 
 def test_clone_override_variant_complement_and_cancellation(tmp_path):
-    vdat = _make_vdat()
+    vdat = make_vdat()
     src_path = str(tmp_path / "source.dat")
     src_entry, _src_desc = _make_t21(
         vdat,
@@ -208,7 +168,7 @@ def test_clone_override_variant_complement_and_cancellation(tmp_path):
 
 
 def test_append_existing_preserves_unloaded_and_shadowed_disk_entries(tmp_path):
-    vdat = _make_vdat()
+    vdat = make_vdat()
     dat_path = str(tmp_path / "pack.dat")
     e1, _ = _make_t21(vdat, 0x9001, name="Sibling1", file_name=dat_path)
     e2, _ = _make_t21(vdat, 0x9002, name="Sibling2", file_name=dat_path)
@@ -223,35 +183,21 @@ def test_append_existing_preserves_unloaded_and_shadowed_disk_entries(tmp_path):
 
 
 def test_cancellation_and_flatten_cohort_do_not_leak_cohort_props(tmp_path):
-    vdat = _make_vdat()
+    vdat = make_vdat()
     # Parent cohort carries ExemplarType=0x21, Pattern, AND a LotObject prop
     cohort_tgi = (0x05342849, T21_GROUP_ID, 0x33334444)
-    c_body = b"CQZB1###" + struct.pack("IIII", 0, 0, 0, 0)
-    c_hdr = struct.pack("IIIII", cohort_tgi[0], cohort_tgi[1], cohort_tgi[2], 0, len(c_body))
-    c_entry = SC4Entry(c_hdr, 0, str(tmp_path / "cohort.dat"))
-    c_entry.content = c_body
-    c_entry.rawContent = c_body
-    c_ex = SC4Exemplar(c_entry, vdat)
-    c_ex.AddTextProp(CreateAProp(vdat.properties[PROP_EXEMPLAR_TYPE], [EXEMPLAR_TYPE_T21]))
-    c_ex.AddTextProp(CreateAProp(vdat.properties[PROP_PATTERN], [0x0A, 0x05, 0x0A, 0x05]))
-    c_row = [1, 0, 0, ToUnsigned(8 * 65536), 0, ToUnsigned(8 * 65536), ToUnsigned(7 * 65536), ToUnsigned(7 * 65536), ToUnsigned(9 * 65536), ToUnsigned(9 * 65536), 0, 0, 0xCAFEBABE]
-    c_ex.AddTextProp(CreateAProp(vdat.properties[LOT_CONFIG_PROPERTY_FIRST], c_row))
-    c_ex.Maj()
-    c_entry.exemplar = c_ex
-    vdat.addEntries([c_entry], None, False, False)
-    vdat.cohorts.append(c_entry)
+    c_row = lot_object_row(0xCAFEBABE)
+    add_cohort(vdat, cohort_tgi, [
+        (PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]),
+        (PROP_PATTERN, [0x0A, 0x05, 0x0A, 0x05]),
+        (LOT_CONFIG_PROPERTY_FIRST, c_row),
+    ], file_name=str(tmp_path / "cohort.dat"))
 
     # Child T21 linked to cohort
     src_path = str(tmp_path / "src.dat")
-    body = b"EQZB1###" + struct.pack("IIII", cohort_tgi[0], cohort_tgi[1], cohort_tgi[2], 0)
-    hdr = struct.pack("IIIII", EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x55556666, 0, len(body))
-    child_entry = SC4Entry(hdr, 0, src_path)
-    child_entry.content = body
-    child_entry.rawContent = body
-    child_ex = SC4Exemplar(child_entry, vdat)
-    child_ex.AddTextProp(CreateAProp(vdat.properties[PROP_NETWORK_TILE_ID], [0x00004B00]))
-    child_ex.Maj()
-    child_entry.exemplar = child_ex
+    child_entry, _child_ex = make_exemplar_entry(
+        vdat, (EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x55556666), [(PROP_NETWORK_TILE_ID, [0x00004B00])],
+        cohort_tgi=cohort_tgi, file_name=src_path)
 
     # Flatten cohort on variant clone
     var_path = str(tmp_path / "var.dat")
@@ -269,7 +215,7 @@ def test_cancellation_and_flatten_cohort_do_not_leak_cohort_props(tmp_path):
 
 
 def test_shadowed_t21_is_reported_as_replaced():
-    vdat = _make_vdat()
+    vdat = make_vdat()
     _, winner = _make_t21(vdat, 0x3001, name="New")
     _, old = _make_t21(vdat, 0x3001, name="Old", file_name="old.dat")
     old.is_shadowed = True
@@ -279,7 +225,7 @@ def test_shadowed_t21_is_reported_as_replaced():
 
 
 def test_pick_odds_counts_the_most_t21s_sharing_a_cell():
-    vdat = _make_vdat()
+    vdat = make_vdat()
     _, diag = _make_t21(vdat, 0x9001, pattern=(0x01, 0x02, 0x04, 0x08), zones=(1,), wealths=(1,))
     _, anti = _make_t21(vdat, 0x9002, pattern=(0x08, 0x04, 0x02, 0x01), zones=(1,), wealths=(1,))
     _, full = _make_t21(vdat, 0x9003, zones=(1, 2), wealths=(1,))
@@ -292,7 +238,7 @@ def test_pick_odds_counts_the_most_t21s_sharing_a_cell():
 
 
 def test_problems_flag_t21s_that_never_appear_or_crash():
-    vdat = _make_vdat()
+    vdat = make_vdat()
     _, ok = _make_t21(vdat, 0xA001, zones=(1,), wealths=(1,))
     _, no_zone = _make_t21(vdat, 0xA002, zones=(), wealths=(1,))
     _, masked = _make_t21(vdat, 0xA003, rotations=0, zones=(1,), wealths=(1,))
@@ -319,7 +265,7 @@ def test_tile_rows_list_every_tile_with_odds_errors_and_search_text():
         filter_tile_rows,
     )
 
-    vdat = _make_vdat()
+    vdat = make_vdat()
     _, lamps = _make_t21(vdat, 0xA001, name="Lamps", tile_id=0x4B00, zones=(1,), wealths=(1,))
     _, trees = _make_t21(vdat, 0xA002, name="Trees", tile_id=0x4B00, zones=(1,), wealths=(1,))
     _, broken = _make_t21(vdat, 0xA003, name="Broken", tile_id=0x5700, zones=())
@@ -346,7 +292,7 @@ def test_new_t21_has_the_property_set_of_a_maxis_t21(tmp_path):
     # Property IDs of AvenueRC$$LD_2 (SimCity_1.dat 6534284A-89AC5643-6C3E6FB5) without its lot object.
     maxis_ids = {0x00000010, 0x00000020, 0x00000021, 0x49D55951, 0x88EDC789, 0x88EDC793, 0x88EDC795,
                  0xAA120972, 0xAA120973, 0xC9A5A1BE, 0xCA81B8D4, 0xCC3E4755, 0xEC3BD470}
-    vdat = _make_vdat()
+    vdat = make_vdat()
     path = str(tmp_path / "new.dat")
     entry, ex = build_new_t21((0x5C500000, 0x5C500100), vdat, path, name="Lamps", new_iid=0x5EC40001)
     assert {p.id for p in ex.props} == maxis_ids
