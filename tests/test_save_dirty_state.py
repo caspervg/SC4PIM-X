@@ -181,3 +181,14 @@ def test_close_stops_the_texture_loader():
     MainFrame._stop_texture_loader(frame)
 
     assert not loader.keepGoing and loader.on_progress is None and loader.on_done is None
+
+
+def test_t21_properties_without_a_change_leave_the_tab_clean(monkeypatch):
+    from sc4pimx import SC4PIMApp as App
+
+    page, titles, dirty = _t21_tab(monkeypatch)
+    monkeypatch.setattr(_PropertiesDlg, "changed", False)
+
+    App.NoteBookPanel.OnEditT21Properties(page, None)
+
+    assert titles == {} and dirty == []

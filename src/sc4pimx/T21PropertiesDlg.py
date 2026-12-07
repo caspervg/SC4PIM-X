@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import astuple
 from typing import Callable, Optional, Tuple
 
 import wx
@@ -348,6 +349,7 @@ class T21PropertiesDialog(sc.SizedDialog):
         self.Bind(wx.EVT_BUTTON, self._on_ok, id=wx.ID_OK)
         self._fill_tile_list(0)
         self._sync_slope()
+        self._shown_values = astuple(self.get_config())
         self.Fit()
         self.SetMinSize(self.GetSize())
         UITheme.apply_app_icon(self)
@@ -491,9 +493,13 @@ class T21PropertiesDialog(sc.SizedDialog):
         )
 
     def apply_to_exemplar(self) -> bool:
+        """Write the rules to the exemplar. False if nothing changed: then the exemplar stays as it is."""
         if self.read_only:
             return False
         new_cfg = self.get_config()
+        # Size 0 crashes the game, so OK writes the size that the dialog shows.
+        if astuple(new_cfg) == self._shown_values and self.cfg.pattern_size != 0:
+            return False
         apply_t21_config(self.exemplar, new_cfg, self.virtual_dat.properties)
         self.cfg = new_cfg
         return True

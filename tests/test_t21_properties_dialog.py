@@ -431,3 +431,23 @@ def test_a_tile_thumbnail_that_fails_is_logged_and_not_asked_again(caplog):
         assert any("0x00004B00" in r.getMessage() for r in caplog.records)
     finally:
         frame.Destroy()
+
+
+def test_ok_without_a_change_leaves_the_t21_as_it_is(tmp_path):
+    import wx
+
+    global _APP
+    _APP = wx.App.Get() or wx.App(False)
+    vdat, source, _nb, _opened = _t21_vdat(tmp_path)
+    exemplar = source.entry.exemplar
+    before = [(p.id, p.ToStr()) for p in exemplar.props]
+    dlg = T21PropertiesDialog(None, exemplar, vdat)
+    try:
+        assert not dlg.apply_to_exemplar()
+        assert [(p.id, p.ToStr()) for p in exemplar.props] == before
+
+        dlg.wealth_checks[3].SetValue(not dlg.wealth_checks[3].IsChecked())
+        assert dlg.apply_to_exemplar()
+        assert [(p.id, p.ToStr()) for p in exemplar.props] != before
+    finally:
+        dlg.Destroy()
