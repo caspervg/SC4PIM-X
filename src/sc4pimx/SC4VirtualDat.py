@@ -1,3 +1,4 @@
+import itertools
 import logging
 import os
 import time
@@ -237,6 +238,21 @@ class VirtualDat(object):
 
     def GetAllEntriesFromFile(self, fileName):
         return [entry for entry in self.allEntries if entry.fileName == fileName]
+
+    def LoadedEntriesOfFile(self, file_name):
+        """The loaded entries of *file_name*, also the ones that a later file overrides."""
+        key = os.path.normcase(os.path.abspath(file_name))
+        same = {}
+        found = []
+        shadowed = (e for entries in self.shadowed_entries.values() for e in entries)
+        for entry in itertools.chain(self.allEntries, shadowed):
+            name = entry.fileName
+            hit = same.get(name)
+            if hit is None:
+                hit = same[name] = os.path.normcase(os.path.abspath(name or '')) == key
+            if hit:
+                found.append(entry)
+        return found
 
     def ReadProperties(self):
         propertiesXML = xml.dom.minidom.parse(str(data_file_path('new_properties.xml')))

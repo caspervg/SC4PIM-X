@@ -315,3 +315,33 @@ def test_t21_iid_allocator_raises_when_every_id_is_taken():
     full = SimpleNamespace(getEntry=lambda t, g, i: object())
     with pytest.raises(NoFreeIIDError):
         allocate_unique_t21_iid(full, T21_GROUP_ID)
+
+
+def test_loaded_entries_read_the_right_bytes_after_a_t21_write(tmp_path):
+    vdat = make_vdat()
+    dat_path = str(tmp_path / "pack.dat")
+    e1, _ = _make_t21(vdat, 0x9001, name="A", file_name=dat_path)
+    e2, _ = _make_t21(vdat, 0x9002, name="B", file_name=dat_path)
+    write_t21_entries_to_dat(dat_path, [e1, e2], None)
+
+    # Load the file as the startup scan does; T21Desc frees the exemplar.
+    vdat.addEntries(DatFile(dat_path, None, True).entries, None, False, False)
+    loaded = T21Desc(vdat.getEntry(*e2.tgi), vdat, release_exemplar=True)
+    old_offset = loaded.entry.initialFileLocation
+
+    # A longer first entry moves the second one in the file.
+    bigger, _ = _make_t21(vdat, 0x9001, name="A" * 400, file_name=dat_path)
+    write_t21_entries_to_dat(dat_path, [bigger], vdat, append_existing=True)
+
+    assert loaded.entry.initialFileLocation != old_offset
+    assert loaded.exemplar.GetProp(PROP_EXEMPLAR_NAME) == ["B"]
+
+
+def test_t21_write_refuses_a_file_that_is_not_dbpf(tmp_path):
+    vdat = make_vdat()
+    path = tmp_path / "notes.dat"
+    path.write_bytes(b"These are my notes.")
+    entry, _ = _make_t21(vdat, 0x9001, file_name=str(path))
+    with pytest.raises(ValueError, match="not a DBPF file"):
+        write_t21_entries_to_dat(str(path), [entry], vdat, append_existing=True)
+    assert path.read_bytes() == b"These are my notes."

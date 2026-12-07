@@ -895,6 +895,9 @@ def write_t21_entries_to_dat(
     ordered_entries: List[SC4Entry] = []
 
     if append_existing and os.path.exists(out_path):
+        with open(out_path, "rb") as handle:
+            if handle.read(4) != b"DBPF":
+                raise ValueError(f"{out_path} is not a DBPF file. Select a .dat file or a new file name.")
         # Read existing entries directly from disk so shadowed sibling entries
         # and entries outside virtual_dat (or with differing path casing) are
         # never dropped when rewriting the target .dat.
@@ -921,9 +924,27 @@ def write_t21_entries_to_dat(
             ordered_entries.append(entry)
         entries_by_tgi[key] = entry
 
+    loaded = virtual_dat.LoadedEntriesOfFile(out_path) if hasattr(virtual_dat, "LoadedEntriesOfFile") else ()
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     write_entries_atomic(out_path, ordered_entries, compress)
+    _move_loaded_entries(loaded, ordered_entries)
     return out_path
+
+
+def _move_loaded_entries(loaded: Sequence[SC4Entry], written: Sequence[SC4Entry]) -> None:
+    """Point the loaded entries of a rewritten file at the new place of their TGI.
+    The writer used its own copies, so the loaded entries still had the old offsets.
+    An entry with an unsaved edit keeps its content."""
+    by_tgi = {tuple(e.tgi): e for e in written}
+    for entry in loaded:
+        new = by_tgi.get(tuple(entry.tgi))
+        if new is None or new is entry or (getattr(entry, "dirty", False) and entry.rawContent is not None):
+            continue
+        entry.fileLocation = entry.initialFileLocation = new.initialFileLocation
+        entry.filesize = new.filesize
+        entry.buffer = new.buffer
+        entry.rawContent = None
+        entry.content = None
 
 
 def build_override_t21(
