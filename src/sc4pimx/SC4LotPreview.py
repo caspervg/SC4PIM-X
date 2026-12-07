@@ -345,6 +345,9 @@ def minmax(a, b):
     return (b, a)
 
 
+# Shortcuts of the lot-only tools: building, base texture, overlay texture, transit, water, land and mirror.
+T21_BLOCKED_KEYS = frozenset(map(ord, "btvewlm"))
+
 # A T21 prop can stand on the tiles next to its own tile, up to this many tiles from its tile.
 T21_PROP_REACH = 1
 
@@ -3843,7 +3846,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             25: self.OnRedo,
             99: self.OnFitView,
         }
-        if self.is_t21 and key in (98, 116, 118, 101, 119, 108, 109):
+        if self.is_t21 and key in T21_BLOCKED_KEYS:
             return True
         if key in func2call.keys():
             func2call[key](event)

@@ -26,7 +26,7 @@ from .SC4BaseGame import is_base_game_entry
 from .SC4Constants import RKT1
 from .SC4Data import ResourceViewer
 from .SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST, TEXTURE_FLAG_MIRROR, ToCoord
-from .SC4NetworkRules import next_in_ring, piece_name, place_rule, rotated
+from .SC4NetworkRules import NET_INDEX, next_in_ring, piece_name, place_rule, rotated
 from .SC4T21Data import (
     ALL_WEALTHS,
     ALL_ZONES,
@@ -62,6 +62,9 @@ from .SC4TransitLotTools import draw_sc4path_overlay_2d, draw_sc4path_overlay_3d
 from .translation import *  # noqa: F401,F403
 
 logger = logging.getLogger(__name__)
+
+# A rail tile with one of these networks has the sidewalk of a road.
+ROAD_NETS = {NET_INDEX["road"], NET_INDEX["highway"], NET_INDEX["street"]}
 
 # Layout of the T21 toolbar and side panel, in pixels.
 BUTTON_HEIGHT = 24
@@ -620,7 +623,7 @@ class T21EditorMixin:
         if asset.kind != "fsh":
             return None
         if cell.nets:
-            rail_only = RAIL in cell.nets and not set(cell.nets) & {0, 2, 3}  # road, highway, street
+            rail_only = RAIL in cell.nets and not set(cell.nets) & ROAD_NETS
         else:
             ex = asset.tile_exemplar_entry
             rail_only = ex is not None and ex.tgi[1] == RAIL_TILE_EXEMPLAR_GROUP
