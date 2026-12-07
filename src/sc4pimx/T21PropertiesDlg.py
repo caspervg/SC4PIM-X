@@ -15,16 +15,18 @@ from .SC4T21Data import (
     DEFAULT_PATTERN_SIZE,
     FLIP_ANY,
     FLIP_VALUES,
+    PATTERN_PRESETS,
     ZONE_GROUPS,
     T21Config,
     allowed_rotations,
     apply_t21_config,
-    invert_pattern,
     normalize_pattern,
     normalize_pattern_size,
     parse_t21_config,
     parse_tile_id_text,
     pattern_cell_active,
+    pattern_preset,
+    pattern_size_prop_needed,
     replace_tile_id,
     set_pattern_cell,
     t21_problems,
@@ -69,10 +71,9 @@ class PatternGridControl(wx.Panel):
         outer.Add(grid, 1, wx.EXPAND | wx.ALL, 4)
 
         presets = wx.BoxSizer(wx.HORIZONTAL)
-        for label, handler in zip(LEXT21PatternPresets, (self._preset_all, self._preset_checker, self._preset_diag,
-                                                         self._preset_invert, self._preset_clear)):
+        for label, preset in zip(LEXT21PatternPresets, PATTERN_PRESETS):
             b = wx.Button(self, label=label, size=(-1, 24), style=wx.BU_EXACTFIT)
-            b.Bind(wx.EVT_BUTTON, handler)
+            b.Bind(wx.EVT_BUTTON, lambda _e, p=preset: self.set_pattern(pattern_preset(p, self._pattern, self._grid_size)))
             presets.Add(b, 0, wx.RIGHT, 3)
         outer.Add(presets, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 4)
 
@@ -107,30 +108,6 @@ class PatternGridControl(wx.Panel):
         self._pattern = set_pattern_cell(self._pattern, self._grid_size, gx, gz, bool(evt.IsChecked()))
         self._sync_ui()
         self._notify()
-
-    def _preset_all(self, _evt) -> None:
-        mask = (1 << self._grid_size) - 1
-        self.set_pattern(tuple(mask if r < self._grid_size else 0 for r in range(4)))
-
-    def _preset_checker(self, _evt) -> None:
-        vals = [0, 0, 0, 0]
-        for gz in range(self._grid_size):
-            for gx in range(self._grid_size):
-                if (gx + gz) % 2 == 0:
-                    vals[gz] |= 1 << gx
-        self.set_pattern(tuple(vals))
-
-    def _preset_diag(self, _evt) -> None:
-        vals = [0, 0, 0, 0]
-        for i in range(self._grid_size):
-            vals[i] = 1 << i
-        self.set_pattern(tuple(vals))
-
-    def _preset_invert(self, _evt) -> None:
-        self.set_pattern(invert_pattern(self._pattern, self._grid_size))
-
-    def _preset_clear(self, _evt) -> None:
-        self.set_pattern((0, 0, 0, 0))
 
     def _sync_ui(self) -> None:
         n = self._grid_size
@@ -472,7 +449,7 @@ class T21PropertiesDialog(sc.SizedDialog):
             pattern=self.pattern_grid.pattern,
             has_pattern_prop=True,
             pattern_size=grid_size,
-            has_pattern_size_prop=(grid_size != 4 or self.cfg.has_pattern_size_prop),
+            has_pattern_size_prop=pattern_size_prop_needed(self.cfg, grid_size),
             rotations=rot_mask,
             flips=flip_val,
             zones=tuple(z for z in range(16) if self.zone_checks[z].IsChecked()),

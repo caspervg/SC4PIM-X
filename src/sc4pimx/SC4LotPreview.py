@@ -147,6 +147,7 @@ from .SC4T21Data import (
     normalize_pattern_size,
     parse_t21_config,
     pattern_cell_active,
+    pattern_size_prop_needed,
     pick_odds,
     replace_tile_id,
     t21_display_name,
@@ -5664,7 +5665,7 @@ class LotEditorWin(wx.Frame):
         cfg = self._t21_cfg
         self._t21_write_config(dataclasses.replace(
             cfg, pattern=pattern, has_pattern_prop=True, pattern_size=size,
-            has_pattern_size_prop=size != 4 or cfg.has_pattern_size_prop,
+            has_pattern_size_prop=pattern_size_prop_needed(cfg, size),
         ))
 
     def _t21_write_config(self, cfg):

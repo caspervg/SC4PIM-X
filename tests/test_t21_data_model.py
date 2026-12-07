@@ -349,3 +349,24 @@ def test_tile_id_zero_is_refused_and_flagged():
     assert t21_problems(T21Config(tile_ids=(0, 0x4B00), **rules)) == [PROBLEM_TILE_ZERO]
     assert t21_problems(T21Config(tile_ids=(0,), **rules)) == [PROBLEM_TILE_ZERO]
     assert t21_problems(T21Config(tile_ids=(0,))) == []  # a Remove entry
+
+
+def test_pattern_presets_in_a_3_by_3_grid():
+    from sc4pimx.SC4T21Data import PATTERN_PRESETS, pattern_preset
+
+    got = {p: pattern_preset(p, (0x01, 0x02, 0x00, 0x00), 3) for p in PATTERN_PRESETS}
+    assert got == {
+        "all": (0x07, 0x07, 0x07, 0x00),
+        "checker": (0x05, 0x02, 0x05, 0x00),
+        "diagonal": (0x01, 0x02, 0x04, 0x00),
+        "invert": (0x06, 0x05, 0x07, 0x00),
+        "clear": (0x00, 0x00, 0x00, 0x00),
+    }
+
+
+def test_the_pattern_size_property_is_kept_or_needed():
+    from sc4pimx.SC4T21Data import T21Config, pattern_size_prop_needed
+
+    assert not pattern_size_prop_needed(T21Config(has_pattern_size_prop=False), 4)
+    assert pattern_size_prop_needed(T21Config(has_pattern_size_prop=False), 2)
+    assert pattern_size_prop_needed(T21Config(has_pattern_size_prop=True), 4)

@@ -218,6 +218,25 @@ def invert_pattern(pattern: Sequence[int], grid_size: int = 4) -> Tuple[int, int
     return (out[0], out[1], out[2], out[3])
 
 
+PATTERN_PRESETS = ("all", "checker", "diagonal", "invert", "clear")
+_PRESET_CELLS = {
+    "all": lambda x, z: True,
+    "checker": lambda x, z: (x + z) % 2 == 0,
+    "diagonal": lambda x, z: x == z,
+    "clear": lambda x, z: False,
+}
+
+
+def pattern_preset(preset: str, pattern: Sequence[int], grid_size: int) -> Tuple[int, int, int, int]:
+    """The pattern that the preset *preset* (one of PATTERN_PRESETS) makes from *pattern* in the N×N grid."""
+    n = normalize_pattern_size(grid_size)
+    if preset == "invert":
+        return invert_pattern(pattern, n)
+    cell = _PRESET_CELLS[preset]
+    rows = [sum(1 << x for x in range(n) if cell(x, z)) if z < n else 0 for z in range(4)]
+    return (rows[0], rows[1], rows[2], rows[3])
+
+
 def allowed_rotations(mask: int) -> Tuple[int, ...]:
     """The tile rotations 0..3 that a 0xEC3BD470 mask permits."""
     return tuple(r for r in range(4) if (int(mask) >> r) & 1)
@@ -364,6 +383,12 @@ def parse_t21_config(exemplar) -> T21Config:
     )
 
 
+def pattern_size_prop_needed(cfg: T21Config, size: int) -> bool:
+    """True when a T21 with the rules *cfg* and the pattern size *size* has the pattern size property.
+    A size other than 4 needs it, and a T21 that has it keeps it."""
+    return size != DEFAULT_PATTERN_SIZE or cfg.has_pattern_size_prop
+
+
 def apply_t21_config(exemplar, cfg: T21Config, properties_def: dict) -> None:
     """Write *cfg* properties back onto *exemplar* and mark it modified."""
     if cfg.name.strip():
@@ -377,7 +402,7 @@ def apply_t21_config(exemplar, cfg: T21Config, properties_def: dict) -> None:
     pat_vals = list(normalize_pattern(cfg.pattern, default_all=False))
     exemplar.AddTextProp(CreateAProp(properties_def[PROP_PATTERN], pat_vals))
 
-    if cfg.has_pattern_size_prop or cfg.pattern_size != 4:
+    if pattern_size_prop_needed(cfg, cfg.pattern_size):
         if PROP_PATTERN_SIZE in properties_def:
             exemplar.AddTextProp(
                 CreateAProp(properties_def[PROP_PATTERN_SIZE], [normalize_pattern_size(cfg.pattern_size)])
