@@ -3,16 +3,19 @@
 Boots the real MainFrame on ONLY the Maxis install (isolated APPDATA, same setup
 as capture_manual_screenshots.py), then opens T21s in the editor, flips every
 toggle, renders 2D+3D, opens every T21 dialog and runs the clone helpers into a
-temp folder. Modal dialogs are shown briefly and cancelled. Any exception (from
-our calls or from wx event handlers) is collected; exit code = number of errors.
+temp folder. Modal dialogs are shown briefly and cancelled, except the copy dialogs and one
+T21 Properties dialog, which are accepted. Any exception (from our calls or from wx event
+handlers), logged error and failed check is collected; exit code = number of errors. The
+temp folder is deleted at the end.
 
 Usage::
 
     uv run python scripts/smoke_t21.py [--maxis-dir PATH] [--keep-open]
         [--plugins PATH ...] [--pick TEXT] [--shots DIR]
 
---plugins hard-links the given files and folders into a temp plugin folder (copies when
-linking fails), so a few plugins load without the whole Plugins folder. --pick exercises
+--plugins copies the given files and folders into a temp plugin folder, so a few plugins
+load without the whole Plugins folder. They are copies and not links, because some saves
+rewrite a file in place. --pick exercises
 the T21s whose file name contains TEXT instead of the base-game picks. --shots saves the
 editor window for every simulate layout and piece turn.
 """
@@ -26,14 +29,15 @@ import shutil
 import sys
 import tempfile
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from capture_manual_screenshots import (  # noqa: E402
     SRC_DIR,
-    _composite_gl_canvases,
     _find_maxis_dir,
+    _grab_window_pil,
     _pump,
 )
 
@@ -63,23 +67,38 @@ def step(name, fn, *args, **kwargs):
         return None
 
 
-def _link(src, dst):
+def check(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+@contextmanager
+def _patched(cls, name, fn):
+    """*cls*.*name* is *fn* inside the block."""
+    setattr(cls, name, fn)
     try:
-        os.link(src, dst)
-    except OSError:
-        shutil.copy2(src, dst)
+        yield
+    finally:
+        delattr(cls, name)
 
 
 def _stage_plugins(paths, dest: Path) -> None:
     for p in map(Path, paths):
         if p.is_dir():
-            shutil.copytree(p, dest / p.name, copy_function=_link)
+            shutil.copytree(p, dest / p.name)
         else:
-            _link(p, dest / p.name)
+            shutil.copy2(p, dest / p.name)
 
 
 def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, limit=None) -> int:
     tmp = Path(tempfile.mkdtemp(prefix="sc4pimx_t21_smoke_"))
+    try:
+        return _run(tmp, maxis_dir, keep_open, plugins, pick, shots, limit)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _run(tmp: Path, maxis_dir: Path, keep_open: bool, plugins, pick, shots, limit) -> int:
     appdata = tmp / "appdata"
     (appdata / "sc4pimx").mkdir(parents=True)
     empty_plugins = tmp / "Plugins"
@@ -111,7 +130,10 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
     from sc4pimx import SC4T21Sim as SIM
     from sc4pimx import T21ManagerDlg as MGR
     from sc4pimx.paths import image_db_dir
+    from sc4pimx.SC4Constants import PROP_EXEMPLAR_ID, PROP_EXEMPLAR_NAME, PROP_EXEMPLAR_TYPE
+    from sc4pimx.SC4DatTools import DatFile, SC4Exemplar
     from sc4pimx.SC4PIMApp import MainFrame
+    from sc4pimx.T21PropertiesDlg import T21PropertiesDialog
 
     app = wx.App(False)
     from PIL import Image
@@ -143,16 +165,23 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
             self.SetWindowStyle(self.GetWindowStyle() | wx.STAY_ON_TOP)
             self.Raise()
             _pump(app, 400)
-            _window_pil(self).save(shots / f"dialog_{name}.png")
+            _grab_window_pil(self, app).save(shots / f"dialog_{name}.png")
         return wx.ID_CANCEL
 
-    def _window_pil(win):
-        w, h = win.GetSize()
-        bmp = wx.Bitmap(w, h)
-        mem = wx.MemoryDC(bmp)
-        mem.Blit(0, 0, w, h, wx.WindowDC(win), 0, 0)
-        mem.SelectObject(wx.NullBitmap)
-        return Image.frombytes("RGB", (w, h), bytes(bmp.ConvertToImage().GetData()))
+    def accept_copy(path, mode=None, shot=None):
+        """CopyT21Dlg accepts *mode* with the file *path* instead of asking."""
+        def accept(dlg):
+            dlg.Show()
+            _pump(app, 150)
+            if shots and shot:
+                _grab_window_pil(dlg, app).save(shots / shot)
+            if mode is not None:
+                dlg._set_mode(mode)
+            dlg.file_picker.SetPath(str(path))
+            dlg._on_ok(SimpleNamespace(Skip=lambda: None))
+            return wx.ID_OK if dlg.path else wx.ID_CANCEL
+
+        return _patched(MGR.CopyT21Dlg, "ShowModal", accept)
 
     wx.Dialog.ShowModal = _fake_modal
     wx.MessageBox = lambda *a, **k: wx.CANCEL
@@ -183,9 +212,14 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
         def shot(tag):
             if shots:
                 _pump(app, 60)
-                img = _window_pil(le)
-                _composite_gl_canvases(le, img)
-                img.save(shots / ("%08X_%s.png" % (desc.tgi[2], tag)))
+                _grab_window_pil(le, app).save(shots / ("%08X_%s.png" % (desc.tgi[2], tag)))
+
+        def check_sim(where):
+            # The simulation has a label, and each neighbour shows a T21 of its own tile.
+            check(le._t21_sim_lbl.GetLabel(), "%s: the simulate label is empty" % where)
+            for c in le._t21_sim_cells:
+                if c.pick is not None:
+                    check(c.tile in c.pick.tile_ids, "%s: tile 0x%08X shows a T21 of another tile" % (where, c.tile))
 
         def simulate():
             le._t21_sim_cb.SetValue(False)
@@ -200,14 +234,19 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
             le.SetZoom(5)
             print("    sim default %s:" % le._t21_sim_layout, le._t21_sim_lbl.GetLabel(),
                   le._t21_piece_choice.GetStringSelection())
+            check_sim("default")
             if le._t21_sim_layout == "piece":
+                start = le._t21_sim_piece
                 for turn in range(4):
                     shot("piece_t%d" % turn)
                     print("    sim piece turn %d:" % turn, le._t21_sim_piece, le._t21_sim_lbl.GetLabel())
+                    check_sim("piece turn %d" % turn)
                     le._on_t21_sim_turn(None)
+                check(le._t21_sim_piece == start, "4 piece turns gave %r, not %r" % (le._t21_sim_piece, start))
                 for _ in range(3):
                     le._on_t21_sim_ring(None)
                     print("    sim ring:", le._t21_piece_choice.GetStringSelection(), le._t21_sim_lbl.GetLabel())
+                    check_sim("ring")
                 shot("ring")
             for layout in range(le._t21_layout_choice.GetCount()):
                 le._t21_layout_choice.SetSelection(layout)
@@ -215,6 +254,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
                 le.on_draw()
                 shot(le._t21_sim_layout)
                 print("    sim %s:" % le._t21_sim_layout, le._t21_sim_lbl.GetLabel())
+                check_sim(le._t21_sim_layout)
             le._t21_flip_cb.SetValue(True)
             le._on_t21_flip_toggle(None)
             le.on_draw()
@@ -230,6 +270,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
                 le.on_draw()
                 _pump(app, 30)
                 print("    sim piece %s:" % le._t21_piece_choice.GetStringSelection(), le._t21_sim_lbl.GetLabel())
+                check_sim("piece %d" % idx)
 
         step("simulate layouts/pieces", simulate)
 
@@ -252,10 +293,14 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
             frame.nb.CloseCurrentTab()
 
         step("open neighbour T21", open_neighbour)
+        # Without the simulation, the variation choice decides the drawn texture.
+        le._t21_sim_cb.SetValue(False)
+        le._on_t21_sim_change(None)
         for var in range(le._t21_var_choice.GetCount()):
             le._t21_var_choice.SetSelection(var)
             le._on_t21_var_change(None)
             le.on_draw()
+            check(le._t21_variation == le._t21_variations()[var], "variation %d is not drawn" % var)
         for idx in range(le._t21_tile_choice.GetCount()):
             le._t21_tile_choice.SetSelection(idx)
             le._on_t21_tile_select(None)
@@ -271,23 +316,50 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
     counter = iter(range(1000))
 
     def copy_as(page, desc, mode):
-        # The copy dialog accepts *mode* with a file in the temp folder instead of asking.
-        def accept(dlg):
+        path = out_dir / f"{next(counter)}_{mode}.dat"
+        with accept_copy(path, mode):
+            new_desc = page.copy_t21(desc, modes=(mode,))
+        check(new_desc is not None, "copy %s did not publish a T21" % mode)
+        if mode == MGR.COPY_REMOVE:
+            check_removed(desc, new_desc, path)
+        return new_desc
+
+    def check_removed(desc, new_desc, path):
+        # The file has only the cancellation entry, and the loaded T21s of that TGI are shadowed by it.
+        vdat = frame.virtualDAT
+        entries = DatFile(str(path), None, True).entries
+        check([tuple(e.tgi) for e in entries] == [desc.tgi], "remove file has %r" % [e.tgi for e in entries])
+        props = sorted(p.id for p in SC4Exemplar(entries[0], vdat).props)
+        check(props == sorted((PROP_EXEMPLAR_TYPE, PROP_EXEMPLAR_NAME, PROP_EXEMPLAR_ID)),
+              "remove entry has properties %s" % ["0x%08X" % p for p in props])
+        check(os.path.samefile(vdat.getEntry(*desc.tgi).fileName, path), "the remove file does not win the TGI")
+        active = [d for d in vdat.t21Descriptors if d.tgi == desc.tgi]
+        check(active == [new_desc] and not new_desc.is_shadowed, "active T21s of the TGI: %r" % active)
+        check(desc in vdat.t21ShadowedDescriptors, "the source T21 is not shadowed")
+        check(not any(d.tgi == desc.tgi for ds in vdat.t21TileIndex.values() for d in ds),
+              "a T21 without a tile ID is in the tile index")
+
+    def properties_ok(new_desc):
+        # T21 Properties with OK writes to the exemplar and refreshes the T21 index.
+        le = frame.nb.open_t21_editor(new_desc, frame.virtualDAT)
+        _pump(app, 200)
+        name = new_desc.name + " smoke"
+
+        def ok(dlg):
             dlg.Show()
             _pump(app, 150)
-            dlg._set_mode(mode)
-            dlg.file_picker.SetPath(str(out_dir / f"{next(counter)}_{mode}.dat"))
-            dlg._on_ok(SimpleNamespace(Skip=lambda: None))
-            return wx.ID_OK if dlg.path else wx.ID_CANCEL
+            dlg.name_ctrl.SetValue(name)
+            return wx.ID_OK
 
-        MGR.CopyT21Dlg.ShowModal = accept
-        try:
-            new_desc = page.copy_t21(desc, modes=(mode,))
-            if new_desc is None:
-                raise RuntimeError("copy %s did not publish a T21" % mode)
-            return new_desc
-        finally:
-            del MGR.CopyT21Dlg.ShowModal
+        with _patched(T21PropertiesDialog, "ShowModal", ok):
+            le.descPage.OnEditT21Properties(None)
+        check(le.exemplar.GetProp(PROP_EXEMPLAR_NAME) == [name], "T21 Properties did not write the name")
+        check(new_desc.name == name, "the T21 list still shows %r" % new_desc.name)
+        tid = new_desc.primary_tile_id
+        check(new_desc in frame.virtualDAT.FindT21sByTileId(tid), "the T21 is not indexed on 0x%08X" % tid)
+        le.Close()
+        _pump(app, 100)
+        frame.nb.CloseCurrentTab()
 
     def edit_pattern(new_desc):
         # The side panel pattern grid writes straight into a writable T21.
@@ -315,6 +387,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
             new_desc = step("copy: " + mode, copy_as, page, desc, mode)
             if mode == MGR.COPY_VARIANT and new_desc is not None:
                 step("edit pattern of the copy", edit_pattern, new_desc)
+                step("T21 properties OK on the copy", properties_ok, new_desc)
         if le is not None and le:
             step("close editor", le.Close)
         _pump(app, 100)
@@ -345,20 +418,8 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
             print("    tiles in RUL0: %d, with piece names: %d, e.g. %s" % (len(names), len(named), list(named.items())[:3]))
             tile = next(iter(named), 0x00004B00)
 
-            def accept(dlg):
-                dlg.Show()
-                _pump(app, 150)
-                if shots:
-                    _window_pil(dlg).save(shots / "dialog_NewT21.png")
-                dlg.file_picker.SetPath(str(out_dir / "new_t21.dat"))
-                dlg._on_ok(SimpleNamespace(Skip=lambda: None))
-                return wx.ID_OK if dlg.path else wx.ID_CANCEL
-
-            MGR.CopyT21Dlg.ShowModal = accept
-            try:
+            with accept_copy(out_dir / "new_t21.dat", shot="dialog_NewT21.png"):
                 le = frame.new_t21(tile)
-            finally:
-                del MGR.CopyT21Dlg.ShowModal
             _pump(app, 200)
             if le is None or not le.is_t21 or le._t21_cfg.zones != tuple(range(16)) or le._t21_tid() != tile:
                 raise RuntimeError("new T21 did not open in the editor")
@@ -418,7 +479,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
     wx.CallLater(120000, lambda: (ERRORS.append("timeout waiting for load"), start()) if not state["started"] else None)
     app.MainLoop()
 
-    print(f"\n{len(ERRORS)} error(s). Clone output: {out_dir}")
+    print(f"\n{len(ERRORS)} error(s).")
     for e in ERRORS:
         print("-" * 70)
         print(e)
