@@ -75,15 +75,42 @@ def test_model_viewer_reads_zoom_mask_and_full_geometry():
     assert plain.zoom_mask == 0x1F and not plain.full_geometry
 
 
+def _submitted(mesh_class, offset, rot_flag, full_geometry, shadow=False):
+    """The meshes that _draw_state_member submits, each with its model matrix."""
+    import sc4pimx.SC4LotPreview as preview
+
+    model = object.__new__(mesh_class)
+    model.mainMesh = object()
+    model.s3dMeshes = [model.mainMesh]
+    submitted = []
+
+    class Dummy:
+        _render_context = preview.TransformStack()
+        SHADOW_PROJECTOR_YAW = preview.LotEditorWin.SHADOW_PROJECTOR_YAW
+
+        def _submit_s3d_model(self, chosen, *_args, **_kwargs):
+            submitted.append((chosen, self._render_context.model.copy()))
+
+    preview.LotEditorWin._draw_state_member(
+        Dummy(), model, offset, 0.0, 0, rot_flag, 0, None, None, None, shadow=shadow,
+        shadow_direction=(0.5, -1.0, 0.25), full_geometry=full_geometry,
+    )
+    return submitted
+
+
 @pytest.mark.parametrize("zoom, drawn", [(0, False), (1, False), (2, True), (4, True)])
 def test_draw_model_skips_zooms_outside_the_mask(zoom, drawn):
     import sc4pimx.SC4LotPreview as preview
 
-    calls = []
-    viewer = SimpleNamespace(viewingData=[object()], zoom_mask=0x1C)
+    mesh = object.__new__(preview.SC4ModelMesh)
+    mesh.mainMesh = object()
+    viewer = SimpleNamespace(viewingData=[mesh], zoom_mask=0x1C, full_geometry=True)
+    submitted = []
 
     class Dummy:
         nightMode = False
+        _render_context = preview.TransformStack()
+        _draw_state_member = preview.LotEditorWin._draw_state_member
 
         def _ensure_s3d_shader_program(self):
             return None
@@ -91,32 +118,40 @@ def test_draw_model_skips_zooms_outside_the_mask(zoom, drawn):
         def _lot_lighting_state(self, *_args):
             return None
 
-        def _temporal_state_for_exemplar(self, _exemplar):
-            return None
-
-        def _draw_state_member(self, *args, **kwargs):
-            calls.append(args)
+        def _submit_s3d_model(self, chosen, *_args, **_kwargs):
+            submitted.append(chosen)
 
     preview.LotEditorWin.DrawModel(Dummy(), (0, 0, 0), viewer, 0.0, 0, 0, zoom)
-    assert bool(calls) == drawn
+    assert submitted == ([mesh.mainMesh] if drawn else [])
 
 
-def test_full_geometry_mesh_turns_with_the_object_and_keeps_its_offset():
+def test_full_geometry_mesh_keeps_its_offset():
     import sc4pimx.SC4LotPreview as preview
 
-    mesh = object.__new__(preview.SC4ModelMesh)
-    mesh.mainMesh = object()
-    submitted = {}
+    for rot_flag in range(4):
+        (_mesh, model), = _submitted(preview.SC4ModelMesh, (1.0, 2.0, 3.0), rot_flag, True)
+        assert model[0:3, 3] == pytest.approx((-1.0, 2.0, -3.0))
 
-    class Dummy:
-        _render_context = preview.TransformStack()
 
-        def _submit_s3d_model(self, chosen, *_args, **_kwargs):
-            submitted["model"] = self._render_context.model.copy()
+@pytest.mark.parametrize("rot_flag", range(4))
+def test_full_geometry_mesh_turns_like_the_offset_of_an_rkt0_model(rot_flag):
+    import sc4pimx.SC4LotPreview as preview
 
-    # orientation 2 is a half turn from orientation 0, in any view
-    preview.LotEditorWin._draw_state_member(
-        Dummy(), mesh, (1.0, 2.0, 3.0), 90.0, 0, 2, 0, None, None, None, full_geometry=True
-    )
-    expected = preview.SC4Matrix.translate(-1.0, 2.0, -3.0) @ preview.SC4Matrix.rotate_y(180.0)
-    assert submitted["model"] == pytest.approx(expected)
+    def rkt0_offset(flag):
+        (_mesh, model), = _submitted(preview.SC4ModelMesh, (1.0, 0.0, 0.0), flag, False)
+        return model[0:3, 3]
+
+    (_mesh, model), = _submitted(preview.SC4ModelMesh, (0.0, 0.0, 0.0), rot_flag, True)
+
+    # The turn from orientation 0 moves an RKT0 offset; a full-geometry model turns the same way.
+    assert model[0:3, 0:3] @ rkt0_offset(0) == pytest.approx(rkt0_offset(rot_flag))
+
+
+@pytest.mark.parametrize("rot_flag", range(4))
+def test_full_geometry_shadow_has_the_projector_quarter_turn(rot_flag):
+    import sc4pimx.SC4LotPreview as preview
+
+    (_mesh, visible), = _submitted(preview.SC4ModelMesh, (0.0, 0.0, 0.0), rot_flag, True)
+    (_mesh, shadow), = _submitted(preview.SC4ModelMesh, (0.0, 0.0, 0.0), rot_flag, True, shadow=True)
+
+    assert shadow == pytest.approx(visible @ preview.SC4Matrix.rotate_y(preview.LotEditorWin.SHADOW_PROJECTOR_YAW))

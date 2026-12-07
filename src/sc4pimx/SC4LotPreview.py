@@ -375,6 +375,10 @@ def LotObjectExceedsBounds(values, max_x, max_y, is_t21=False):
     return False
 
 
+# Turn about y of a full-geometry model for each lot object orientation, the turn of the offset of an RKT0 model.
+FULL_GEOMETRY_YAW = (0, -90, 180, 90)
+
+
 def cardinal_label_points(half_x, half_y, margin, turns=0):
     """(label, x, y) of the N/S/E/W labels round a lot of half size (half_x, half_y), in centred lot space.
     *turns* quarter turns of the lot frame against the city frame turn the points with it."""
@@ -6486,7 +6490,9 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         if what.__class__ in (SC4ModelMesh, SC4Model1MeshPerZoom) and full_geometry:
             # Like the game, a full-geometry model turns with the object and the view, and its offset does not turn
             mesh = what.mainMesh if what.__class__ == SC4ModelMesh else what.s3dMeshes[zoom]
-            yaw = (180, -90, 0, 90)[0] - (180, -90, 0, 90)[rotFlag]
+            yaw = FULL_GEOMETRY_YAW[rotFlag]
+            if shadow:
+                yaw += self.SHADOW_PROJECTOR_YAW
             with render.pushed():
                 render.translate(-offset[0], offset[1], -offset[2])
                 render.rotate(yaw, 0, 1, 0)
