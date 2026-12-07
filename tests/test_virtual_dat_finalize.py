@@ -205,3 +205,21 @@ def test_finalize_incremental_logs_file_and_tgi_on_failure(monkeypatch, caplog):
     assert "plugins/broken.dat" in message
     assert "0x2A3B4C5D" in message
     assert "0x0BADF00D" in message
+
+
+def test_update_entry_reads_the_xml_of_an_incomplete_model_once():
+    from sc4pimx import SC4PIMApp
+
+    s3d_type, xml_type, gid, iid = 0x5AD0E817, 0x88777601, 0x1234, 0x100000
+    reads = []
+    xml = SimpleNamespace(fileName="m.dat", content=b"", rawContent=None)
+    xml.read_file = lambda *a: reads.append(True)
+    s3d = SimpleNamespace(tgi=(s3d_type, gid, iid), fileName="m.dat")
+    entries = {(s3d_type, gid, iid): s3d, (xml_type, gid, iid): xml}
+    vdat = SimpleNamespace(getEntry=lambda t, g, i: entries.get((t, g, i)),
+                           standardModels=[], standardModelsDict={}, otherModels=[], otherModelsDict={})
+
+    SC4PIMApp.MyTreeCtrl.UpdateEntry(SimpleNamespace(), s3d, vdat, False, None)
+
+    assert reads == [True]
+    assert list(vdat.otherModelsDict) == [s3d.tgi]

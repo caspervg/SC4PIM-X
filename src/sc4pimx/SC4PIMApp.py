@@ -2609,7 +2609,7 @@ class MyTreeCtrl(wx.TreeCtrl):
             if entry.tgi[1] == 159781726 and entry.tgi[2] & 15 in [3, 8, 13]:
                 virtual_dat.allTextures.append(entry)
         if entry.tgi[0] == 1523640343 and entry.tgi[2] & 4095 == 0:
-            model = SC4Model(entry.tgi[1], entry.tgi[2], virtual_dat)
+            model = SC4Model(entry.tgi[1], entry.tgi[2], virtual_dat, complete_only=True)
             if model.complete:
                 virtual_dat.standardModelsDict[entry.tgi] = model
                 virtual_dat.standardModels.append(StandardModel(entry, model))

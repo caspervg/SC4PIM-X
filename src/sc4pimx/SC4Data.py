@@ -983,8 +983,9 @@ class SC4ModelMesh():
 
 class SC4Model():
 
-    def __init__(self, GID, IID, virtualDAT, iids=None):
-        """iids: 5 zooms x 4 views of instance ids (RKT2); default is the RKT1 layout from IID."""
+    def __init__(self, GID, IID, virtualDAT, iids=None, complete_only=False):
+        """iids: 5 zooms x 4 views of instance ids (RKT2); default is the RKT1 layout from IID.
+        With complete_only, an incomplete model reads no XML and makes no meshes. Only use its complete flag."""
         self.name = '0x%08X-0x%08X' % (GID, IID)
         # Always define descName; an xml SC4PLUGINDESC entry overrides it below
         # when present. Without this default, models lacking that xml raise
@@ -999,7 +1000,7 @@ class SC4Model():
         # complete: every zoom and view exists, which is how the model catalog tells RKT1 from single meshes
         self.complete = all(e is not None for row in entries for e in row)
         self.is_valid = any(e is not None for row in entries for e in row)
-        if not self.is_valid:
+        if not self.is_valid or (complete_only and not self.complete):
             return
         xmlEntry = virtualDAT.getEntry(2289530369, GID, IID)
         if xmlEntry:
