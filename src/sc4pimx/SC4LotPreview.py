@@ -5572,7 +5572,7 @@ class LotEditorWin(wx.Frame):
             self._t21_conflicts_btn.SetLabel(LEXT21BarConflicts % pick_odds(peers + [cfg])[-1])
         self._t21_conflicts_btn.SetToolTip("\n".join(problem_text(p) for p in problems))
         self._t21_complement_btn.Show(
-            any(invert_pattern(cfg.pattern, cfg.pattern_size)) and hasattr(getattr(self, "descPage", None), "copy_t21")
+            any(invert_pattern(cfg.pattern, cfg.pattern_size)) and hasattr(self._own_page(), "copy_t21")
         )
         self.t21Bar.Layout()
 
@@ -5725,7 +5725,7 @@ class LotEditorWin(wx.Frame):
         self._update_lot_context()
         self.UpdateSelectionInspector()
         self._request_draw()
-        page = getattr(self, "descPage", None)
+        page = self._own_page()
         desc = getattr(page, "descriptor", None)
         if desc is None:
             return
@@ -5793,8 +5793,9 @@ class LotEditorWin(wx.Frame):
     def _on_t21_complement(self, _evt):
         from .T21ManagerDlg import COPY_COMPLEMENT
 
-        page = self.descPage
-        page.copy_t21(page.descriptor, modes=(COPY_COMPLEMENT,))
+        page = self._own_page()
+        if page is not None:
+            page.copy_t21(page.descriptor, modes=(COPY_COMPLEMENT,))
 
     def _on_t21_conflicts_click(self, _evt):
         from .T21ManagerDlg import ConflictInspectorDlg
@@ -8520,15 +8521,29 @@ class LotEditorWin(wx.Frame):
         self.UpdateSelectionInspector()
         return
 
+    def _own_page(self):
+        """The property tab of the exemplar in this editor, or None when that tab shows another item now."""
+        page = getattr(self, "descPage", None)
+        if page is None or getattr(page, "exemplar", None) is not self.exemplar:
+            return None
+        return page
+
     def OnSaveLot(self, event):
-        self.descPage.OnSaveTab(None)
+        page = self._own_page()
+        if page is None:
+            logger.warning("The tab of this editor shows another item; nothing saved")
+            return
+        page.OnSaveTab(None)
 
     def UpdatePIM(self):
-        self.descPage.listProperties.Freeze()
-        self.descPage.listProperties.DeleteAllItems()
-        self.descPage.FillTheList()
-        self.descPage.listProperties.Thaw()
-        self.descPage.MarkDirty()
+        page = self._own_page()
+        if page is None:
+            return
+        page.listProperties.Freeze()
+        page.listProperties.DeleteAllItems()
+        page.FillTheList()
+        page.listProperties.Thaw()
+        page.MarkDirty()
 
 
 class LotCreatorDlg(sc.SizedDialog):

@@ -3354,6 +3354,9 @@ class NoteBookPanel(wx.Panel):
 
     def OnClose(self):
         self.UndoInCaseModified()
+        self._close_editor()
+
+    def _close_editor(self):
         # Child window: page destruction would skip its EVT_CLOSE teardown.
         editor = getattr(self, 'lotEditorWin', None)
         if editor:
@@ -3362,6 +3365,8 @@ class NoteBookPanel(wx.Panel):
 
     def Change(self, descriptor):
         self.UndoInCaseModified()
+        # The editor edits the exemplar of the old descriptor.
+        self._close_editor()
         self.listProperties.DeleteAllItems()
         self.descriptor = descriptor
         self.exemplar = descriptor.exemplar
@@ -6078,6 +6083,8 @@ class SC4NoteBook(wx.Notebook):
                 return True
             panel = self.GetPage(index)
             self.descriptors[index] = descriptor
+            # Not closed: the editor can be the parent of the modal dialog that made the override.
+            panel.lotEditorWin = None
             panel.listProperties.DeleteAllItems()
             panel.descriptor = descriptor
             panel.exemplar = descriptor.exemplar

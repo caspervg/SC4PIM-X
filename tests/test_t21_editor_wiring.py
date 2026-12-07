@@ -74,3 +74,60 @@ def test_an_editor_of_another_exemplar_closes_before_a_new_one_opens(monkeypatch
 
     assert old.closed
     assert editor is not old and page.lotEditorWin is editor
+
+
+def test_a_tab_that_shows_another_item_closes_its_editor():
+    editor = FakeEditor(None, -1, "", None)
+    panel = SimpleNamespace(
+        lotEditorWin=editor, UndoInCaseModified=lambda: None, FillTheList=lambda: None,
+        listProperties=SimpleNamespace(DeleteAllItems=lambda: None),
+    )
+    panel._close_editor = lambda: App.NoteBookPanel._close_editor(panel)
+    other = SimpleNamespace(exemplar=object())
+
+    App.NoteBookPanel.Change(panel, other)
+
+    assert editor.closed and panel.lotEditorWin is None
+    assert panel.exemplar is other.exemplar
+
+
+def _t21_editor(monkeypatch, page_exemplar):
+    from sc4pimx import SC4LotPreview as LP
+
+    monkeypatch.setattr(LP, "parse_t21_config", lambda ex: None)
+    monkeypatch.setattr(LP, "t21_display_name", lambda ex, entry: "New name")
+    titles, refreshed = {}, []
+    exemplar = SimpleNamespace(entry=None)
+    nb = SimpleNamespace(currentPage=0, SetPageText=titles.__setitem__,
+                         parent=SimpleNamespace(listItems=SimpleNamespace(Refresh=lambda: None)))
+    page = SimpleNamespace(parent=nb, descriptor=SimpleNamespace(name="Old"),
+                           exemplar=exemplar if page_exemplar is None else page_exemplar)
+    nb.FindPage = lambda p: 3 if p is page else -1
+    ed = SimpleNamespace(exemplar=exemplar, descPage=page,
+                         virtualDAT=SimpleNamespace(RefreshT21Descriptor=lambda d, ex: refreshed.append(d)))
+    for name in ("_load_t21_backdrop", "_update_lot_context", "UpdateSelectionInspector", "_request_draw",
+                 "UpdatePIM"):
+        setattr(ed, name, lambda: None)
+    ed._own_page = lambda: LP.LotEditorWin._own_page(ed)
+    LP.LotEditorWin._t21_config_changed(ed)
+    return page, titles, refreshed
+
+
+def test_the_t21_editor_does_not_change_a_tab_that_shows_another_item(monkeypatch):
+    page, titles, refreshed = _t21_editor(monkeypatch, object())
+
+    assert page.descriptor.name == "Old"
+    assert titles == {} and refreshed == []
+
+
+def test_the_editor_does_not_save_a_tab_that_shows_another_item():
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    saved = []
+    ed = SimpleNamespace(exemplar=object(),
+                         descPage=SimpleNamespace(exemplar=object(), OnSaveTab=saved.append))
+    ed._own_page = lambda: LotEditorWin._own_page(ed)
+
+    LotEditorWin.OnSaveLot(ed, None)
+
+    assert saved == []
