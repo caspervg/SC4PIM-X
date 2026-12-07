@@ -2264,19 +2264,19 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         if self.is_t21 and self._t21_cfg is not None:
             cfg = self._t21_cfg
             warnings = [LEXT21SummaryError % problem_text(p) for p in t21_problems(cfg)]
-            for p_rec in getattr(self, "props", ()):
-                p_desc = self.virtualDAT.FindPropFromID(p_rec[12]) if hasattr(self, "virtualDAT") else None
-                if p_desc is None:
-                    continue
+            # FindPropFromID scans the props, and the summary shows on each click: look up each model once.
+            descs = self._summary_prop_descs
+            for model in dict.fromkeys(p_rec[12] for p_rec in getattr(self, "props", ())):
+                if model not in descs:
+                    descs[model] = self.virtualDAT.FindPropFromID(model) if hasattr(self, "virtualDAT") else None
+                p_desc = descs[model]
                 p_ex = getattr(p_desc, "exemplar", None)
                 if p_ex is None:
                     continue
                 if len(allowed_rotations(cfg.rotations)) > 1 and p_ex.GetProp(RKT0) is not None:
                     warnings.append(LEXT21SummaryWarning % (LEXT21Rkt0Warning, p_desc.name))
-                    break
                 if cfg.flips in (FLIP_ANY, FLIP_FLIPPED_ONLY) and p_ex.GetProp(RKT4) is not None and p_ex.GetProp(RKT4XM) is None:
                     warnings.append(LEXT21SummaryWarning % (LEXT21Rkt4FlipWarning, p_desc.name))
-                    break
             lines = [
                 LEXT21SummaryTitle,
                 "",
@@ -4961,6 +4961,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         # instead of rescanning the growing prop/flora list per object (O(n^2)).
         self._propViewerByModel = {}
         self._floraViewerByModel = {}
+        self._summary_prop_descs = {}
         # Effect membership is a fixed set of model IIDs; resolve it once rather
         # than rescanning the effect category's descriptors for every prop.
         self._effectModelIds = self._collect_effect_model_ids()

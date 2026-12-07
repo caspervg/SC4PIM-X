@@ -255,13 +255,42 @@ def test_rkt4_warning_looks_for_the_rkt4xm_model():
     def summary(prop_ids):
         prop = SimpleNamespace(name="Lamp", exemplar=SimpleNamespace(GetProp=lambda pid: [1] if pid in prop_ids else None))
         editor = SimpleNamespace(exemplar=None, is_t21=True, _t21_cfg=new_t21_config((0x4B00,), "T21"),
-                                 props=[lot_object_row(0x1234)], floras=[],
+                                 props=[lot_object_row(0x1234)], floras=[], _summary_prop_descs={},
                                  virtualDAT=SimpleNamespace(FindPropFromID=lambda iid: prop))
         return LotEditorWin._lot_summary_text(editor)
 
     # 0x27812825 is RKT5, not RKT4xm: a prop with RKT4 and RKT5 still lacks the flipped model.
     assert t.LEXT21Rkt4FlipWarning in summary({RKT4, RKT5})
     assert t.LEXT21Rkt4FlipWarning not in summary({RKT4, RKT4XM})
+
+
+def test_the_t21_summary_shows_each_warning_and_looks_up_each_model_once():
+    from types import SimpleNamespace
+
+    from sc4pimx import translation as t
+    from sc4pimx.SC4Constants import RKT0, RKT4
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4T21Data import new_t21_config
+
+    models = {0x1: ("Lamp", RKT0), 0x2: ("Bench", RKT4), 0x3: ("Tree", RKT0)}
+    looked_up = []
+
+    def find(iid):
+        looked_up.append(iid)
+        name, rkt = models[iid]
+        return SimpleNamespace(name=name, exemplar=SimpleNamespace(GetProp=lambda pid: [1] if pid == rkt else None))
+
+    rows = [lot_object_row(iid, object_id=n) for n, iid in enumerate((0x1, 0x2, 0x1, 0x3))]
+    editor = SimpleNamespace(exemplar=None, is_t21=True, _t21_cfg=new_t21_config((0x4B00,), "T21"), props=rows,
+                             floras=[], _summary_prop_descs={}, virtualDAT=SimpleNamespace(FindPropFromID=find))
+
+    text = LotEditorWin._lot_summary_text(editor)
+    LotEditorWin._lot_summary_text(editor)
+
+    assert t.LEXT21SummaryWarning % (t.LEXT21Rkt0Warning, "Lamp") in text
+    assert t.LEXT21SummaryWarning % (t.LEXT21Rkt0Warning, "Tree") in text
+    assert t.LEXT21SummaryWarning % (t.LEXT21Rkt4FlipWarning, "Bench") in text
+    assert sorted(looked_up) == [0x1, 0x2, 0x3]
 
 
 def test_fsh_widths_decodes_only_the_head_of_a_compressed_entry(tmp_path):
