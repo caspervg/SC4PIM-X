@@ -2,8 +2,9 @@ from types import SimpleNamespace
 
 import wx
 
-from sc4pimx.SC4PIMApp import LEXColumnFilterMark, VirtualListCtrl, _t21_column_text, _t21_column_tokens
+from sc4pimx.SC4PIMApp import LEXColumnFilterMark, VirtualListCtrl
 from sc4pimx.SC4T21Data import FLIP_FLIPPED_ONLY, T21Desc
+from sc4pimx.T21ListColumns import t21_column_text, t21_column_tokens
 
 
 def _desc(**fields):
@@ -26,10 +27,10 @@ def _list(rows, filters):
 
 def test_rule_columns_split_the_t21_rules():
     desc = _desc(rotations=0b0101, flips=FLIP_FLIPPED_ONLY, zones=(7, 1), wealths=(2,), pattern_size=2, prop_count=5)
-    texts = {k: _t21_column_text(desc, k) for k in ('rot', 'flip', 'zones', 'wealth', 'size', 'props')}
+    texts = {k: t21_column_text(desc, k) for k in ('rot', 'flip', 'zones', 'wealth', 'size', 'props')}
     assert texts == {'rot': '02', 'flip': 'Flipped', 'zones': 'R-L Ag', 'wealth': '$$', 'size': '2x2', 'props': '5'}
-    assert _t21_column_text(_desc(), 'zones') == 'All'
-    assert _t21_column_tokens(_desc(), 'zones') >= {'None', 'Ag', 'Civic'}
+    assert t21_column_text(_desc(), 'zones') == 'All'
+    assert t21_column_tokens(_desc(), 'zones') >= {'None', 'Ag', 'Civic'}
 
 
 def test_column_filter_keeps_rows_with_any_checked_value():
@@ -81,5 +82,5 @@ def test_search_text_has_the_column_texts():
     desc = _desc(rotations=0b0101, flips=FLIP_FLIPPED_ONLY, zones=(7, 1), wealths=(0,), pattern_size=2)
     summary = t21_rules_summary(desc)
     for key in ('rot', 'flip', 'zones', 'wealth', 'size'):
-        assert _t21_column_text(desc, key) in summary
+        assert t21_column_text(desc, key) in summary
     assert summary == '02 Flipped R-L Ag None 2x2'

@@ -55,7 +55,6 @@ from .SC4Constants import EXEMPLAR_TYPE as _BUILDING_EXEMPLAR_TYPE
 from .SC4Constants import LTEXT_TYPE as _LTEXT_TYPE
 from .SC4MenuScanner import EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP, invalidate_menu_cache
 from .SC4T21Data import (
-    ALL_WEALTHS,
     PROP_PATTERN_SIZE,
     SAME_ID_MODES,
     T21_CATEGORY_ID,
@@ -66,14 +65,11 @@ from .SC4T21Data import (
     build_new_t21,
     build_t21_copy,
     format_tile_ids,
-    allowed_rotations,
     t21_display_name,
-    t21_problems,
 )
-from .SC4T21Labels import RULE_KEYS as T21_RULE_KEYS
-from .SC4T21Labels import rule_text as t21_rule_text
 from .SC4T21Labels import rules_summary as t21_rules_summary
-from .SC4T21Labels import status_label, wealth_label, zone_code
+from .SC4T21Labels import status_label
+from .T21ListColumns import T21_RULE_COLUMNS, ColumnFilterMixin, t21_column_text, t21_scope_filter
 from .settings import *
 from .TablerIcons import dialog_button, dialog_button_sizer, icon_bitmap, icon_button, set_button_icon
 from .textutil import decode_sc4_string_prop, decode_sc4_text, decode_unicode_escape, encode_sc4_text, read_ltext
@@ -2710,76 +2706,7 @@ class MyTreeCtrl(wx.TreeCtrl):
         return
 
 
-_T21_RULE_COLUMNS = (*T21_RULE_KEYS, 'props')
-# Above this many values, a column filter list is too long to use. The search box is better there.
-_COLUMN_FILTER_MAX_VALUES = 60
-
-
-def _t21_column_tokens(desc, key):
-    """The values of a T21 rule column. A row can have several, for example one per zone."""
-    if key == 'rot':
-        return {str(r) for r in allowed_rotations(desc.rotations)}
-    if key == 'zones':
-        return {zone_code(z) for z in desc.zones}
-    if key == 'wealth':
-        return {wealth_label(w) for w in desc.wealths}
-    return {_t21_column_text(desc, key)}
-
-
-def _t21_column_text(desc, key):
-    if key == 'props':
-        return str(desc.prop_count)
-    return t21_rule_text(desc, key) if key in T21_RULE_KEYS else ''
-
-
-def _column_token_sort_key(key, token):
-    if key == 'zones' and token in LEXT21ZoneCodes:
-        return (0, LEXT21ZoneCodes.index(token), '')
-    if key == 'wealth':
-        names = [wealth_label(w) for w in ALL_WEALTHS]
-        if token in names:
-            return (0, names.index(token), '')
-    if key in ('props', 'size') and token[:1].isdigit():
-        return (0, int(token.split('x')[0]), '')
-    return (1, 0, token.casefold())
-
-
-class ColumnFilterPopup(wx.PopupTransientWindow):
-    """Checklist of the values of one list column. A change filters the list at once."""
-
-    def __init__(self, parent, values, counts, allowed, on_change):
-        wx.PopupTransientWindow.__init__(self, parent, wx.BORDER_SIMPLE)
-        self._values = values
-        self._on_change = on_change
-        panel = wx.Panel(self)
-        sizer = wx.BoxSizer(wx.VERTICAL)
-        buttons = wx.BoxSizer(wx.HORIZONTAL)
-        for label, state in ((LEXColumnFilterAll, True), (LEXColumnFilterNone, False)):
-            btn = wx.Button(panel, label=label, style=wx.BU_EXACTFIT)
-            btn.Bind(wx.EVT_BUTTON, lambda _e, st=state: self._set_all(st))
-            buttons.Add(btn, 0, wx.RIGHT, 4)
-        sizer.Add(buttons, 0, wx.ALL, 4)
-        labels = ['%s  (%d)' % (v if v else LEXColumnFilterEmpty, counts[v]) for v in values]
-        self.checks = wx.CheckListBox(panel, choices=labels, size=(220, min(22 * len(labels) + 6, 420)))
-        for i, v in enumerate(values):
-            self.checks.Check(i, allowed is None or v in allowed)
-        self.checks.Bind(wx.EVT_CHECKLISTBOX, lambda _e: self._changed())
-        sizer.Add(self.checks, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 4)
-        panel.SetSizer(sizer)
-        sizer.Fit(panel)
-        self.SetClientSize(panel.GetSize())
-
-    def _set_all(self, state):
-        for i in range(self.checks.GetCount()):
-            self.checks.Check(i, state)
-        self._changed()
-
-    def _changed(self):
-        checked = {self._values[i] for i in self.checks.GetCheckedItems()}
-        self._on_change(None if len(checked) == len(self._values) else checked)
-
-
-class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
+class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
 
     def __init__(self, parent):
         wx.ListCtrl.__init__(self, parent, -1, style=wx.LC_REPORT | wx.LC_VIRTUAL | wx.TAB_TRAVERSAL | wx.LC_SINGLE_SEL)
@@ -2925,8 +2852,8 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
                 return data.fileName or ''
             if key == 'tile_id':
                 return format_tile_ids(getattr(data, 'tile_ids', ()))
-            if key in _T21_RULE_COLUMNS:
-                return _t21_column_text(data, key) if isinstance(data, T21Desc) else ''
+            if key in T21_RULE_COLUMNS:
+                return t21_column_text(data, key) if isinstance(data, T21Desc) else ''
             if key == 'status':
                 return status_label(data) if isinstance(data, T21Desc) else ''
             if key == 'tgi':
@@ -2982,62 +2909,6 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
             logger.exception('Failed to sort resource list')
             return
         self._refilter()
-
-    def _column_tokens(self, data, key):
-        if key in ('rot', 'zones', 'wealth') and isinstance(data, T21Desc):
-            return _t21_column_tokens(data, key)
-        return {self._column_value(data, key)}
-
-    def SetColumnLabels(self, labels):
-        """Header texts of the active layout. A filtered column gets a mark after its text."""
-        self.column_labels = list(labels)
-        self.column_filters = {}
-        self._update_header_labels()
-
-    def _update_header_labels(self):
-        for col, label in enumerate(self.column_labels[:self.GetColumnCount()]):
-            key = self.columns[col] if col < len(self.columns) else None
-            item = self.GetColumn(col)
-            # Change only the text. Writing back the image field gives the header an image slot,
-            # which hides the text of a narrow column.
-            item.SetMask(wx.LIST_MASK_TEXT)
-            item.SetText(label + LEXColumnFilterMark if key in self.column_filters else label)
-            self.SetColumn(col, item)
-
-    def OnListHeaderRightClick(self, event):
-        col = event.GetColumn()
-        if col < 0 or col >= len(self.columns):
-            return
-        key = self.columns[col]
-        rows = self.all_datas
-        if self.scope_filter is not None:
-            rows = [d for d in rows if self.scope_filter(d)]
-        counts = {}
-        for d in rows:
-            for token in self._column_tokens(d, key):
-                counts[token] = counts.get(token, 0) + 1
-        pos = wx.GetMousePosition()
-        if len(counts) > _COLUMN_FILTER_MAX_VALUES:
-            popup = wx.PopupTransientWindow(self, wx.BORDER_SIMPLE)
-            text = wx.StaticText(popup, label=LEXColumnFilterTooMany % len(counts))
-            text.SetPosition((6, 6))
-            popup.SetClientSize(text.GetSize() + (12, 12))
-            popup.Position(pos, (0, 0))
-            popup.Popup()
-            return
-        values = sorted(counts, key=lambda t: _column_token_sort_key(key, t))
-
-        def on_change(allowed):
-            if allowed is None:
-                self.column_filters.pop(key, None)
-            else:
-                self.column_filters[key] = allowed
-            self._update_header_labels()
-            self._refilter()
-
-        popup = self.filter_popup = ColumnFilterPopup(self, values, counts, self.column_filters.get(key), on_change)
-        popup.Position(pos, (0, 0))
-        popup.Popup()
 
     def OnGetItemImage(self, item):
         if self.thumb_provider is None or item >= len(self.list_datas):
@@ -7554,17 +7425,7 @@ class MainFrame(wx.Frame):
             dlg.Destroy()
 
     def OnT21ScopeChange(self, _event):
-        idx = self.t21ScopeChoice.GetSelection()
-        if idx == 1:
-            self.listItems.scope_filter = lambda d: isinstance(d, T21Desc) and d.is_base_game
-        elif idx == 2:
-            self.listItems.scope_filter = lambda d: isinstance(d, T21Desc) and not d.is_base_game
-        elif idx == 3:
-            self.listItems.scope_filter = lambda d: isinstance(d, T21Desc) and (d.is_override or d.is_shadowed)
-        elif idx == 4:
-            self.listItems.scope_filter = lambda d: isinstance(d, T21Desc) and bool(t21_problems(d))
-        else:
-            self.listItems.scope_filter = None
+        self.listItems.scope_filter = t21_scope_filter(self.t21ScopeChoice.GetSelection())
         if _event is not None:
             self.listItems._refilter()
 
