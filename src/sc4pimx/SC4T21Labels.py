@@ -20,6 +20,13 @@ _PROBLEM_KEYS = {
     T.PROBLEM_EMPTY_PATTERN: "LEXT21ProblemEmptyPattern",
     T.PROBLEM_EMPTY_SLOPE: "LEXT21ProblemEmptySlope",
 }
+_LAYOUT_KEYS = {
+    "single": "LEXT21SimLayoutSingle",
+    "run": "LEXT21SimLayoutRun",
+    "avenue": "LEXT21SimLayoutAvenue",
+    "block": "LEXT21SimLayoutBlock",
+    "piece": "LEXT21SimLayoutPiece",
+}
 _STATUS_KEYS = {
     T.STATUS_BASE_OVERRIDDEN: "LEXT21BadgeBaseOverridden",
     T.STATUS_BASE: "LEXT21BadgeBase",
@@ -90,6 +97,11 @@ def problem_text(code: str) -> str:
 def status_label(desc) -> str:
     """Badge of a T21Desc: Base, Plugin, Override and so on."""
     return getattr(tr, _STATUS_KEYS[desc.status])
+
+
+def layout_label(layout: str) -> str:
+    """Label of a SC4T21Sim.LAYOUTS key."""
+    return getattr(tr, _LAYOUT_KEYS[layout])
 
 
 def why_not_text(reason: Tuple[str, object]) -> str:

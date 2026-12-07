@@ -151,3 +151,11 @@ def test_lots_of_the_other_zones_have_no_wealth():
     world = S.build_world("single", 0x4B00, 0, False, (10, 0), (10, 0))  # military on all sides
     world.paint_zone((-1, 0), 2, 3)
     assert world.resolve(FakeDat([]))[(0, 0)].wealth == 0
+
+
+def test_every_layout_has_its_own_label():
+    from sc4pimx.SC4T21Labels import layout_label
+
+    labels = [layout_label(k) for k in S.LAYOUTS]
+    assert all(labels) and len(set(labels)) == len(S.LAYOUTS)
+    assert layout_label("piece") == "Puzzle piece"

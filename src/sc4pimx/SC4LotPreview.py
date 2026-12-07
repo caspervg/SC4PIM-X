@@ -159,7 +159,15 @@ from .SC4T21Data import (
     t21_problems,
     t21_view_rotation,
 )
-from .SC4T21Labels import flip_label, problem_text, rotations_text, wealth_label, why_not_text, zone_code
+from .SC4T21Labels import (
+    flip_label,
+    layout_label,
+    problem_text,
+    rotations_text,
+    wealth_label,
+    why_not_text,
+    zone_code,
+)
 from .SC4T21Sim import (
     LAYOUTS,
     RAIL,
@@ -1150,7 +1158,7 @@ class LotEditorWin(wx.Frame):
         self._t21_under_key = None
         self._t21_tex_keys = set()
         self._t21_sim = False
-        self._t21_sim_layout = "run_ns"
+        self._t21_sim_layout = "single"
         self._t21_sim_sides = [(1, 1), (1, 1)]
         self._t21_sim_origin = [0, 0]
         self._t21_sim_seed = 0
@@ -5165,7 +5173,7 @@ class LotEditorWin(wx.Frame):
             self._t21_sim_ctrls.append(ctrl)
             return ctrl
 
-        self._t21_layout_choice = track(wx.Choice(sb, choices=list(LEXT21SimLayouts)), wx.EVT_CHOICE,
+        self._t21_layout_choice = track(wx.Choice(sb, choices=[layout_label(k) for k in LAYOUTS]), wx.EVT_CHOICE,
                                         self._on_t21_sim_change)
         row(LEXT21SimLayout, self._t21_layout_choice)
         self._t21_piece_choice = track(wx.Choice(sb), wx.EVT_CHOICE, self._on_t21_piece_select)
