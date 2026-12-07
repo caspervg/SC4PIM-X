@@ -54,7 +54,8 @@ Open the **Copy T21** dialog in one of these ways:
 
 The label below **Save in:** shows `A new file is made.` or `The file exists. The T21 is added to
 it.` SC4PIM-X does not accept a base-game file as the target. A copy with the same ID must go in a
-different file than the original.
+different file than the original. The target must be a `.dat`, `.SC4Lot`, `.SC4Desc` or `.SC4Model`
+file in a folder that SC4PIM-X loads.
 
 When the original is in a base-game file, the default folder is your Plugins folder. Else the
 default folder is the folder of the original.
@@ -65,7 +66,9 @@ default folder is the folder of the original.
 instance as the original. The game uses only the T21 that loads last, so the original no longer
 applies.
 
-- The file name starts with `zzz` so that the file loads after the original.
+- The file name starts with `zzz` so that the file loads after the original. If the file loads
+  first, the label below **Save in:** tells you. The game then keeps the original, and the copy
+  shows **Shadowed**.
 - In the T21 list, the original shows **Base (Overridden)** or **Shadowed**, and the copy shows
   **Override**.
 - Edit the props and the rules of the copy. The original stays as it is.

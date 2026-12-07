@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import astuple
 from typing import Callable, Optional, Tuple
 
 import wx
@@ -33,6 +34,7 @@ from .SC4T21Data import (
     t21_problems,
 )
 from .SC4T21Labels import flip_label, problem_text, wealth_label, zone_label
+from .T21ManagerDlg import ERROR_TEXT
 from .TablerIcons import dialog_button_sizer
 from .translation import *  # noqa: F401,F403
 
@@ -256,7 +258,7 @@ class T21PropertiesDialog(sc.SizedDialog):
         self.pattern_panel = PatternPanel(sb, self.cfg.pattern, self.cfg.pattern_size)
         if self.cfg.pattern_size == 0:
             warn = wx.StaticText(self.pattern_panel, label=LEXT21SizeZeroWarning)
-            warn.SetForegroundColour(wx.Colour(220, 65, 65))
+            warn.SetForegroundColour(wx.Colour(*ERROR_TEXT))
             warn.Wrap(220)
             # Below the size choice.
             self.pattern_panel.GetSizer().Insert(1, warn, 0, wx.ALL, 4)
@@ -297,11 +299,12 @@ class T21PropertiesDialog(sc.SizedDialog):
             cb.SetValue(z in self.cfg.zones)
         zone_box.Add(zgrid, 0, wx.ALL, 4)
         z_btns = wx.BoxSizer(wx.HORIZONTAL)
+        self._zone_buttons = []
         for label, on in zip(LEXT21ZoneButtons, (True, False)):
             b = wx.Button(sb, label=label, size=(-1, 22), style=wx.BU_EXACTFIT)
             b.Bind(wx.EVT_BUTTON, lambda _e, v=on: self._set_zones(range(16), v))
             z_btns.Add(b, 0, wx.RIGHT, 3)
-            self._zone_heads.append((b, ()))
+            self._zone_buttons.append(b)
         zone_box.Add(z_btns, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 4)
         pane.GetSizer().Add(zone_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         self._sync_zone_heads()
@@ -342,13 +345,14 @@ class T21PropertiesDialog(sc.SizedDialog):
             for ctrl in (self.name_ctrl, self.pattern_panel, self.slope_cb,
                          *self.tile_buttons, *self.rot_checks, *self.flip_radios.values(),
                          *self.wealth_checks.values(), *self.zone_checks.values(),
-                         *(h for h, _zones in self._zone_heads)):
+                         *(h for h, _zones in self._zone_heads), *self._zone_buttons):
                 ctrl.Enable(False)
 
         self.SetButtonSizer(dialog_button_sizer(self, wx.CANCEL if self.read_only else (wx.OK | wx.CANCEL)))
         self.Bind(wx.EVT_BUTTON, self._on_ok, id=wx.ID_OK)
         self._fill_tile_list(0)
         self._sync_slope()
+        self._shown_values = astuple(self.get_config())
         self.Fit()
         self.SetMinSize(self.GetSize())
         UITheme.apply_app_icon(self)
@@ -446,8 +450,6 @@ class T21PropertiesDialog(sc.SizedDialog):
 
     def _sync_zone_heads(self) -> None:
         for head, zones in self._zone_heads:
-            if not zones:
-                continue
             n = sum(self.zone_checks[z].IsChecked() for z in zones)
             head.Set3StateValue(
                 wx.CHK_CHECKED if n == len(zones) else wx.CHK_UNCHECKED if n == 0 else wx.CHK_UNDETERMINED
@@ -492,9 +494,14 @@ class T21PropertiesDialog(sc.SizedDialog):
         )
 
     def apply_to_exemplar(self) -> bool:
+        """Write the rules to the exemplar. False if nothing changed: then the exemplar stays as it is."""
         if self.read_only:
             return False
         new_cfg = self.get_config()
+        # OK also repairs what the dialog shows fixed: size 0 crashes the game, and tile ID 0 removes the T21.
+        repairs = self.cfg.pattern_size == 0 or 0 in self.cfg.tile_ids
+        if astuple(new_cfg) == self._shown_values and not repairs:
+            return False
         apply_t21_config(self.exemplar, new_cfg, self.virtual_dat.properties)
         self.cfg = new_cfg
         return True
