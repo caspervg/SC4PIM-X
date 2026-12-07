@@ -743,12 +743,18 @@ class VirtualDat(object):
 
     def IndexShadowedT21s(self):
         """Index shadowed T21 ancestors whose active winning TGI is a T21Desc."""
+        for _ in self._index_shadowed_t21s():
+            pass
+
+    def _index_shadowed_t21s(self):
+        """IndexShadowedT21s as a generator that yields once for each T21 that it reads."""
         # A file that is loaded again gives a new entry. Its T21 is listed already.
         listed = {(d.tgi, d.fileName) for d in self.t21ShadowedDescriptors}
         for tgi in {d.tgi for d in self.t21Descriptors}:
             for old_entry in self.shadowed_entries.get(tgi, ()):
                 if (tgi, getattr(old_entry, 'fileName', '')) in listed:
                     continue
+                yield
                 try:
                     desc = self.AddT21Entry(old_entry, shadowed=True)
                     if desc is not None:
@@ -823,7 +829,11 @@ class VirtualDat(object):
                 yield
         self.cohorts = cohorts_list
         if getattr(self, 't21Descriptors', None):
-            self.IndexShadowedT21s()
+            # A shadowed T21 is read from its file, so a batch has fewer of them.
+            t21_batch = max(1, batch_size // 50)
+            for t21_index, _ in enumerate(self._index_shadowed_t21s(), 1):
+                if batch_size and t21_index % t21_batch == 0:
+                    yield
         if self.problem_entries:
             logger.warning('%d entries in %d files could not be read: %s',
                            len(self.problem_entries),

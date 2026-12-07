@@ -223,3 +223,32 @@ def test_update_entry_reads_the_xml_of_an_incomplete_model_once():
 
     assert reads == [True]
     assert list(vdat.otherModelsDict) == [s3d.tgi]
+
+
+def test_finalize_incremental_yields_between_shadowed_t21s(monkeypatch):
+    from conftest import make_exemplar_entry, make_vdat
+
+    from sc4pimx.SC4T21Data import (
+        EXEMPLAR_TYPE_ID,
+        EXEMPLAR_TYPE_T21,
+        PROP_EXEMPLAR_TYPE,
+        PROP_NETWORK_TILE_ID,
+        T21_GROUP_ID,
+    )
+
+    monkeypatch.setattr(SC4VirtualDat, "FinalizeCategory", lambda _root: None)
+    vdat = make_vdat()
+    props = [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_NETWORK_TILE_ID, [0x4B00])]
+    for iid in range(3):
+        tgi = (EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x1000 + iid)
+        vdat.addEntries([make_exemplar_entry(vdat, tgi, props, file_name="old.dat")[0]], None, False, False)
+        new, _ex = make_exemplar_entry(vdat, tgi, props, file_name="new.dat")
+        vdat.addEntries([new], None, False, False)
+        vdat.AddT21Entry(new, release_exemplar=False)
+    vdat.tree = SimpleNamespace(UpdateEntry=lambda *_args: None)
+    vdat.standardModels, vdat.otherModels, vdat.atcs, vdat.allTextures = [], [], [], []
+
+    yields = list(vdat.FinalizeIncremental(None, batch_size=50))
+
+    assert len(vdat.t21ShadowedDescriptors) == 3
+    assert len(yields) == 4  # one for each shadowed T21, and the last one
