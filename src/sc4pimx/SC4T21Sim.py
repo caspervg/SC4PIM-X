@@ -12,7 +12,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .SC4DataFunctions import texture_coords_for_flag
 from .SC4NetworkRules import AVENUE, BASE_STRAIGHT, NET_INDEX, PlacedCell
-from .SC4T21Data import WEALTH_NAMES, ZONE_NAMES, cell_candidates, network_wealth, network_zone, pattern_cell_active
+from .SC4T21Data import ZONES, cell_candidates, network_wealth, network_zone, pattern_cell_active
 
 Cell = Tuple[int, int]
 
@@ -95,18 +95,20 @@ def cell_texture_flag(view_rot: int, flipped: bool, to_rot: int) -> int:
     return next(f for r in range(4) for f in (r, 0x80000000 | r) if texture_coords_for_flag(f) == want)
 
 
-def why_not(cfg, x: int, z: int, zone: int, wealth: int, rotation: int, flipped: bool) -> List[str]:
+def why_not(cfg, x: int, z: int, zone: int, wealth: int, rotation: int,
+            flipped: bool) -> List[Tuple[str, object]]:
+    """Why *cfg* does not apply at cell (x, z): (kind, value) pairs. SC4T21Labels.why_not_text makes the text."""
     out = []
     if not pattern_cell_active(cfg.pattern, cfg.pattern_size, x, z):
-        out.append("pattern off at (%d, %d)" % (x, z))
+        out.append(("pattern", (x, z)))
     if zone not in cfg.zones:
-        out.append("zone %s not listed" % ZONE_NAMES.get(zone, zone))
+        out.append(("zone", zone))
     if wealth not in cfg.wealths:
-        out.append("wealth %s not listed" % WEALTH_NAMES.get(wealth, wealth))
+        out.append(("wealth", wealth))
     if not cfg.matches_scenario(rotation=rotation):
-        out.append("rotation %d masked" % rotation)
+        out.append(("rotation", rotation))
     if not cfg.matches_scenario(flipped=flipped):
-        out.append("flipped" if flipped else "unflipped")
+        out.append(("flip", flipped))
     return out
 
 
@@ -160,7 +162,7 @@ class SimWorld:
 
         def lots(offsets):
             cells = (self.zones.get((x + dx, z + dz), (0, 0)) for dx, dz in offsets)
-            return [w for zone, w in cells if w or zone >= 10]
+            return [w for zone, w in cells if w or ZONES[zone & 15].wealthless]
 
         zone = network_zone(0, [zone_at(*d) for d in EDGES], [zone_at(*d) for d in DIAGONALS])
         return zone, network_wealth(lots(EDGES), lots(DIAGONALS))

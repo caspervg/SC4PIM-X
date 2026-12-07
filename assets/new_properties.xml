@@ -5092,7 +5092,7 @@ LotConfigPropertyZoneTypes
     </OPTION>
     <OPTION Value="0x00000006" Name="C - High Density">
     </OPTION>
-    <OPTION Value="0x00000007" Name="I - Low Density">
+    <OPTION Value="0x00000007" Name="Agriculture">
     </OPTION>
     <OPTION Value="0x00000008" Name="I - Medium Density">
     </OPTION>
@@ -5108,7 +5108,7 @@ LotConfigPropertyZoneTypes
     </OPTION>
     <OPTION Value="0x0000000E" Name="Landfill">
     </OPTION>
-    <OPTION Value="0x0000000F" Name="Plopped building">
+    <OPTION Value="0x0000000F" Name="Civic">
     </OPTION>
   </PROPERTY>
   <PROPERTY Name="LotConfigPropertyWealthTypes" ID="0x88edc795" Type="Uint8" Count="-3" Default="0x00" ShowAsHex="Y">

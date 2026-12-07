@@ -67,9 +67,9 @@ the other T21s of the tile with overrides.
 2. Click **No zones**. Select **Commercial** → **Medium** and **High**.
 3. In **Wealth next to the tile**, select only **$$** and **$$$**.
 4. Click **OK** and **Save**.
-5. In the T21 Editor, turn on **Show the neighbouring tiles**. Set **West/North:** to `C-High`
+5. In the T21 Editor, turn on **Show the neighbouring tiles**. Set **West/North:** to `C-H`
    and `$$$`. The panel shows `this T21: 1 of n`.
-6. Set both sides to `R-Low` and `$`. The panel shows `this T21 not placed:` and the reasons.
+6. Set both sides to `R-L` and `$`. The panel shows `this T21 not placed:` and the reasons.
 
 Remember that the wealth comes from buildings. A new commercial street gets this T21 only after
 `$$` or `$$$` buildings grow next to it.

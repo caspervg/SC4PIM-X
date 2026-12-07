@@ -983,6 +983,8 @@ LEXT21FlipShort = ["Any", "Flipped", "Unflipped"]
 LEXT21ColumnAll = "All"
 # Short zone names for the T21 list, by zone value 0x00..0x0F. L, M, H: low, medium, high density.
 LEXT21ZoneCodes = ["None", "R-L", "R-M", "R-H", "C-L", "C-M", "C-H", "Ag", "I-M", "I-H", "Military", "Airport", "Seaport", "Spaceport", "Landfill", "Civic"]
+# Wealth names by wealth value 0..3.
+LEXT21WealthNames = ["None", "$", "$$", "$$$"]
 LEXColumnFilterAll = "All"
 LEXColumnFilterNone = "None"
 LEXColumnFilterEmpty = "(empty)"
@@ -1014,6 +1016,11 @@ LEXT21SimReroll = "Reroll"
 LEXT21SimRerollTip = "The game picks uniformly at random among all matching T21s of a cell"
 LEXT21SimHere = "this T21: 1 of %d"
 LEXT21SimNotHere = "this T21 not placed: %s"
+LEXT21WhyPattern = "pattern off at (%d, %d)"
+LEXT21WhyZone = "zone %s not listed"
+LEXT21WhyWealth = "wealth %s not listed"
+LEXT21WhyRotation = "rotation %d masked"
+LEXT21WhyFlip = ["unflipped", "flipped"]
 LEXT21SimPlaced = "placed on %d of %d cells"
 LEXT21SimNoTile = "Piece has no 0x%08X tile"
 LEXT21SimNoPiece = "No RUL0 piece 0x%X"

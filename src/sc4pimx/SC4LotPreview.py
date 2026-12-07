@@ -141,11 +141,12 @@ from .SC4PropTiming import (
 )
 from .SC4Renderer import RenderTarget, TransformStack, create_texture_2d
 from .SC4T21Data import (
+    ALL_WEALTHS,
+    ALL_ZONES,
     FLIP_ANY,
     FLIP_FLIPPED_ONLY,
-    FLIP_UNFLIPPED_ONLY,
-    WEALTH_NAMES,
-    ZONE_NAMES,
+    ZONES,
+    allowed_rotations,
     apply_t21_config,
     flip_lot_object_values,
     invert_pattern,
@@ -158,6 +159,7 @@ from .SC4T21Data import (
     t21_problems,
     t21_view_rotation,
 )
+from .SC4T21Labels import flip_label, rotations_text, wealth_label, why_not_text, zone_code
 from .SC4T21Sim import (
     LAYOUTS,
     RAIL,
@@ -2327,8 +2329,6 @@ class LotEditorWin(wx.Frame):
             return LEXInspectorPrompt
         if getattr(self, "is_t21", False) and self._t21_cfg is not None:
             cfg = self._t21_cfg
-            flips = (FLIP_ANY, FLIP_FLIPPED_ONLY, FLIP_UNFLIPPED_ONLY)
-            flip_lbl = LEXT21FlipNames[flips.index(cfg.flips)] if cfg.flips in flips else str(cfg.flips)
             warnings = [LEXT21SummaryError % p for p in t21_problems(cfg)]
             for p_rec in getattr(self, "props", ()):
                 p_desc = self.virtualDAT.FindPropFromID(p_rec[12]) if hasattr(self, "virtualDAT") else None
@@ -2337,7 +2337,7 @@ class LotEditorWin(wx.Frame):
                 p_ex = getattr(p_desc, "exemplar", None)
                 if p_ex is None:
                     continue
-                if bin(cfg.rotations & 0x0F).count("1") > 1 and p_ex.GetProp(RKT0) is not None:
+                if len(allowed_rotations(cfg.rotations)) > 1 and p_ex.GetProp(RKT0) is not None:
                     warnings.append(LEXT21SummaryWarning % (LEXT21Rkt0Warning, p_desc.name))
                     break
                 if cfg.flips in (FLIP_ANY, FLIP_FLIPPED_ONLY) and p_ex.GetProp(RKT4) is not None and p_ex.GetProp(RKT4XM) is None:
@@ -2348,7 +2348,7 @@ class LotEditorWin(wx.Frame):
                 "",
                 LEXT21SummaryTiles % ", ".join("0x%08X" % t for t in cfg.tile_ids),
                 LEXT21SummaryPattern % (cfg.pattern_size, cfg.pattern_size, ", ".join("0x%02X" % b for b in cfg.pattern)),
-                LEXT21SummaryRules % (", ".join(str(r) for r in range(4) if (cfg.rotations >> r) & 1) or "-", flip_lbl),
+                LEXT21SummaryRules % (rotations_text(cfg.rotations), flip_label(cfg.flips)),
                 "%s: %d" % (LEXAssetTypeProp, len(getattr(self, "props", []))),
                 "%s: %d" % (LEXAssetTypeFlora, len(getattr(self, "floras", []))),
             ]
@@ -5183,9 +5183,9 @@ class LotEditorWin(wx.Frame):
         self._t21_side_ctrls = []
         for label in (LEXT21SimSideA, LEXT21SimSideB):
             zw = wx.BoxSizer(wx.HORIZONTAL)
-            zc = track(wx.Choice(sb, choices=[ZONE_NAMES[z] for z in range(16)]), wx.EVT_CHOICE,
+            zc = track(wx.Choice(sb, choices=[zone_code(z) for z in ALL_ZONES]), wx.EVT_CHOICE,
                        self._on_t21_sim_change)
-            wc = track(wx.Choice(sb, choices=[WEALTH_NAMES[w] for w in range(4)]), wx.EVT_CHOICE,
+            wc = track(wx.Choice(sb, choices=[wealth_label(w) for w in ALL_WEALTHS]), wx.EVT_CHOICE,
                        self._on_t21_sim_change)
             zw.Add(zc, 1, wx.RIGHT, 2)
             zw.Add(wc, 0)
@@ -5462,10 +5462,8 @@ class LotEditorWin(wx.Frame):
                 model=self._t21_tile_viewer(c.tile_id) if c.tile_id is not None else None,
                 props=None if live or r.pick is None else self._t21_desc_props_for(r.pick),
             ))
-        colours = {1: (0.3, 0.8, 0.3), 2: (0.3, 0.8, 0.3), 3: (0.3, 0.8, 0.3), 4: (0.3, 0.5, 0.95),
-                   5: (0.3, 0.5, 0.95), 6: (0.3, 0.5, 0.95), 7: (0.85, 0.75, 0.3), 8: (0.9, 0.8, 0.2), 9: (0.9, 0.8, 0.2)}
         for (dx, dz), (zone, _w) in world.zones.items():
-            self._t21_sim_zones.append((*tile_at(dx, dz, v), colours.get(zone, (0.6, 0.6, 0.6))))
+            self._t21_sim_zones.append((*tile_at(dx, dz, v), ZONES[zone & 15].colour))
 
         ox, oz = world.origin
         if cfg.pattern_size == 0:
@@ -5474,10 +5472,10 @@ class LotEditorWin(wx.Frame):
             verdict = LEXT21SimHere % len(here.candidates)
         else:
             reasons = why_not(cfg, ox, oz, here.zone, here.wealth, self._t21_tile_rot, self._t21_tile_flip)
-            verdict = LEXT21SimNotHere % "; ".join(reasons or ["-"])
+            verdict = LEXT21SimNotHere % "; ".join([why_not_text(r) for r in reasons] or ["-"])
         placed = sum(1 for r in res.values() if r.pick is cfg)
         self._t21_sim_text = "%s %s, var %d \u00b7 %s \u00b7 %s" % (
-            ZONE_NAMES.get(here.zone, here.zone), WEALTH_NAMES.get(here.wealth, here.wealth), here.variation,
+            zone_code(here.zone), wealth_label(here.wealth), here.variation,
             verdict, LEXT21SimPlaced % (placed, len(res)),
         )
 
@@ -5545,7 +5543,7 @@ class LotEditorWin(wx.Frame):
         self._t21_tile_choice.Set(["0x%08X" % t for t in cfg.tile_ids])
         self._t21_tile_choice.SetSelection(cfg.tile_ids.index(tid) if tid in cfg.tile_ids else wx.NOT_FOUND)
         for r, btn in enumerate(self._t21_rot_btns):
-            allowed = bool((cfg.rotations >> r) & 1)
+            allowed = r in allowed_rotations(cfg.rotations)
             btn.SetValue(r == self._t21_tile_rot)
             btn.SetFont(self._t21_rot_fonts[0 if allowed else 1])
             btn.SetToolTip((LEXT21RotTip if allowed else LEXT21RotDisallowedTip) % r)
@@ -5988,7 +5986,7 @@ class LotEditorWin(wx.Frame):
         if self.is_t21:
             self._t21_cfg = parse_t21_config(exemplar)
             # Pick first allowed rotation (0..3) and default flip state from 0xCC3E4755
-            self._t21_tile_rot = next((r for r in range(4) if (self._t21_cfg.rotations >> r) & 1), 0)
+            self._t21_tile_rot = next(iter(allowed_rotations(self._t21_cfg.rotations)), 0)
             self._t21_tile_flip = self._t21_cfg.flips == FLIP_FLIPPED_ONLY
             self._t21_tile_id = None
             self._t21_piece_labels = {}

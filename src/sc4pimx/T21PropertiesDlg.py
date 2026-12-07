@@ -12,10 +12,10 @@ from . import UITheme
 from .SC4LETools import BitmapFromPIL
 from .SC4T21Data import (
     FLIP_ANY,
-    FLIP_FLIPPED_ONLY,
-    FLIP_UNFLIPPED_ONLY,
-    WEALTH_NAMES,
+    FLIP_VALUES,
+    ZONE_GROUPS,
     T21Config,
+    allowed_rotations,
     apply_t21_config,
     invert_pattern,
     normalize_pattern,
@@ -27,14 +27,11 @@ from .SC4T21Data import (
     set_pattern_cell,
     t21_problems,
 )
+from .SC4T21Labels import flip_label, wealth_label, zone_label
 from .TablerIcons import dialog_button_sizer
 from .translation import *  # noqa: F401,F403
 
 logger = logging.getLogger(__name__)
-
-# Zone values of 0x88EDC793 in the rows of the Zones box: unzoned, R, C, I (agriculture first), other, civic.
-ZONE_GROUPS = ((0x00,), (0x01, 0x02, 0x03), (0x04, 0x05, 0x06), (0x07, 0x08, 0x09), (0x0A, 0x0B, 0x0C, 0x0D, 0x0E),
-               (0x0F,))
 
 
 def _group(parent, label: str, prop_ids: str) -> wx.StaticBoxSizer:
@@ -217,7 +214,7 @@ class T21PropertiesDialog(sc.SizedDialog):
         self.rot_checks = []
         for idx in range(4):
             cb = wx.CheckBox(sb, label=LEXT21RotationNames[idx])
-            cb.SetValue(bool((self.cfg.rotations >> idx) & 1))
+            cb.SetValue(idx in allowed_rotations(self.cfg.rotations))
             self.rot_checks.append(cb)
             rot_row.Add(cb, 0, wx.RIGHT, 8)
         rot_box.Add(rot_row, 0, wx.ALL, 4)
@@ -226,8 +223,8 @@ class T21PropertiesDialog(sc.SizedDialog):
         flip_box = _group(pane, LEXT21GroupFlips, "0xCC3E4755")
         sb = flip_box.GetStaticBox()
         self.flip_radios = {}
-        for i, (val, label) in enumerate(zip((FLIP_ANY, FLIP_FLIPPED_ONLY, FLIP_UNFLIPPED_ONLY), LEXT21FlipNames)):
-            rb = wx.RadioButton(sb, label=label, style=wx.RB_GROUP if i == 0 else 0)
+        for i, val in enumerate(FLIP_VALUES):
+            rb = wx.RadioButton(sb, label=flip_label(val), style=wx.RB_GROUP if i == 0 else 0)
             rb.SetValue(self.cfg.flips == val)
             self.flip_radios[val] = rb
             flip_box.Add(rb, 0, wx.ALL, 2)
@@ -276,7 +273,7 @@ class T21PropertiesDialog(sc.SizedDialog):
             zgrid.Add(head, 0, wx.ALIGN_CENTER_VERTICAL)
             members = wx.BoxSizer(wx.HORIZONTAL)
             for z in zones:
-                cb = wx.CheckBox(sb, label=LEXT21ZoneLabels[z])
+                cb = wx.CheckBox(sb, label=zone_label(z))
                 cb.SetToolTip("0x%02X" % z)
                 cb.Bind(wx.EVT_CHECKBOX, lambda _e: self._sync_zone_heads())
                 self.zone_checks[z] = cb
@@ -301,7 +298,7 @@ class T21PropertiesDialog(sc.SizedDialog):
         w_row = wx.BoxSizer(wx.HORIZONTAL)
         self.wealth_checks = {}
         for w in range(4):
-            cb = wx.CheckBox(sb, label=WEALTH_NAMES[w])
+            cb = wx.CheckBox(sb, label=wealth_label(w))
             cb.SetValue(w in self.cfg.wealths)
             self.wealth_checks[w] = cb
             w_row.Add(cb, 0, wx.RIGHT, 10)

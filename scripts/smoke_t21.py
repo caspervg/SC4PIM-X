@@ -107,6 +107,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
     import wx
 
     from sc4pimx import SC4T21Data as T
+    from sc4pimx import SC4T21Labels as LBL
     from sc4pimx import SC4T21Sim as SIM
     from sc4pimx import T21ManagerDlg as MGR
     from sc4pimx.paths import image_db_dir
@@ -192,7 +193,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
             le._t21_layout_choice.SetSelection(0)
             le._t21_sim_piece = None
             le._on_t21_sim_change(None)
-            le._on_t21_rot_select(next(r for r in range(4) if (le._t21_cfg.rotations >> r) & 1))
+            le._on_t21_rot_select(T.allowed_rotations(le._t21_cfg.rotations)[0])
             le._t21_flip_cb.SetValue(False)
             le._on_t21_flip_toggle(None)
             le._t21_sim_cb.SetValue(True)
@@ -305,7 +306,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
         frame.nb.CloseCurrentTab()
 
     def exercise(desc):
-        print(f"\n== {desc.name}  tile={T.format_tile_ids(desc.tile_ids)}  {desc.rules_summary()}", flush=True)
+        print(f"\n== {desc.name}  tile={T.format_tile_ids(desc.tile_ids)}  {LBL.rules_summary(desc)}", flush=True)
         frame.nb.AddNewDesc(desc, frame.virtualDAT, False)
         page = frame.nb.GetPage(frame.nb.GetSelection())
         le = step("editor + all toggles", exercise_editor, page, desc)
@@ -390,7 +391,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
             lambda d: SIM.AVENUE_STRAIGHT in d.tile_ids,
             lambda d: d.pattern_size == 3,
             lambda d: d.flips == T.FLIP_FLIPPED_ONLY,
-            lambda d: d.rotations != 0x0F,
+            lambda d: d.rotations != T.ALL_ROTATIONS,
             lambda d: d.prop_count == 0,
         ):
             hit = next((d for d in descs if pred(d) and d not in picks), None)

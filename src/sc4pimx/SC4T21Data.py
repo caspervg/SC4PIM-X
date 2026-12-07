@@ -63,6 +63,8 @@ PROP_NET_MAX_SLOPE = 0xAA120973
 FLIP_ANY = 0
 FLIP_FLIPPED_ONLY = 1
 FLIP_UNFLIPPED_ONLY = 2
+# In the order of LEXT21FlipNames and LEXT21FlipShort.
+FLIP_VALUES = (FLIP_ANY, FLIP_FLIPPED_ONLY, FLIP_UNFLIPPED_ONLY)
 
 # Rules that the game uses when the exemplar does not set them.
 DEFAULT_PATTERN = (0x0F, 0x0F, 0x0F, 0x0F)
@@ -73,32 +75,46 @@ DEFAULT_MAX_SLOPE = 64.0
 ALL_ZONES = tuple(range(16))
 ALL_WEALTHS = tuple(range(4))
 
-# Zone labels (matching new_properties.xml 0x88EDC793 options)
-ZONE_NAMES = {
-    0x00: "None",
-    0x01: "R-Low",
-    0x02: "R-Med",
-    0x03: "R-High",
-    0x04: "C-Low",
-    0x05: "C-Med",
-    0x06: "C-High",
-    0x07: "Ag",
-    0x08: "I-Med",
-    0x09: "I-High",
-    0x0A: "Military",
-    0x0B: "Airport",
-    0x0C: "Seaport",
-    0x0D: "Spaceport",
-    0x0E: "Landfill",
-    0x0F: "Plopped",
-}
+# Zone groups of 0x88EDC793, in the order of LEXT21ZoneGroups.
+ZONE_GROUP_NONE, ZONE_GROUP_R, ZONE_GROUP_C, ZONE_GROUP_I, ZONE_GROUP_OTHER, ZONE_GROUP_CIVIC = range(6)
 
-WEALTH_NAMES = {
-    0x00: "None",
-    0x01: "$",
-    0x02: "$$",
-    0x03: "$$$",
-}
+
+@dataclass(frozen=True)
+class Zone:
+    """A zone value of 0x88EDC793. Its labels are LEXT21ZoneCodes[code] and LEXT21ZoneLabels[code]."""
+
+    code: int
+    group: int
+    colour: Tuple[float, float, float]  # of the zoned cells in the T21 Editor
+
+    @property
+    def wealthless(self) -> bool:
+        """A lot in this zone has no wealth, but it counts as a lot (the other zones and civic)."""
+        return self.group in (ZONE_GROUP_OTHER, ZONE_GROUP_CIVIC)
+
+
+_GREEN, _BLUE, _AG, _YELLOW, _GREY = (0.3, 0.8, 0.3), (0.3, 0.5, 0.95), (0.85, 0.75, 0.3), (0.9, 0.8, 0.2), (0.6, 0.6, 0.6)
+ZONES = (
+    Zone(0x00, ZONE_GROUP_NONE, _GREY),
+    Zone(0x01, ZONE_GROUP_R, _GREEN),
+    Zone(0x02, ZONE_GROUP_R, _GREEN),
+    Zone(0x03, ZONE_GROUP_R, _GREEN),
+    Zone(0x04, ZONE_GROUP_C, _BLUE),
+    Zone(0x05, ZONE_GROUP_C, _BLUE),
+    Zone(0x06, ZONE_GROUP_C, _BLUE),
+    Zone(0x07, ZONE_GROUP_I, _AG),  # agriculture
+    Zone(0x08, ZONE_GROUP_I, _YELLOW),
+    Zone(0x09, ZONE_GROUP_I, _YELLOW),
+    Zone(0x0A, ZONE_GROUP_OTHER, _GREY),  # military
+    Zone(0x0B, ZONE_GROUP_OTHER, _GREY),  # airport
+    Zone(0x0C, ZONE_GROUP_OTHER, _GREY),  # seaport
+    Zone(0x0D, ZONE_GROUP_OTHER, _GREY),  # spaceport
+    Zone(0x0E, ZONE_GROUP_OTHER, _GREY),  # landfill
+    Zone(0x0F, ZONE_GROUP_CIVIC, _GREY),  # civic: plopped buildings
+)
+# Zone values per group, in the order of LEXT21ZoneGroups.
+ZONE_GROUPS = tuple(tuple(z.code for z in ZONES if z.group == g) for g in range(ZONE_GROUP_CIVIC + 1))
+
 
 # ---------------------------------------------------------------------------
 # Coordinate & Flip Transform Helpers (Involution)
@@ -202,6 +218,11 @@ def invert_pattern(pattern: Sequence[int], grid_size: int = 4) -> Tuple[int, int
     return (out[0], out[1], out[2], out[3])
 
 
+def allowed_rotations(mask: int) -> Tuple[int, ...]:
+    """The tile rotations 0..3 that a 0xEC3BD470 mask permits."""
+    return tuple(r for r in range(4) if (int(mask) >> r) & 1)
+
+
 def flips_to_states(flip_value: int) -> Set[int]:
     """Map 0xCC3E4755 value to physical flip states {0=unflipped, 1=flipped}."""
     v = int(flip_value)
@@ -255,7 +276,7 @@ class T21Config:
             return False
         if wealth is not None and wealth not in self.wealths:
             return False
-        if rotation is not None and not ((self.rotations >> (rotation % 4)) & 1):
+        if rotation is not None and rotation % 4 not in allowed_rotations(self.rotations):
             return False
         if flipped is not None:
             flip_state = 1 if flipped else 0
@@ -381,20 +402,6 @@ def apply_t21_config(exemplar, cfg: T21Config, properties_def: dict) -> None:
         exemplar.RemoveProp(PROP_NET_MAX_SLOPE)
 
     exemplar.modified = True
-
-
-def format_t21_summary(cfg: T21Config) -> str:
-    """Compact rule summary for list columns, e.g. 'R:0123 F:Any $-$$$ 4x4'."""
-    rot_chars = "".join(str(r) for r in range(4) if (cfg.rotations >> r) & 1) or "-"
-    flip_str = {FLIP_ANY: "Any", FLIP_FLIPPED_ONLY: "Flip", FLIP_UNFLIPPED_ONLY: "Unflip"}.get(
-        cfg.flips, str(cfg.flips)
-    )
-    w_set = sorted(set(cfg.wealths))
-    if w_set == [0]:
-        w_str = "W:0"
-    else:
-        w_str = ",".join(WEALTH_NAMES.get(w, str(w)) for w in w_set)
-    return f"R:{rot_chars} F:{flip_str} {w_str} {cfg.pattern_size}x{cfg.pattern_size}"
 
 
 def parse_tile_id_text(text: str) -> Tuple[Tuple[int, ...], List[str]]:
@@ -558,9 +565,6 @@ class T21Desc(T21Config):
             cfg.name = ""
         return cfg
 
-    def rules_summary(self) -> str:
-        return format_t21_summary(self)
-
     def status_badge(self) -> str:
         from . import translation as tr
 
@@ -653,7 +657,7 @@ def t21_problems(d) -> List[str]:
         out.append("zone list is empty")
     if not d.wealths:
         out.append("wealth list is empty")
-    if not d.rotations & 0x0F:
+    if not allowed_rotations(d.rotations):
         out.append("no rotation is permitted")
     n = normalize_pattern_size(d.pattern_size)
     if not any(pattern_cell_active(d.pattern, n, x, z) for x in range(n) for z in range(n)):
@@ -678,7 +682,7 @@ def pick_odds(descs: Sequence) -> List[int]:
     dims = (
         masks(range(16), lambda d, z: z in d.zones),
         masks(range(4), lambda d, w: w in d.wealths),
-        masks(range(4), lambda d, r: (d.rotations >> r) & 1),
+        masks(range(4), lambda d, r: r in allowed_rotations(d.rotations)),
         masks((0, 1), lambda d, f: f in flips_to_states(d.flips)),
         masks([(x, z) for x in range(period) for z in range(period)],
               lambda d, c: pattern_cell_active(d.pattern, d.pattern_size, *c)),

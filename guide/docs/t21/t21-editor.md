@@ -120,7 +120,7 @@ piece in the loaded files puts this tile.
 
 The Maxis T21 `Prop_RoadEvenAll$MH-Niceflora2` puts planters and street lights on the straight
 road `0x00004B00`. It has the zones C-M and C-H, and the wealths `$$` and `$$$`. Set both sides
-to R-Low `$`: the panel shows `this T21 not placed: zone R-Low not listed; wealth $ not listed`.
+to R-L `$`: the panel shows `this T21 not placed: zone R-L not listed; wealth $ not listed`.
 
 <img src="/SC4PIM-X/img/manual/t21-editor-not-placed.png" alt="The same T21 next to low-wealth residential zones, where it is not placed" className="manual-screenshot" />
 

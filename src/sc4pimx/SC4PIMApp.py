@@ -55,11 +55,8 @@ from .SC4Constants import EXEMPLAR_TYPE as _BUILDING_EXEMPLAR_TYPE
 from .SC4Constants import LTEXT_TYPE as _LTEXT_TYPE
 from .SC4MenuScanner import EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP, invalidate_menu_cache
 from .SC4T21Data import (
-    FLIP_ANY,
-    FLIP_FLIPPED_ONLY,
-    FLIP_UNFLIPPED_ONLY,
+    ALL_WEALTHS,
     PROP_PATTERN_SIZE,
-    WEALTH_NAMES,
     T21_CATEGORY_ID,
     T21_GROUP_ID,
     T21Desc,
@@ -71,9 +68,14 @@ from .SC4T21Data import (
     build_override_t21,
     build_variant_t21,
     format_tile_ids,
+    allowed_rotations,
     t21_display_name,
     t21_problems,
 )
+from .SC4T21Labels import RULE_KEYS as T21_RULE_KEYS
+from .SC4T21Labels import rule_text as t21_rule_text
+from .SC4T21Labels import rules_summary as t21_rules_summary
+from .SC4T21Labels import wealth_label, zone_code
 from .settings import *
 from .TablerIcons import dialog_button, dialog_button_sizer, icon_bitmap, icon_button, set_button_icon
 from .textutil import decode_sc4_string_prop, decode_sc4_text, decode_unicode_escape, encode_sc4_text
@@ -2674,8 +2676,7 @@ class MyTreeCtrl(wx.TreeCtrl):
         return
 
 
-_T21_RULE_COLUMNS = ('rot', 'flip', 'zones', 'wealth', 'size', 'props')
-_T21_FLIP_INDEX = {FLIP_ANY: 0, FLIP_FLIPPED_ONLY: 1, FLIP_UNFLIPPED_ONLY: 2}
+_T21_RULE_COLUMNS = (*T21_RULE_KEYS, 'props')
 # Above this many values, a column filter list is too long to use. The search box is better there.
 _COLUMN_FILTER_MAX_VALUES = 60
 
@@ -2683,40 +2684,25 @@ _COLUMN_FILTER_MAX_VALUES = 60
 def _t21_column_tokens(desc, key):
     """The values of a T21 rule column. A row can have several, for example one per zone."""
     if key == 'rot':
-        return {str(r) for r in range(4) if (desc.rotations >> r) & 1}
+        return {str(r) for r in allowed_rotations(desc.rotations)}
     if key == 'zones':
-        return {LEXT21ZoneCodes[z] for z in desc.zones if 0 <= z < len(LEXT21ZoneCodes)}
+        return {zone_code(z) for z in desc.zones}
     if key == 'wealth':
-        return {WEALTH_NAMES.get(w, str(w)) for w in desc.wealths}
+        return {wealth_label(w) for w in desc.wealths}
     return {_t21_column_text(desc, key)}
 
 
 def _t21_column_text(desc, key):
-    if key == 'rot':
-        return ''.join(sorted(_t21_column_tokens(desc, key))) or '-'
-    if key == 'flip':
-        idx = _T21_FLIP_INDEX.get(desc.flips)
-        return LEXT21FlipShort[idx] if idx is not None else str(desc.flips)
-    if key == 'zones':
-        if set(desc.zones) >= set(range(16)):
-            return LEXT21ColumnAll
-        return ' '.join(LEXT21ZoneCodes[z] for z in sorted(set(desc.zones)) if 0 <= z < len(LEXT21ZoneCodes))
-    if key == 'wealth':
-        if set(desc.wealths) >= set(WEALTH_NAMES):
-            return LEXT21ColumnAll
-        return ','.join(WEALTH_NAMES.get(w, str(w)) for w in sorted(set(desc.wealths)))
-    if key == 'size':
-        return '%dx%d' % (desc.pattern_size, desc.pattern_size)
     if key == 'props':
         return str(desc.prop_count)
-    return ''
+    return t21_rule_text(desc, key) if key in T21_RULE_KEYS else ''
 
 
 def _column_token_sort_key(key, token):
     if key == 'zones' and token in LEXT21ZoneCodes:
         return (0, LEXT21ZoneCodes.index(token), '')
     if key == 'wealth':
-        names = list(WEALTH_NAMES.values())
+        names = [wealth_label(w) for w in ALL_WEALTHS]
         if token in names:
             return (0, names.index(token), '')
     if key in ('props', 'size') and token[:1].isdigit():
@@ -2868,7 +2854,7 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
                 parts.append('0x%08X' % tid)
             for pid in data.prop_iids:
                 parts.append('0x%08X' % pid)
-            parts.append(data.rules_summary())
+            parts.append(t21_rules_summary(data))
             parts.append(data.status_badge())
         file_name = getattr(data, 'fileName', '') or ''
         if file_name:

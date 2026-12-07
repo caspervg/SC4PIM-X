@@ -73,3 +73,13 @@ def test_t21_list_does_not_fill_the_last_column(monkeypatch):
     assert calls == []
     VirtualListCtrl._doResize(SimpleNamespace(fill_last_column=True))
     assert len(calls) == 1
+
+
+def test_search_text_has_the_column_texts():
+    from sc4pimx.SC4PIMApp import t21_rules_summary
+
+    desc = _desc(rotations=0b0101, flips=FLIP_FLIPPED_ONLY, zones=(7, 1), wealths=(0,), pattern_size=2)
+    summary = t21_rules_summary(desc)
+    for key in ('rot', 'flip', 'zones', 'wealth', 'size'):
+        assert _t21_column_text(desc, key) in summary
+    assert summary == '02 Flipped R-L Ag None 2x2'

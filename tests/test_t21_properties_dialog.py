@@ -2,9 +2,9 @@
 
 from types import SimpleNamespace
 
-from sc4pimx.SC4T21Data import FLIP_ANY, t21_problems
+from sc4pimx.SC4T21Data import FLIP_ANY, ZONE_GROUPS, ZONES, t21_problems
 from sc4pimx import translation
-from sc4pimx.T21PropertiesDlg import ZONE_GROUPS, T21PropertiesDialog
+from sc4pimx.T21PropertiesDlg import T21PropertiesDialog
 
 
 def _ctrl(value):
@@ -48,4 +48,8 @@ def test_zone_rows_cover_every_zone_value_once():
     flat = [z for group in ZONE_GROUPS for z in group]
     assert sorted(flat) == list(range(16))
     assert len(translation.LEXT21ZoneGroups) == len(ZONE_GROUPS)
-    assert len(translation.LEXT21ZoneLabels) == 16
+    assert len(translation.LEXT21ZoneLabels) == len(translation.LEXT21ZoneCodes) == len(ZONES) == 16
+    assert [z.code for z in ZONES] == list(range(16))
+    # Zone 0x07 is agriculture and 0x0F is civic (plopped buildings), as in the game rules page.
+    assert translation.LEXT21ZoneCodes[7] == "Ag" and translation.LEXT21ZoneCodes[15] == "Civic"
+    assert ZONE_GROUPS[3][0] == 7

@@ -46,7 +46,7 @@ def test_resolve_picks_and_reasons():
     live = T21Config(tile_ids=(tile,), zones=(5,), wealths=(3,))
     res = world.resolve(FakeDat([odd, plain]), live=(plain.tgi, live))
     assert res[(0, 0)].candidates == [odd]
-    assert S.why_not(live, 1, 0, 5, 2, 0, False) == ["wealth $$ not listed"]
+    assert S.why_not(live, 1, 0, 5, 2, 0, False) == [("wealth", 2)]
 
     assert S.build_world("piece", tile, 0, False, (0, 0), (0, 0), ()) is None
     assert S.variation_for(5, 2) == 5 and S.variation_for(0, 0) == 0
@@ -132,3 +132,22 @@ def test_t21_engine_does_not_load_the_lot_editor_or_opengl():
     env = dict(os.environ, PYTHONPATH=str(Path(sc4pimx.__file__).parents[1]))
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_reasons_read_the_zone_and_wealth_labels():
+    from sc4pimx.SC4T21Labels import why_not_text
+
+    cfg = T21Config(tile_ids=(0x4B00,), pattern=(0x01, 0, 0, 0), zones=(5,), wealths=(3,), rotations=0b0001,
+                    flips=1)
+    reasons = S.why_not(cfg, 1, 0, 15, 2, 1, False)
+    assert [why_not_text(r) for r in reasons] == [
+        "pattern off at (1, 0)", "zone Civic not listed", "wealth $$ not listed", "rotation 1 masked", "unflipped"]
+
+
+def test_lots_of_the_other_zones_have_no_wealth():
+    from sc4pimx.SC4T21Data import ZONES
+
+    assert [z.code for z in ZONES if z.wealthless] == list(range(10, 16))
+    world = S.build_world("single", 0x4B00, 0, False, (10, 0), (10, 0))  # military on all sides
+    world.paint_zone((-1, 0), 2, 3)
+    assert world.resolve(FakeDat([]))[(0, 0)].wealth == 0
