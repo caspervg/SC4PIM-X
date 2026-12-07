@@ -25,6 +25,7 @@ from sc4pimx.SC4T21Data import (
     PROP_WEALTH,
     PROP_ZONES,
     T21_GROUP_ID,
+    T21Config,
     T21Desc,
     analyze_tile_conflicts,
     build_cancellation_t21,
@@ -367,3 +368,19 @@ def test_copy_mode_picks_its_builder_and_refuses_an_unknown_mode(tmp_path):
     with pytest.raises(ValueError):
         T.build_t21_copy(T.COPY_NEW, src_entry, vdat, str(tmp_path / "x.dat"), new_iid=0x5EC4B202)
     assert not (tmp_path / "x.dat").exists()
+
+
+def test_complement_refuses_a_pattern_size_that_is_not_valid(tmp_path):
+    # Size 0 crashes the game: an inverted 4x4 pattern with size 0 is no complement.
+    vdat = make_vdat()
+    src_path = str(tmp_path / "src.dat")
+    entry, desc = _make_t21(vdat, 0x5EC4B300, pattern=(0x01, 0x02, 0x04, 0x08), pattern_size=0, file_name=src_path)
+    assert T.complement_pattern(desc) is None
+    out = tmp_path / "comp.dat"
+    with pytest.raises(ValueError, match="Pattern size 0"):
+        build_complementary_t21(entry, vdat, str(out), new_iid=0x5EC4B301)
+    assert not out.exists()
+
+    assert T.complement_pattern(T21Config(pattern=(0x01, 0, 0, 0), pattern_size=5)) is None
+    assert T.complement_pattern(T21Config(pattern=(0x01, 0, 0, 0), pattern_size=2)) == (0x02, 0x03, 0, 0)
+    assert T.complement_pattern(T21Config(pattern=(0x03, 0x03, 0, 0), pattern_size=2)) is None

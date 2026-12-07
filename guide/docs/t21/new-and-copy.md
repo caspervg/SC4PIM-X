@@ -108,7 +108,7 @@ name ends with ` (Complement)`. It keeps the props and the other rules of the or
 props after it opens.
 
 Open this option with **New T21 for the Other Cells…** on the T21 toolbar of the T21 Editor. The
-button shows only when the pattern has cells that are off.
+button shows only when the pattern size is 1 to 4 and the pattern has cells that are off.
 
 The original and the complement never compete, because each tile is on exactly one of the two
 patterns. Use a complement to alternate two prop layouts along a road. For example, a tree on

@@ -34,8 +34,8 @@ from .SC4T21Data import (
     ZONES,
     allowed_rotations,
     apply_t21_config,
+    complement_pattern,
     flip_lot_object_values,
-    invert_pattern,
     normalize_pattern_size,
     parse_t21_config,
     pattern_cell_active,
@@ -604,9 +604,7 @@ class T21EditorMixin:
             peers = [d for d in self.virtualDAT.FindT21sByTileId(tid) if d.tgi != tgi]
             self._t21_conflicts_btn.SetLabel(LEXT21BarConflicts % pick_odds(peers + [cfg])[-1])
         self._t21_conflicts_btn.SetToolTip("\n".join(problem_text(p) for p in problems))
-        self._t21_complement_btn.Show(
-            any(invert_pattern(cfg.pattern, cfg.pattern_size)) and hasattr(self._own_page(), "copy_t21")
-        )
+        self._t21_complement_btn.Show(complement_pattern(cfg) is not None and hasattr(self._own_page(), "copy_t21"))
         self.t21Bar.Layout()
 
         self._t21_sim_cb.SetValue(bool(self._t21_sim))

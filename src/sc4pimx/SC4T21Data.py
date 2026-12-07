@@ -69,6 +69,7 @@ FLIP_VALUES = (FLIP_ANY, FLIP_FLIPPED_ONLY, FLIP_UNFLIPPED_ONLY)
 # Rules that the game uses when the exemplar does not set them.
 DEFAULT_PATTERN = (0x0F, 0x0F, 0x0F, 0x0F)
 DEFAULT_PATTERN_SIZE = 4
+MAX_PATTERN_SIZE = 4  # the pattern has four bytes
 ALL_ROTATIONS = 0x0F
 DEFAULT_MAX_SLOPE = 64.0
 # A missing zone or wealth list never matches. New T21s list all values, as Maxis T21s do.
@@ -178,9 +179,12 @@ def normalize_pattern_size(raw_size: Optional[Sequence[int] | int]) -> int:
         val = int(raw_size[0])
     else:
         val = int(raw_size)
-    if not 1 <= val <= 4:
-        return DEFAULT_PATTERN_SIZE
-    return val
+    return val if valid_pattern_size(val) else DEFAULT_PATTERN_SIZE
+
+
+def valid_pattern_size(size: int) -> bool:
+    """True for a 0xCA81B8D4 value that the game uses correctly: 1 to 4."""
+    return 1 <= int(size) <= MAX_PATTERN_SIZE
 
 
 def pattern_cell_active(pattern: Sequence[int], grid_size: int, gx: int, gz: int) -> bool:
@@ -216,6 +220,15 @@ def invert_pattern(pattern: Sequence[int], grid_size: int = 4) -> Tuple[int, int
     for r in range(n):
         out[r] = (vals[r] ^ mask) & mask
     return (out[0], out[1], out[2], out[3])
+
+
+def complement_pattern(cfg) -> Optional[Tuple[int, int, int, int]]:
+    """The pattern of a complement of *cfg*: its inverted pattern.
+    None when the pattern size is not valid or the pattern uses every cell."""
+    if not valid_pattern_size(cfg.pattern_size):
+        return None
+    inverted = invert_pattern(cfg.pattern, cfg.pattern_size)
+    return inverted if any(inverted) else None
 
 
 PATTERN_PRESETS = ("all", "checker", "diagonal", "invert", "clear")
@@ -1027,8 +1040,10 @@ def build_complementary_t21(
     """Clone *src_entry* as a new variant with inverted 0x49D55951 across 0xCA81B8D4."""
     src_ex = _ensure_exemplar(src_entry, virtual_dat)
     cfg = parse_t21_config(src_ex)
-    inv_pat = invert_pattern(cfg.pattern, cfg.pattern_size)
-    if not any(inv_pat):
+    if not valid_pattern_size(cfg.pattern_size):
+        raise ValueError(f"Pattern size {cfg.pattern_size} is not valid. Set a size from 1 to 4.")
+    inv_pat = complement_pattern(cfg)
+    if inv_pat is None:
         raise ValueError("The pattern of this T21 uses every cell, so no cells are left for a second T21.")
 
     out_gid = int(gid) if gid is not None else int(src_entry.tgi[1])

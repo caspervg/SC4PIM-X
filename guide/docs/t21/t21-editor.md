@@ -64,7 +64,7 @@ It opens in its own tab, apart from the T21 that replaces it.
 | **T21 Properties…** | Opens [T21 Properties](./t21-properties). |
 | **Picked: 1 of n** | The largest number of T21s that compete with this T21 on one tile. The game then picks this T21 with a chance of 1 in n. Click it to open [T21s per Tile](./tiles-and-picks) for this tile. |
 | **Errors (n)** | Shows in place of **Picked** when the T21 has errors. The tooltip lists them. See [Errors](./tiles-and-picks#errors). |
-| **New T21 for the Other Cells…** | Makes a second T21 with the inverted pattern. Shows only when the inverted pattern has cells. See [Complement](./new-and-copy#complement). |
+| **New T21 for the Other Cells…** | Makes a second T21 with the inverted pattern. Shows only when the pattern size is 1 to 4 and the inverted pattern has cells. See [Complement](./new-and-copy#complement). |
 
 ### Rotations and Flips of a Tile
 
