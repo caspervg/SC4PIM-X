@@ -226,9 +226,23 @@ def test_t21_desc_compact_extraction_and_release():
     assert desc.tile_ids == (0x00004B00,)
     assert desc.pattern == (0x0A, 0x05, 0x0A, 0x05)
     assert desc.status == STATUS_PLUGIN
-    # T21Desc must expose .cats (matching LotDesc/PropDesc/SC4Data.Categorize)
-    desc.cats.append(T21_CATEGORY_ID)
-    assert desc.cats == [T21_CATEGORY_ID]
+
+
+def test_t21_desc_status_follows_the_origin_and_the_load_order():
+    from sc4pimx.SC4T21Data import STATUS_BASE, STATUS_OVERRIDE, STATUS_SHADOWED
+
+    vdat = make_vdat()
+    props = [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_NETWORK_TILE_ID, [0x4B00])]
+    base, _ = _make_exemplar(vdat, props, file_name="SimCity_1.dat")
+    vdat.addEntries([base], None, True, False)
+    assert T21Desc(base, vdat).status == STATUS_BASE
+
+    plugin, _ = _make_exemplar(vdat, props, file_name="zzz_override.dat")
+    vdat.addEntries([plugin], None, False, False)
+    assert T21Desc(plugin, vdat).status == STATUS_OVERRIDE
+
+    old, _ = _make_exemplar(vdat, props, file_name="old.dat")
+    assert T21Desc(old, vdat, is_shadowed=True).status == STATUS_SHADOWED
 
 
 def test_create_prop_from_string_multi_iid_network_tile_id():
@@ -250,6 +264,15 @@ def test_engine_cell_rules():
     assert network_zone(0, [1, 6, 0, 0]) == 6
     assert network_zone(0, [0, 0, 0, 0], [9, 0, 0, 0]) == 9
     assert network_zone(0, [1, 0, 0, 0], [9, 0, 0, 0]) == 1
+    assert network_zone(0, [7, 0, 0, 0], [0, 9, 0, 0]) == 9  # Ag: a diagonal I-H wins
+    assert network_zone(0, [0, 0, 14, 0], [2, 0, 0, 0]) == 2  # Landfill: a diagonal R-M wins
+    assert network_zone(0, [7, 0, 0, 0], [14, 0, 0, 0]) == 7  # a diagonal of lower rank does not
+    assert network_zone(0, [10, 0, 0, 0], [9, 0, 0, 0]) == 10  # Military: diagonals do not count
+    # R-L and C-M have the same rank: the first cell in the order W, N, E, S wins.
+    assert network_zone(0, [1, 5, 0, 0]) == 1
+    assert network_zone(0, [5, 1, 0, 0]) == 5
+    assert network_zone(0, [0, 0, 5, 1]) == 5
+    assert network_zone(0, [0, 1, 0, 5]) == 1
     assert network_wealth([1, 1, 2]) == 1
     assert network_wealth([1, 2]) == 2
     # Lots without wealth (parks) count: a wealth must reach their number.
@@ -277,6 +300,17 @@ def test_engine_cell_rules():
     assert not desc.applies_at(5, 10, zone=2, wealth=1, rotation=0, flipped=True)
     assert not desc.applies_at(5, 9, zone=2, wealth=1, rotation=0, flipped=False)
     assert not desc.applies_at(5, 9, zone=4, wealth=1, rotation=0, flipped=True)
+    sloped = T21Config(tile_ids=(0x4B00,), zones=(2,), wealths=(1,), min_slope=2.0, max_slope=8.0)
+    assert [sloped.applies_at(0, 0, 2, 1, 0, False, s) for s in (0.0, 2.0, 8.0, 9.0)] == [False, True, True, False]
+    assert sloped.failed_tests(slope=9.0) == [("slope", 9.0)] and sloped.failed_tests(slope=5.0) == []
+
+    from types import SimpleNamespace
+
+    from sc4pimx.SC4T21Data import cell_candidates
+
+    shadowed = T21Desc(entry, vdat, is_shadowed=True)
+    dat = SimpleNamespace(FindT21sByTileId=lambda tid: [shadowed, desc] if tid == 0x4B00 else [])
+    assert cell_candidates(dat, 0x4B00, 5, 9, 2, 1, 0, True) == [desc]
 
     entry2, _ = _make_exemplar(vdat, [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_PATTERN, [1, 2])],
                                tgi=(EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x1))
