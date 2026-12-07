@@ -160,14 +160,18 @@ class NetworkTileResolver:
         self._asset_cache: OrderedDict[int, NetworkTileAsset] = OrderedDict()
         self._thumb_cache: OrderedDict[Tuple[int, int, int], Image.Image] = OrderedDict()
         self._browse_list: Optional[List[BrowseableNetworkTile]] = None
+        # Each invalidate adds 1. A worker that started before it does not store its result in a cache.
+        self._generation = 0
 
     def invalidate(self) -> None:
         with self._lock:
+            self._generation += 1
             self._indexed = False
-            self._fsh_net.clear()
-            self._fsh_fallback.clear()
-            self._tile_exemplars.clear()
-            self._sc4path_by_iid.clear()
+            # New dicts, not clear(): a worker that runs now keeps a full index.
+            self._fsh_net = {}
+            self._fsh_fallback = {}
+            self._tile_exemplars = {}
+            self._sc4path_by_iid = {}
             self._asset_cache.clear()
             self._thumb_cache.clear()
             self._browse_list = None
@@ -175,14 +179,14 @@ class NetworkTileResolver:
     def invalidate_t21_counts(self) -> None:
         """Drop the tile list, which counts the T21s of each tile. The other caches stay."""
         with self._lock:
+            self._generation += 1
             self._browse_list = None
 
-    def _ensure_index(self) -> None:
-        if self._indexed:
-            return
+    def _ensure_index(self) -> int:
+        """Build the index once. Returns the generation of the caches."""
         with self._lock:
             if self._indexed:
-                return
+                return self._generation
             all_entries = getattr(self.virtual_dat, "allEntries", ()) or ()
             for entry in all_entries:
                 t, g, i = entry.tgi
@@ -197,6 +201,7 @@ class NetworkTileResolver:
                     if g in SC4PATH_GIDS or i not in self._sc4path_by_iid:
                         self._sc4path_by_iid[i] = entry
             self._indexed = True
+            return self._generation
 
     def _lookup_fsh(self, iid: int):
         iid &= 0xFFFFFFFF
@@ -237,7 +242,7 @@ class NetworkTileResolver:
     def resolve(self, tile_id: int) -> NetworkTileAsset:
         """Resolve FSH, S3D, and SC4Path resources for *tile_id* (LRU-cached)."""
         tid = int(tile_id) & 0xFFFFFFFF
-        self._ensure_index()
+        generation = self._ensure_index()
         with self._lock:
             cached = self._asset_cache.get(tid)
             if cached is not None:
@@ -304,9 +309,10 @@ class NetworkTileResolver:
         )
 
         with self._lock:
-            self._asset_cache[tid] = asset
-            if len(self._asset_cache) > MAX_ASSET_CACHE:
-                self._asset_cache.popitem(last=False)
+            if self._generation == generation:
+                self._asset_cache[tid] = asset
+                if len(self._asset_cache) > MAX_ASSET_CACHE:
+                    self._asset_cache.popitem(last=False)
         return asset
 
     def suggest_variation_for_t21(self, asset: NetworkTileAsset, wealths: Tuple[int, ...]) -> int:
@@ -335,6 +341,7 @@ class NetworkTileResolver:
         tid = int(tile_id) & 0xFFFFFFFF
         key = (tid, int(variation), int(size))
         with self._lock:
+            generation = self._generation
             cached = self._thumb_cache.get(key)
             if cached is not None:
                 self._thumb_cache.move_to_end(key)
@@ -352,6 +359,8 @@ class NetworkTileResolver:
             img = self._make_placeholder_thumb(tid, asset.kind, size)
 
         with self._lock:
+            if self._generation != generation:
+                return img
             self._thumb_cache[key] = img
             if len(self._thumb_cache) > MAX_THUMB_CACHE:
                 self._thumb_cache.popitem(last=False)

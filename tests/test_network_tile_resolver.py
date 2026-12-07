@@ -4,9 +4,17 @@ import threading
 from conftest import add_cohort, make_exemplar_entry, make_vdat
 
 from sc4pimx.NetworkTileResolver import NetworkTileResolver
-from sc4pimx.SC4Constants import EXEMPLAR_TYPE, NETWORK_S3D_GROUP, PROP_EXEMPLAR_TYPE, RKT1, S3D_TYPE
+from sc4pimx.SC4Constants import (
+    EXEMPLAR_TYPE,
+    FSH_TYPE,
+    NETWORK_FSH_GROUP,
+    NETWORK_S3D_GROUP,
+    PROP_EXEMPLAR_TYPE,
+    RKT1,
+    S3D_TYPE,
+)
 from sc4pimx.SC4DataFunctions import first_rkt
-from sc4pimx.SC4DatTools import PARSED_EXEMPLAR_KINDS, SC4Exemplar
+from sc4pimx.SC4DatTools import PARSED_EXEMPLAR_KINDS, SC4Entry, SC4Exemplar
 
 COHORT_TYPE = 0x05342861
 ROAD_TILE_GROUP = 0x2821ED93
@@ -56,3 +64,27 @@ def test_a_worker_resolve_does_not_load_a_shared_cohort():
     assert result["asset"].kind == "s3d"
     assert "exemplar" not in cohort.__dict__
     assert "exemplar" not in entry.__dict__
+
+
+def _fsh_tile(vdat, tile_id, file_name="tiles.dat"):
+    entries = [SC4Entry(struct.pack("IIIII", FSH_TYPE, NETWORK_FSH_GROUP, tile_id + z, 0, 0), 0, file_name)
+               for z in range(5)]
+    vdat.addEntries(entries, None, False, False)
+    return entries
+
+
+def test_a_resolve_during_invalidate_does_not_cache_a_missing_tile():
+    vdat = make_vdat(read_properties=False)
+    _fsh_tile(vdat, TILE)
+    resolver = NetworkTileResolver(vdat)
+    real = resolver._resolve_tile_exemplar_s3d
+
+    def invalidate_on_the_gui_thread(tile_id):
+        resolver._resolve_tile_exemplar_s3d = real
+        resolver.invalidate()
+        return None, None
+
+    resolver._resolve_tile_exemplar_s3d = invalidate_on_the_gui_thread
+    resolver.get_tile_thumbnail_pil(TILE)
+
+    assert resolver.resolve(TILE).kind == "fsh"
