@@ -360,3 +360,27 @@ def test_a_broken_t21_with_more_tile_ids_counts_once():
 
     assert len(rows) == 4 and all(row.errors == 1 for row in rows)
     assert t21s_with_errors(rows) == 1
+
+
+def test_a_filter_keystroke_does_not_analyse_the_tile_again(monkeypatch, tmp_path):
+    import wx
+
+    from sc4pimx import T21ManagerDlg
+
+    global _APP
+    _APP = wx.App.Get() or wx.App(False)
+    vdat, source, _nb, _opened = _t21_vdat(tmp_path)
+    vdat.RegisterT21Descriptor(source)
+    calls = []
+    for name in ("analyze_tile_conflicts", "pattern_claims"):
+        real = getattr(T21ManagerDlg, name)
+        monkeypatch.setattr(T21ManagerDlg, name, lambda *a, _n=name, _f=real, **kw: calls.append(_n) or _f(*a, **kw))
+    dlg = T21ManagerDlg.ConflictInspectorDlg(None, vdat)
+    try:
+        assert dlg.t21_list.GetItemCount() == 1
+        calls.clear()
+        dlg.search.SetValue("4b00")
+        assert dlg.t21_list.GetItemCount() == 1
+        assert calls.count("analyze_tile_conflicts") == 0 and calls.count("pattern_claims") <= 1
+    finally:
+        dlg.Destroy()

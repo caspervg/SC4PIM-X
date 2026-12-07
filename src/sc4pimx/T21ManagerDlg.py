@@ -34,6 +34,7 @@ from .translation import *  # noqa: F401,F403
 logger = logging.getLogger(__name__)
 
 TILE_FILTER_ALL, TILE_FILTER_ERRORS, TILE_FILTER_SHARED = range(3)
+_NOTHING = object()
 
 
 @dataclass
@@ -188,6 +189,9 @@ class ConflictInspectorDlg(wx.Dialog):
         self._descs: List[T21Desc] = []
         self._odds: Dict[T21Desc, int] = {}
         self._problems: Dict[T21Desc, List[str]] = {}
+        # What the right side shows. On MSW, Select() also sends EVT_LIST_ITEM_SELECTED, so a load can come twice.
+        self._shown_row: object = _NOTHING
+        self._shown_pattern: object = _NOTHING
 
         root = wx.BoxSizer(wx.VERTICAL)
         top = wx.BoxSizer(wx.HORIZONTAL)
@@ -279,13 +283,14 @@ class ConflictInspectorDlg(wx.Dialog):
         self._load_tile()
 
     def _load_tile(self) -> None:
-        self.t21_list.DeleteAllItems()
         idx = self.tile_list.GetFirstSelected()
         row = self.tile_list.rows[idx] if 0 <= idx < len(self.tile_list.rows) else None
+        if row is self._shown_row:
+            return
+        self._shown_row = row
+        self.t21_list.DeleteAllItems()
         self._descs = list(row.t21s) if row else []
-        report = analyze_tile_conflicts([d for d in self._descs if not d.is_shadowed],
-                                        shadowed_list=[d for d in self._descs if d.is_shadowed])
-        self._odds, self._problems = report.odds, report.problems
+        self._odds, self._problems = (row.report.odds, row.report.problems) if row else ({}, {})
         for desc in self._descs:
             i = self.t21_list.InsertItem(self.t21_list.GetItemCount(), desc.name)
             n = self._odds.get(desc)
@@ -304,8 +309,13 @@ class ConflictInspectorDlg(wx.Dialog):
         return self._descs[idx] if 0 <= idx < len(self._descs) else None
 
     def _refresh_pattern(self) -> None:
-        self.pattern.set_grid(pattern_claims(self._descs), self._selected_t21())
-        has = self._selected_t21() is not None
+        selected = self._selected_t21()
+        shown = self._shown_pattern
+        if shown is not _NOTHING and shown[0] is self._shown_row and shown[1] is selected:
+            return
+        self._shown_pattern = (self._shown_row, selected)
+        self.pattern.set_grid(pattern_claims(self._descs), selected)
+        has = selected is not None
         self.open_btn.Enable(has and self._on_open_t21 is not None)
         self.copy_btn.Enable(has and self._on_copy is not None)
 
