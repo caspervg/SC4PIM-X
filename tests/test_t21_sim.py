@@ -17,6 +17,9 @@ class FakeDat:
             for t in d.tile_ids:
                 self.t21TileIndex.setdefault(t, []).append(d)
 
+    def FindT21sByTileId(self, tile_id):
+        return list(self.t21TileIndex.get(tile_id, ()))
+
 
 def test_frames():
     for r in range(4):

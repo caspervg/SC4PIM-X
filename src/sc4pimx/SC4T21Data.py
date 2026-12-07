@@ -628,7 +628,7 @@ def network_wealth(edge_lots: Sequence[int], diagonal_lots: Sequence[int] = ()) 
 def cell_candidates(virtual_dat, piece_id: int, x: int, z: int, zone: int, wealth: int,
                     rotation: int, flipped: bool, slope: float = 0.0) -> List["T21Desc"]:
     """Active T21s the game could place on this cell; it picks one uniformly at random."""
-    return [d for d in virtual_dat.t21TileIndex.get(piece_id, ())
+    return [d for d in virtual_dat.FindT21sByTileId(piece_id)
             if not d.is_shadowed and d.applies_at(x, z, zone, wealth, rotation, flipped, slope)]
 
 
