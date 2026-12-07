@@ -527,6 +527,7 @@ class VirtualDat(object):
                         shadowed.setdefault(tgi, []).append(old.fileName)
                         if tgi[0] == EXEMPLAR_TYPE:
                             self.shadowed_entries.setdefault(tgi, []).append(old)
+                            self._drop_shadowed_body(old)
                     all_entries[existing] = entry
                     replaced += 1
         else:
@@ -546,6 +547,7 @@ class VirtualDat(object):
                         shadowed.setdefault(tgi, []).append(old.fileName)
                         if tgi[0] == EXEMPLAR_TYPE:
                             self.shadowed_entries.setdefault(tgi, []).append(old)
+                            self._drop_shadowed_body(old)
                     all_entries[existing] = entry
                     replaced += 1
                 tree.UpdateEntry(entry, self, bStandard, dlg)
@@ -553,6 +555,13 @@ class VirtualDat(object):
         self.InvalidateNetworkCaches(entries)
         logger.debug('Registered %d entries (%d new, %d replaced)',
                      len(entries), n - before, replaced)
+
+    @staticmethod
+    def _drop_shadowed_body(entry):
+        """Free the body that the loader read for *entry*. A shadowed T21 reads its file again when it is used."""
+        if not getattr(entry, 'dirty', False):
+            entry.rawContent = None
+            entry.content = None
 
     def getEntries(self, t, g, i, tMask=4294967295, gMask=4294967295, iMask=4294967295):
         if t == 87304289 and tMask == 4294967295:

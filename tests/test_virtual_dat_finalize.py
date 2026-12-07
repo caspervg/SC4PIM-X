@@ -254,6 +254,28 @@ def test_finalize_incremental_yields_between_shadowed_t21s(monkeypatch):
     assert len(yields) == 4  # one for each shadowed T21, and the last one
 
 
+def test_a_shadowed_exemplar_frees_its_body():
+    import struct
+
+    from conftest import make_vdat
+
+    from sc4pimx.SC4DatTools import SC4Entry
+
+    def loaded(file_name):
+        entry = SC4Entry(struct.pack("IIIII", 0x6534284A, 1, 1, 0, 4), 0, file_name)
+        entry.rawContent = entry.content = b"EQZB"
+        return entry
+
+    vdat = make_vdat(read_properties=False)
+    old, new = loaded("a.dat"), loaded("b.dat")
+    vdat.addEntries([old], None, False, False)
+    vdat.addEntries([new], None, False, False)
+
+    assert vdat.shadowed_entries == {old.tgi: [old]}
+    assert old.rawContent is None and old.content is None
+    assert new.rawContent == b"EQZB"
+
+
 def _unsaved_edit_after_a_t21_write(tmp_path):
     """A loaded T21 with an unsaved edit, and a T21 write that moves it in its file. Returns it and name()."""
     from conftest import make_exemplar_entry, make_vdat
