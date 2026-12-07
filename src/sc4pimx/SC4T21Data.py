@@ -420,12 +420,20 @@ def pattern_size_prop_needed(cfg: T21Config, size: int) -> bool:
     return size != DEFAULT_PATTERN_SIZE or cfg.has_pattern_size_prop
 
 
+def _clear_prop(exemplar, prop_id: int, cleared: list, properties_def: dict) -> None:
+    """Remove the property *prop_id* from *exemplar*. RemoveProp removes only the local value, so when the
+    parent cohort has the property too, write *cleared* (the value that means "not set") over it."""
+    exemplar.RemoveProp(prop_id)
+    if exemplar.GetProp(prop_id) is not None:
+        exemplar.AddTextProp(CreateAProp(properties_def[prop_id], cleared))
+
+
 def apply_t21_config(exemplar, cfg: T21Config, properties_def: dict) -> None:
     """Write *cfg* properties back onto *exemplar* and mark it modified."""
     if cfg.name.strip():
         exemplar.AddTextProp(CreateAProp(properties_def[PROP_EXEMPLAR_NAME], [cfg.name.strip()]))
     elif not cfg.has_name_prop:
-        exemplar.RemoveProp(PROP_EXEMPLAR_NAME)
+        _clear_prop(exemplar, PROP_EXEMPLAR_NAME, [""], properties_def)
 
     tile_vals = [int(t) & 0xFFFFFFFF for t in cfg.tile_ids] if cfg.tile_ids else [0]
     exemplar.AddTextProp(CreateAProp(properties_def[PROP_NETWORK_TILE_ID], tile_vals))
@@ -437,7 +445,7 @@ def apply_t21_config(exemplar, cfg: T21Config, properties_def: dict) -> None:
         if PROP_PATTERN_SIZE in properties_def:
             exemplar.AddTextProp(CreateAProp(properties_def[PROP_PATTERN_SIZE], [int(cfg.pattern_size) & 0xFF]))
     else:
-        exemplar.RemoveProp(PROP_PATTERN_SIZE)
+        _clear_prop(exemplar, PROP_PATTERN_SIZE, [DEFAULT_PATTERN_SIZE], properties_def)
 
     exemplar.AddTextProp(CreateAProp(properties_def[PROP_ROTATIONS], [int(cfg.rotations) & 0x0F]))
     exemplar.AddTextProp(CreateAProp(properties_def[PROP_FLIPS], [int(cfg.flips) & 0xFF]))
@@ -446,14 +454,14 @@ def apply_t21_config(exemplar, cfg: T21Config, properties_def: dict) -> None:
         if vals:
             exemplar.AddTextProp(CreateAProp(properties_def[pid], [int(v) & 0xFF for v in vals]))
         else:
-            exemplar.RemoveProp(pid)
+            _clear_prop(exemplar, pid, [], properties_def)
 
     if cfg.slope_kind == "network":
         exemplar.AddTextProp(CreateAProp(properties_def[PROP_NET_MIN_SLOPE], [float(cfg.min_slope)]))
         exemplar.AddTextProp(CreateAProp(properties_def[PROP_NET_MAX_SLOPE], [float(cfg.max_slope)]))
     else:
-        exemplar.RemoveProp(PROP_NET_MIN_SLOPE)
-        exemplar.RemoveProp(PROP_NET_MAX_SLOPE)
+        _clear_prop(exemplar, PROP_NET_MIN_SLOPE, [0.0], properties_def)
+        _clear_prop(exemplar, PROP_NET_MAX_SLOPE, [DEFAULT_MAX_SLOPE], properties_def)
 
     exemplar.modified = True
 

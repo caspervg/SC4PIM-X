@@ -388,3 +388,23 @@ def test_a_pattern_size_larger_than_4_is_kept_and_flagged():
     ex.Maj()
     entry.content = ex.BinaryRep()
     assert parse_t21_config(SC4Exemplar(entry, vdat)).pattern_size == 6
+
+
+def test_cleared_rules_stay_cleared_when_the_cohort_has_them():
+    vdat = make_vdat()
+    cohort_tgi = (0x05342849, T21_GROUP_ID, 0x11113333)
+    add_cohort(vdat, cohort_tgi, [
+        (PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_EXEMPLAR_NAME, ["Cohort name"]), (PROP_PATTERN_SIZE, [3]),
+        (PROP_ZONES, [1, 2]), (PROP_WEALTH, [3]), (PROP_NET_MIN_SLOPE, [5.0]), (PROP_NET_MAX_SLOPE, [9.0]),
+    ])
+    entry, ex = _make_exemplar(vdat, [(PROP_NETWORK_TILE_ID, [0x4B00])], cohort_tgi=cohort_tgi)
+    user = T21Config(name="", has_name_prop=False, tile_ids=(0x4B00,), pattern_size=4, has_pattern_size_prop=False,
+                     zones=(), wealths=(), slope_kind="none")
+    apply_t21_config(ex, user, vdat.properties)
+    ex.Maj()
+    entry.content = ex.BinaryRep()
+    cfg = parse_t21_config(SC4Exemplar(entry, vdat))
+    assert cfg.name == ""
+    assert cfg.pattern_size == 4
+    assert cfg.zones == () and cfg.wealths == ()
+    assert (cfg.min_slope, cfg.max_slope) == (0.0, 64.0)
