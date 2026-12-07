@@ -241,3 +241,21 @@ def test_search_builds_the_text_of_a_t21_once_until_a_refresh(frame, monkeypatch
     lc.Refresh()
     lc.SetFilter('bench')
     assert lc.list_datas == [lamps]
+
+
+def test_a_closed_column_filter_leaves_no_window(frame):
+    frame.FillItemsList(_t21_category(_desc(), _desc(zones=(7,))))
+    lc = frame.listItems
+
+    def popups():
+        return [w for w in lc.GetChildren() if isinstance(w, wx.PopupTransientWindow)]
+
+    event = wx.ListEvent(wx.wxEVT_LIST_COL_RIGHT_CLICK, lc.GetId())
+    event.SetColumn(2)  # Zones
+    lc.ProcessEvent(event)
+    [popup] = popups()
+    popup.OnDismiss()  # wx calls it when the user clicks outside
+    loop = wx.GUIEventLoop()  # wx deletes a popup when the app is idle
+    wx.CallLater(50, loop.Exit)
+    loop.Run()
+    assert popups() == []

@@ -40,11 +40,22 @@ def column_token_sort_key(key, token):
     return (1, 0, token.casefold())
 
 
-class ColumnFilterPopup(wx.PopupTransientWindow):
+class _OneShotPopup(wx.PopupTransientWindow):
+    """A popup that destroys itself when it closes. Else each right-click adds one more hidden child window."""
+
+    def __init__(self, parent):
+        wx.PopupTransientWindow.__init__(self, parent, wx.BORDER_SIMPLE)
+
+    def OnDismiss(self):
+        # Not at once: wx is still in the dismiss handler of this window.
+        wx.CallAfter(lambda: self and self.Destroy())
+
+
+class ColumnFilterPopup(_OneShotPopup):
     """Checklist of the values of one list column. A change filters the list at once."""
 
     def __init__(self, parent, values, counts, allowed, on_change):
-        wx.PopupTransientWindow.__init__(self, parent, wx.BORDER_SIMPLE)
+        _OneShotPopup.__init__(self, parent)
         self._values = values
         self._on_change = on_change
         panel = wx.Panel(self)
@@ -116,7 +127,7 @@ class ColumnFilterMixin:
                 counts[token] = counts.get(token, 0) + 1
         pos = wx.GetMousePosition()
         if len(counts) > COLUMN_FILTER_MAX_VALUES:
-            popup = wx.PopupTransientWindow(self, wx.BORDER_SIMPLE)
+            popup = _OneShotPopup(self)
             text = wx.StaticText(popup, label=LEXColumnFilterTooMany % len(counts))
             text.SetPosition((6, 6))
             popup.SetClientSize(text.GetSize() + (12, 12))
@@ -133,7 +144,7 @@ class ColumnFilterMixin:
             self._update_header_labels()
             self._refilter()
 
-        popup = self.filter_popup = ColumnFilterPopup(self, values, counts, self.column_filters.get(key), on_change)
+        popup = ColumnFilterPopup(self, values, counts, self.column_filters.get(key), on_change)
         popup.Position(pos, (0, 0))
         popup.Popup()
 
