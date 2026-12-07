@@ -5064,45 +5064,47 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
 
     def Display(self, exemplar, virtualDAT, bForIcon=False):
         wx.BeginBusyCursor()
-        # A newly opened lot always starts from its deterministic default
-        # context; regenerated variations are deliberately not persisted.
-        self._contextNonce = None
-        self._icon_render = bool(bForIcon)
-        self.exemplar = exemplar
-        self.virtualDAT = virtualDAT
-        self.is_t21 = bool(getattr(exemplar, "IsT21", None) and exemplar.IsT21())
-        lot_x, lot_y = self._exemplar_lot_size()
-        self.lotSizeX = lot_x
-        self.lotSizeY = lot_y
-        self.lotSizeXOver = lot_x * 16
-        self.lotSizeYOver = lot_y * 16
-        self.lotSizeXOffset = lot_x * 8
-        self.lotSizeYOffset = lot_y * 8
-        self._apply_preview_night_mode()
-        self._update_temporal_controls()
-        # PreCache drops the texture list, so free the network tile textures first.
-        self._release_t21_gl_textures()
-        self.PreCache()
-        self._t21_display(exemplar, virtualDAT)
-        if self.is_t21:
-            self._context_cache_key = None
-            self._context_scene = None
-            self._context_mesh = None
-        else:
-            self._rebuild_city_context()
-        self.posy = 0
-        self.posx = 0
-        self.posz = 10
-        self.pos3Dy = 0
-        self.pos3Dx = 0
-        self.pos3Dz = -10
-        self._update_lot_context()
-        self._update_context_buttons()
-        self._update_context_ambient_timer()
-        if not bForIcon:
-            self.RefreshAssetBrowser()
-            self.UpdateSelectionInspector()
-        wx.EndBusyCursor()
+        try:
+            # A newly opened lot always starts from its deterministic default
+            # context; regenerated variations are deliberately not persisted.
+            self._contextNonce = None
+            self._icon_render = bool(bForIcon)
+            self.exemplar = exemplar
+            self.virtualDAT = virtualDAT
+            self.is_t21 = bool(getattr(exemplar, "IsT21", None) and exemplar.IsT21())
+            lot_x, lot_y = self._exemplar_lot_size()
+            self.lotSizeX = lot_x
+            self.lotSizeY = lot_y
+            self.lotSizeXOver = lot_x * 16
+            self.lotSizeYOver = lot_y * 16
+            self.lotSizeXOffset = lot_x * 8
+            self.lotSizeYOffset = lot_y * 8
+            self._apply_preview_night_mode()
+            self._update_temporal_controls()
+            # PreCache drops the texture list, so free the network tile textures first.
+            self._release_t21_gl_textures()
+            self.PreCache()
+            self._t21_display(exemplar, virtualDAT)
+            if self.is_t21:
+                self._context_cache_key = None
+                self._context_scene = None
+                self._context_mesh = None
+            else:
+                self._rebuild_city_context()
+            self.posy = 0
+            self.posx = 0
+            self.posz = 10
+            self.pos3Dy = 0
+            self.pos3Dx = 0
+            self.pos3Dz = -10
+            self._update_lot_context()
+            self._update_context_buttons()
+            self._update_context_ambient_timer()
+            if not bForIcon:
+                self.RefreshAssetBrowser()
+                self.UpdateSelectionInspector()
+        finally:
+            wx.EndBusyCursor()
         self.t2 = wx.CallLater(500, self.on_draw)
 
     def init_gl(self):

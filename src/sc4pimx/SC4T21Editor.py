@@ -148,6 +148,7 @@ class T21EditorMixin:
         # View rotation of each pane that the user chose, against the city
         self._t21_user_view_rot = {"2d": 0, "3d": 0}
         self._t21_path_memo = None
+        self._t21_path_errors = set()
         self._t21_odds_label = ""
         self._t21_odds_tip = ""
 
@@ -330,12 +331,13 @@ class T21EditorMixin:
                 tex_ids += [int(t) for t in self.textures.pop(key)[0] if t]
         self._t21_tex_keys = set()
         self._t21_tex_key = None
-        if tex_ids:
+        if tex_ids and self.glCanvas2D is not None:
             try:
                 self.glCanvas2D.SetCurrent()
                 glDeleteTextures(tex_ids)
             except Exception:
-                pass
+                # The editor works on; only the GL memory of these textures stays in use.
+                logger.warning("Cannot free %d T21 tile textures", len(tex_ids), exc_info=True)
 
     def _t21_fsh_key(self, tid, variation):
         """GL texture key of a network tile FSH, uploaded on first use."""
@@ -966,10 +968,7 @@ class T21EditorMixin:
 
         tex_data = self._t21_path_tex_data() if self._sc4paths_visible("2d") else None
         if tex_data is not None:
-            try:
-                draw_sc4path_overlay_2d(self, tex_data, False)
-            except Exception:
-                logger.debug("T21 2D SC4Path overlay error", exc_info=True)
+            self._t21_draw_path_overlay(draw_sc4path_overlay_2d, tex_data)
 
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
@@ -1031,12 +1030,18 @@ class T21EditorMixin:
     def _t21_draw_paths_3d(self):
         """Draw T21 SC4Path overlay in the final depth-cleared 3D pass."""
         tex_data = self._t21_path_tex_data()
-        if tex_data is None:
-            return
+        if tex_data is not None:
+            self._t21_draw_path_overlay(draw_sc4path_overlay_3d, tex_data)
+
+    def _t21_draw_path_overlay(self, draw, tex_data):
         try:
-            draw_sc4path_overlay_3d(self, tex_data, False)
+            draw(self, tex_data, False)
         except Exception:
-            logger.debug("T21 3D SC4Path overlay error", exc_info=True)
+            # Each frame draws the paths: warn once for each tile, not for each frame.
+            tid = tex_data[7]
+            level = logging.DEBUG if tid in self._t21_path_errors else logging.WARNING
+            self._t21_path_errors.add(tid)
+            logger.log(level, "Cannot draw the SC4Path of tile 0x%08X", tid, exc_info=True)
 
     def _t21_submit_sim_props_3d(
         self, rot2D, rotation, rotMapping, assetZoom, viewZoom, half_x, half_y, zero_offset, model_batches

@@ -428,3 +428,41 @@ def test_the_sidewalks_checkbox_shows_only_with_the_neighbouring_tiles():
 
     assert _bar_editor(cfg, sim=False)._t21_sidewalks_cb.calls["Show"] == (False,)
     assert _bar_editor(cfg, sim=True)._t21_sidewalks_cb.calls["Show"] == (True,)
+
+
+def test_display_ends_the_busy_cursor_when_the_t21_setup_raises(monkeypatch):
+    import pytest
+
+    import sc4pimx.SC4LotPreview as preview
+
+    cursor = []
+    monkeypatch.setattr(preview.wx, "BeginBusyCursor", lambda: cursor.append("busy"))
+    monkeypatch.setattr(preview.wx, "EndBusyCursor", lambda: cursor.append("end"))
+
+    def fail(*_args):
+        raise ValueError("bad RUL0")
+
+    ed = SimpleNamespace(_exemplar_lot_size=lambda: (1, 1), _t21_display=fail, _release_t21_gl_textures=lambda: None)
+    for name in ("_apply_preview_night_mode", "_update_temporal_controls", "PreCache"):
+        setattr(ed, name, lambda: None)
+
+    with pytest.raises(ValueError):
+        preview.LotEditorWin.Display(ed, SimpleNamespace(IsT21=lambda: True), None)
+
+    assert cursor == ["busy", "end"]
+
+
+def test_a_path_overlay_error_warns_once_for_each_tile(caplog):
+    import logging
+
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    def fail(*_args):
+        raise ValueError("bad path")
+
+    ed = SimpleNamespace(_t21_path_errors=set())
+    with caplog.at_level(logging.DEBUG, logger="sc4pimx.SC4T21Editor"):
+        for _ in range(3):
+            LotEditorWin._t21_draw_path_overlay(ed, fail, [0] * 7 + [0x4B00, {}])
+
+    assert [r.levelno for r in caplog.records] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
