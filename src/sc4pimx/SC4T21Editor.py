@@ -144,7 +144,6 @@ class T21EditorMixin:
         self._t21_sim_zones = []
         self._t21_sim_text = ""
         self._t21_view = 0
-        self._t21_desc_props = {}
         self._t21_tile_viewers = {}
         self._t21_user_view_rot = 0
         self._t21_path_memo = None
@@ -170,7 +169,6 @@ class T21EditorMixin:
         self._t21_variation = resolver.suggest_variation_for_t21(asset, self._t21_cfg.wealths)
         self._t21_user_view_rot = 0
         self._t21_sync_camera()
-        self._t21_desc_props = {}
         self._t21_tile_viewers = {}
         self._t21_sim_layout = default_layout(self._t21_tid())
         self._t21_sim_piece = None
@@ -423,15 +421,14 @@ class T21EditorMixin:
             self._t21_tile_viewers[tid] = viewer
         return self._t21_tile_viewers[tid]
 
-    def _t21_desc_props_for(self, desc):
-        """Prop/flora rows of another T21 with their viewers, cached by TGI."""
-        props = self._t21_desc_props.get(desc.tgi)
-        if props is not None:
-            return props
+    def _t21_desc_props(self, desc):
+        """Prop and flora rows of another T21 with their viewers. Read on each call, so an override or an edit
+        in another editor shows. The models stay out of the asset list of the lot."""
         props = []
         try:
             lcp_map = desc.exemplar.GetPropRange(LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST + 1)
         except Exception:
+            logger.warning("Cannot read the lot objects of T21 %s", desc.name, exc_info=True)
             lcp_map = {}
         for vals in lcp_map.values():
             if not vals or vals[0] not in (1, 4) or len(vals) < 13:
@@ -441,9 +438,8 @@ class T21EditorMixin:
                 (self._propViewerByModel, self.LoadPropModel) if v[0] == 1 else (self._floraViewerByModel, self.LoadFloraModel)
             )
             if v[12] not in cache:
-                cache[v[12]] = load(v[12])
+                cache[v[12]] = load(v[12], in_lot=False)
             props.append((v, cache[v[12]][0]))
-        self._t21_desc_props[desc.tgi] = props
         return props
 
     def _t21_rules(self):
@@ -537,7 +533,7 @@ class T21EditorMixin:
                 key=self._t21_fsh_key(c.tile_id, r.variation) if c.tile_id is not None else None,
                 under=self._t21_under_key_for(r, c),
                 model=self._t21_tile_viewer(c.tile_id) if c.tile_id is not None else None,
-                props=None if live or r.pick is None else self._t21_desc_props_for(r.pick),
+                props=None if live or r.pick is None else self._t21_desc_props(r.pick),
             ))
         for (dx, dz), (zone, _w) in world.zones.items():
             self._t21_sim_zones.append((*tile_at(dx, dz, v), ZONES[zone & 15].colour))

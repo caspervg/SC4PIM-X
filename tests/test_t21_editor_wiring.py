@@ -194,3 +194,30 @@ def test_a_read_only_t21_does_not_change(monkeypatch):
     LotEditorWin._t21_write_config(ed, object())
 
     assert written == [] and picked == []
+
+
+def test_the_props_of_a_neighbouring_t21_stay_out_of_the_lot_asset_list(monkeypatch):
+    import sc4pimx.SC4LotPreview as preview
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    monkeypatch.setattr(preview, "model_viewer", lambda exemplar, vdat: None)
+    prop = SimpleNamespace(name="Lamp", exemplar=SimpleNamespace(entry=SimpleNamespace(tgi=(0, 0, 0x1234))))
+    flora = SimpleNamespace(name="Tree", exemplar=SimpleNamespace(entry=SimpleNamespace(tgi=(0, 0, 0x5678))))
+    vdat = SimpleNamespace(categories={210746660: SimpleNamespace(descriptors=[prop]),
+                                       1830116951: SimpleNamespace(descriptors=[flora])})
+    row = SimpleNamespace(GetPropRange=lambda lo, hi: {lo: [1] + [0] * 11 + [0x1234], lo + 1: [4] + [0] * 11 + [0x5678]})
+    ed = SimpleNamespace(virtualDAT=vdat, lotFamiliesPropID=[], lotPropDescs=[], lotEffectDescs=[], lotFloraDescs=[],
+                         _propViewerByModel={}, _floraViewerByModel={}, s3DTexturesHolder=None)
+    ed.LoadPropModel = lambda iid, in_lot=True: LotEditorWin.LoadPropModel(ed, iid, in_lot)
+    ed.LoadFloraModel = lambda iid, in_lot=True: LotEditorWin.LoadFloraModel(ed, iid, in_lot)
+
+    desc = SimpleNamespace(name="T21", exemplar=row)
+    rows = LotEditorWin._t21_desc_props(ed, desc)
+
+    assert [r[0][12] for r in rows] == [0x1234, 0x5678]
+    assert ed.lotPropDescs == [] and ed.lotFloraDescs == []
+    # An edit in another editor, or an override with the same TGI, shows at the next look.
+    desc.exemplar = SimpleNamespace(GetPropRange=lambda lo, hi: {lo: [1] + [0] * 11 + [0x1234]})
+    assert [r[0][12] for r in LotEditorWin._t21_desc_props(ed, desc)] == [0x1234]
+    LotEditorWin.LoadPropModel(ed, 0x1234)
+    assert ed.lotPropDescs == [prop]

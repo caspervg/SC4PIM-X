@@ -4773,13 +4773,14 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         self.RefreshAssetBrowser()
         return
 
-    def LoadPropModel(self, propID):
+    def LoadPropModel(self, propID, in_lot=True):
+        """(viewer, name) of a prop model. With *in_lot*, the asset list of the lot gets the model."""
         selectedDesc = None
         if propID in self.virtualDAT.categories:
             selectedDesc = self._selected_family_desc(propID)
             if selectedDesc is not None:
                 name = self.virtualDAT.categories[propID].Name
-                if propID not in self.lotFamiliesPropID:
+                if in_lot and propID not in self.lotFamiliesPropID:
                     self.lotFamiliesPropID.append(propID)
             else:
                 return (None, "not found")
@@ -4802,10 +4803,10 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
 
         if selectedDesc is None:
             return (None, "not found")
-        if IsEffectDesc(selectedDesc):
+        if in_lot and IsEffectDesc(selectedDesc):
             if selectedDesc not in self.lotEffectDescs:
                 self.lotEffectDescs.append(selectedDesc)
-        elif selectedDesc not in self.lotPropDescs:
+        elif in_lot and selectedDesc not in self.lotPropDescs:
             self.lotPropDescs.append(selectedDesc)
         propViewer = model_viewer(selectedDesc.exemplar, self.virtualDAT)
         if propViewer is not None:
@@ -4825,13 +4826,14 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
 
         return (propViewer, name)
 
-    def LoadFloraModel(self, propID):
+    def LoadFloraModel(self, propID, in_lot=True):
+        """(viewer, name) of a flora model. With *in_lot*, the asset list of the lot gets the model."""
         selectedDesc = None
         if propID in self.virtualDAT.categories:
             selectedDesc = self._selected_family_desc(propID)
             if selectedDesc is not None:
                 name = self.virtualDAT.categories[propID].Name
-                if propID not in self.lotFamiliesPropID:
+                if in_lot and propID not in self.lotFamiliesPropID:
                     self.lotFamiliesPropID.append(propID)
             else:
                 return (None, "not found")
@@ -4846,7 +4848,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
 
         if selectedDesc is None:
             return (None, "not found")
-        if selectedDesc not in self.lotFloraDescs:
+        if in_lot and selectedDesc not in self.lotFloraDescs:
             self.lotFloraDescs.append(selectedDesc)
         propViewer = model_viewer(selectedDesc.exemplar, self.virtualDAT)
         if propViewer is not None:
