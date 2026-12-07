@@ -6217,6 +6217,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         shadow=False,
         shadow_projection=None,
         translated_pos=None,
+        mirrored=False,
     ):
         if shadow:
             # Shadow order is irrelevant because every caster contributes to
@@ -6304,7 +6305,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             mvp,
             normal_mat,
             frame_time=getattr(self, "_animation_frame_time", None),
-            mirrored=getattr(self, "_draw_mirrored", False),
+            mirrored=mirrored,
         )
 
     def DrawModel(
@@ -6321,6 +6322,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         shadow_direction=None,
         shadow_origin_y=0.0,
         anchor=None,
+        mirrored=False,
     ):
         if viewZoom is None:
             viewZoom = zoom
@@ -6386,6 +6388,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 shadow_origin_y=shadow_origin_y,
                 anchor=anchor,
                 full_geometry=full_geometry,
+                mirrored=mirrored,
             )
         return
 
@@ -6405,6 +6408,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         shadow_origin_y=0.0,
         anchor=None,
         full_geometry=False,
+        mirrored=False,
     ):
         render = self._render_context
 
@@ -6450,6 +6454,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     model_batches,
                     shadow=shadow,
                     shadow_projection=shadow_projection(projector_yaw, oy),
+                    mirrored=mirrored,
                     translated_pos=(ax + ox, ay + oy, az + oz),
                 )
                 return
@@ -6468,6 +6473,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     model_batches,
                     shadow=shadow,
                     shadow_projection=shadow_projection(projector_yaw, oy),
+                    mirrored=mirrored,
                 )
             return
         if anchor is not None:
@@ -6488,6 +6494,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     shadow_origin_y=shadow_origin_y,
                     anchor=None,
                     full_geometry=full_geometry,
+                    mirrored=mirrored,
                 )
             return
         if what.__class__ in (SC4ModelMesh, SC4Model1MeshPerZoom) and full_geometry:
@@ -6506,6 +6513,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     model_batches,
                     shadow=shadow,
                     shadow_projection=shadow_projection(yaw, offset[1]),
+                    mirrored=mirrored,
                 )
         elif what.__class__ in (SC4ModelMesh, SC4Model1MeshPerZoom):
             # RKT3 is RKT0 with one mesh per zoom: the game places both facing the camera
@@ -6560,6 +6568,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     model_batches,
                     shadow=shadow,
                     shadow_projection=shadow_projection(projector_yaw, offset[1]),
+                    mirrored=mirrored,
                 )
         elif what.__class__ == ATC:
             # ATC billboards are screen-facing animated sprites; skip them as

@@ -1056,14 +1056,10 @@ class T21EditorMixin:
             with render.pushed():
                 render.translate(*anchor)
                 render.scale(-1.0, 1.0, 1.0)
-                self._draw_mirrored = True
-                try:
-                    self.DrawModel(
-                        (0, 0, 0), viewer, rot2D, (rotation + rotMapping[o]) % 4, o,
-                        assetZoom, viewZoom, None,
-                    )
-                finally:
-                    self._draw_mirrored = False
+                self.DrawModel(
+                    (0, 0, 0), viewer, rot2D, (rotation + rotMapping[o]) % 4, o,
+                    assetZoom, viewZoom, None, mirrored=True,
+                )
 
     def _t21_draw_paths_3d(self):
         """Draw T21 SC4Path overlay in the final depth-cleared 3D pass."""

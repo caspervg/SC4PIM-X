@@ -155,3 +155,30 @@ def test_full_geometry_shadow_has_the_projector_quarter_turn(rot_flag):
     (_mesh, shadow), = _submitted(preview.SC4ModelMesh, (0.0, 0.0, 0.0), rot_flag, True, shadow=True)
 
     assert shadow == pytest.approx(visible @ preview.SC4Matrix.rotate_y(preview.LotEditorWin.SHADOW_PROJECTOR_YAW))
+
+
+@pytest.mark.parametrize("mirrored", (False, True))
+def test_draw_model_passes_the_mirror_to_each_mesh(mirrored):
+    import sc4pimx.SC4LotPreview as preview
+
+    mesh = object.__new__(preview.SC4ModelMesh)
+    mesh.mainMesh = object()
+    viewer = SimpleNamespace(viewingData=[mesh], full_geometry=True)
+    flags = []
+
+    class Dummy:
+        nightMode = False
+        _render_context = preview.TransformStack()
+        _draw_state_member = preview.LotEditorWin._draw_state_member
+
+        def _ensure_s3d_shader_program(self):
+            return None
+
+        def _lot_lighting_state(self, *_args):
+            return None
+
+        def _submit_s3d_model(self, _chosen, *_args, **kwargs):
+            flags.append(kwargs["mirrored"])
+
+    preview.LotEditorWin.DrawModel(Dummy(), (0, 0, 0), viewer, 0.0, 0, 0, 4, anchor=(1, 0, 1), mirrored=mirrored)
+    assert flags == [mirrored]
