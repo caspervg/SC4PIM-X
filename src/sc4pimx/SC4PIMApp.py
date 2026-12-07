@@ -7484,17 +7484,13 @@ class MainFrame(wx.Frame):
     def new_t21(self, tile_id=None):
         """Ask for a tile, a name and a file, write a new T21 there, and open it in the T21 Editor.
         Returns the editor or None."""
-        from .T21ManagerDlg import COPY_NEW, CopyT21Dlg, NetworkTilePickerDlg
+        from .T21ManagerDlg import COPY_NEW, CopyT21Dlg, pick_network_tile
 
         vdat = self.virtualDAT
         if tile_id is None:
-            dlg = NetworkTilePickerDlg(self, vdat)
-            try:
-                if dlg.ShowModal() != wx.ID_OK or dlg.selected_tile_id is None:
-                    return None
-                tile_id = dlg.selected_tile_id
-            finally:
-                dlg.Destroy()
+            tile_id = pick_network_tile(self, vdat)
+            if tile_id is None:
+                return None
         # Piece LTEXTs are often hover sentences, so they make poor default names.
         default_name = "T21 0x%08X" % tile_id
         maxis = vdat.maxis_folder

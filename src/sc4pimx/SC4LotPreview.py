@@ -5695,16 +5695,12 @@ class LotEditorWin(wx.Frame):
 
     def _on_t21_pick_tile(self, _evt):
         self._t21_sim_base = None
-        from .T21ManagerDlg import NetworkTilePickerDlg
+        from .T21ManagerDlg import pick_network_tile
 
         tid = self._t21_tid()
-        dlg = NetworkTilePickerDlg(self, self.virtualDAT, initial_tile_id=tid)
-        try:
-            if dlg.ShowModal() != wx.ID_OK or dlg.selected_tile_id is None:
-                return
-            new_tid = dlg.selected_tile_id
-        finally:
-            dlg.Destroy()
+        new_tid = pick_network_tile(self, self.virtualDAT, tid)
+        if new_tid is None:
+            return
         cfg = dataclasses.replace(self._t21_cfg, tile_ids=replace_tile_id(self._t21_cfg.tile_ids, tid, new_tid))
         self._t21_tile_id = new_tid
         self._t21_sim_piece = None

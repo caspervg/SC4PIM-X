@@ -709,3 +709,12 @@ class NetworkTilePickerDlg(wx.Dialog):
     def _on_tile_activated(self, item) -> None:
         self.selected_tile_id = item.tile_id
         self.EndModal(wx.ID_OK)
+
+
+def pick_network_tile(parent, virtual_dat, initial: Optional[int] = None) -> Optional[int]:
+    """Show the network tile picker. Returns the selected tile ID, or None when the user cancels."""
+    dlg = NetworkTilePickerDlg(parent, virtual_dat, initial_tile_id=initial)
+    try:
+        return dlg.selected_tile_id if dlg.ShowModal() == wx.ID_OK else None
+    finally:
+        dlg.Destroy()

@@ -356,13 +356,9 @@ class T21PropertiesDialog(sc.SizedDialog):
     def _pick_tile(self, initial: Optional[int]) -> Optional[int]:
         if self.virtual_dat is None:
             return None
-        from .T21ManagerDlg import NetworkTilePickerDlg
+        from .T21ManagerDlg import pick_network_tile
 
-        dlg = NetworkTilePickerDlg(self, self.virtual_dat, initial_tile_id=initial)
-        try:
-            return dlg.selected_tile_id if dlg.ShowModal() == wx.ID_OK else None
-        finally:
-            dlg.Destroy()
+        return pick_network_tile(self, self.virtual_dat, initial)
 
     def _on_add_tile(self, _evt) -> None:
         tid = self._pick_tile(self._selected_tile())

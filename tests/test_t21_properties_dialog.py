@@ -2,8 +2,8 @@
 
 from types import SimpleNamespace
 
-from sc4pimx.SC4T21Data import FLIP_ANY, PROBLEM_NO_WEALTHS, PROBLEM_NO_ZONES, ZONE_GROUPS, ZONES, t21_problems
 from sc4pimx import translation
+from sc4pimx.SC4T21Data import FLIP_ANY, PROBLEM_NO_WEALTHS, PROBLEM_NO_ZONES, ZONE_GROUPS, ZONES, t21_problems
 from sc4pimx.T21PropertiesDlg import T21PropertiesDialog
 
 
@@ -53,3 +53,29 @@ def test_zone_rows_cover_every_zone_value_once():
     # Zone 0x07 is agriculture and 0x0F is civic (plopped buildings), as in the game rules page.
     assert translation.LEXT21ZoneCodes[7] == "Ag" and translation.LEXT21ZoneCodes[15] == "Civic"
     assert ZONE_GROUPS[3][0] == 7
+
+
+def test_tile_picker_helper_returns_the_pick_and_destroys_the_dialog(monkeypatch):
+    import wx
+
+    from sc4pimx import T21ManagerDlg
+
+    made = []
+
+    class FakePicker:
+        def __init__(self, parent, virtual_dat, initial_tile_id=None):
+            self.selected_tile_id = initial_tile_id
+            self.result = wx.ID_OK if initial_tile_id else wx.ID_CANCEL
+            self.destroyed = False
+            made.append(self)
+
+        def ShowModal(self):
+            return self.result
+
+        def Destroy(self):
+            self.destroyed = True
+
+    monkeypatch.setattr(T21ManagerDlg, "NetworkTilePickerDlg", FakePicker)
+    assert T21ManagerDlg.pick_network_tile(None, None, 0x4B00) == 0x4B00
+    assert T21ManagerDlg.pick_network_tile(None, None) is None
+    assert all(p.destroyed for p in made)
