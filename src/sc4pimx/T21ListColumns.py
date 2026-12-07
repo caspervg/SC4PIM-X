@@ -84,10 +84,12 @@ class ColumnFilterMixin:
             return t21_column_tokens(data, key)
         return {self._column_value(data, key)}
 
-    def SetColumnLabels(self, labels):
-        """Header texts of the active layout. A filtered column gets a mark after its text."""
+    def SetColumnLabels(self, labels, keep_filters=False):
+        """Header texts of the active layout. A filtered column gets a mark after its text.
+        Without *keep_filters*, the column filters go."""
         self.column_labels = list(labels)
-        self.column_filters = {}
+        if not keep_filters:
+            self.column_filters = {}
         self._update_header_labels()
 
     def _update_header_labels(self):

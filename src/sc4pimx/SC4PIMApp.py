@@ -7565,14 +7565,21 @@ class MainFrame(wx.Frame):
     def _resource_name_col_width(self):
         return max(int(self._mw_settings.get('ColName', 240)), 240)
 
+    def _show_list_rows(self, datas, same_list):
+        """Show *datas*. When the list shows the same category again, the scroll position stays."""
+        top = self.listItems.GetTopItem() if same_list else 0
+        self.listItems.SetData(datas)
+        if 0 < top < self.listItems.GetItemCount():
+            self.listItems.ScrollList(0, top * self.listItems.GetItemRect(0).height)
+
     def FillItemsList(self, cat):
+        same_list = cat is self.listItemsCat
         self.backupCat = cat.ID
         self.listItemsCat = cat
         if cat.ID == T21_CATEGORY_ID:
             if not self.t21ScopeChoice.IsShown():
                 self.t21ScopeChoice.Show()
                 self.t21ScopeChoice.GetParent().Layout()
-            self.listItems.ClearAll()
             # Few columns: Windows draws every visible cell on each scroll step, and NAM has about 15,000 T21s.
             layout = (
                 ('name', itemColumName, self._resource_name_col_width()),
@@ -7581,15 +7588,19 @@ class MainFrame(wx.Frame):
                 ('wealth', LEXT21ColWealth, 95),
                 ('file', itemColumFilename, int(self._mw_settings['ColFile'])),
             )
-            for col, (_key, label, width) in enumerate(layout):
-                self.listItems.InsertColumn(col, label)
-                self.listItems.SetColumnWidth(col, width)
-            self.listItems.columns = [key for key, _label, _width in layout]
+            keys = [key for key, _label, _width in layout]
+            # The same columns keep the widths that the user set.
+            if self.listItems.columns != keys or self.listItems.GetColumnCount() != len(keys):
+                self.listItems.ClearAll()
+                for col, (_key, label, width) in enumerate(layout):
+                    self.listItems.InsertColumn(col, label)
+                    self.listItems.SetColumnWidth(col, width)
+            self.listItems.columns = keys
             self.listItems.fill_last_column = False
-            self.listItems.SetColumnLabels([label for _key, label, _width in layout])
+            self.listItems.SetColumnLabels([label for _key, label, _width in layout], keep_filters=same_list)
             self.listItems.SetThumbnailProvider(None)
             self.OnT21ScopeChange(None)
-            self.listItems.SetData(cat.descriptors)
+            self._show_list_rows(cat.descriptors, same_list)
             return
 
         self._hide_t21_scope()
@@ -7606,7 +7617,8 @@ class MainFrame(wx.Frame):
             self.listItems.SetColumnWidth(1, int(self._mw_settings['ColTGI']))
             self.listItems.SetColumnWidth(2, int(self._mw_settings['ColFile']))
         self.listItems.columns = ['name', 'tgi', 'file', 'date']
-        self.listItems.SetColumnLabels([itemColumName, itemColumTGI, itemColumFilename, itemColumDate])
+        self.listItems.SetColumnLabels([itemColumName, itemColumTGI, itemColumFilename, itemColumDate],
+                                       keep_filters=same_list)
         self.listItems.SetThumbnailProvider(None)
         cat.descriptors.sort(
             key=functools.cmp_to_key(
@@ -7616,7 +7628,7 @@ class MainFrame(wx.Frame):
                 )
             )
         )
-        self.listItems.SetData(cat.descriptors)
+        self._show_list_rows(cat.descriptors, same_list)
 
     def _hide_t21_scope(self):
         if self.t21ScopeChoice.IsShown():
@@ -7625,6 +7637,7 @@ class MainFrame(wx.Frame):
         self.listItems.scope_filter = None
 
     def FillItemsListModel(self, what):
+        same_list = what is self.listItemsCat
         self.backupCat = None
         self._hide_t21_scope()
         self.listItems.fill_last_column = True
@@ -7637,12 +7650,12 @@ class MainFrame(wx.Frame):
             self.listItems.InsertColumn(1, itemColumFilename)
         self.listItems.SetColumnWidth(0, self._resource_name_col_width())
         self.listItems.columns = ['name', 'file']
-        self.listItems.SetColumnLabels([itemColumName, itemColumFilename])
+        self.listItems.SetColumnLabels([itemColumName, itemColumFilename], keep_filters=same_list)
         # Only the BAT Models section has rendered thumbnails in the image DB;
         # other model lists would just show empty space, so skip thumbnails.
         is_bat_models = what is self.virtualDAT.standardModels
         self.listItems.SetThumbnailProvider(self._model_thumb_path if is_bat_models else None)
-        self.listItems.SetData(what)
+        self._show_list_rows(what, same_list)
         return
 
     def _update_list_count(self):

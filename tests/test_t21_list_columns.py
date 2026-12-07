@@ -128,6 +128,7 @@ class _Frame:
     FillItemsListModel = MainFrame.FillItemsListModel
     OnT21ScopeChange = MainFrame.OnT21ScopeChange
     _hide_t21_scope = MainFrame._hide_t21_scope
+    _show_list_rows = MainFrame._show_list_rows
     _resource_name_col_width = MainFrame._resource_name_col_width
     _model_thumb_path = staticmethod(MainFrame._model_thumb_path)
     del MainFrame
@@ -148,7 +149,12 @@ class _Frame:
 def frame():
     app = wx.App.Get() or wx.App(False)
     window = wx.Frame(None, size=(800, 600))
-    yield _Frame(window)
+    frame = _Frame(window)
+    window.SetSizer(wx.BoxSizer(wx.VERTICAL))
+    window.GetSizer().Add(frame.listItems, 1, wx.EXPAND)
+    window.Show()
+    window.Layout()
+    yield frame
     window.Destroy()
     del app
 
@@ -171,3 +177,27 @@ def test_a_model_list_after_the_t21_list_shows_every_model(frame):
 
     assert frame.listItems.list_datas == models
     assert not frame.t21ScopeChoice.IsShown()
+
+
+def test_a_refill_of_the_same_category_keeps_filters_widths_and_scroll(frame):
+    descs = [_desc(name='T%03d' % i, zones=(7,) if i % 2 else (1,), tile_ids=(i + 1,))
+             for i in range(400)]
+    cat = _t21_category(*descs)
+    frame.FillItemsList(cat)
+    lc = frame.listItems
+    lc.column_filters['zones'] = {'Ag'}
+    lc._refilter()
+    lc.SetColumnWidth(2, 222)
+    lc.EnsureVisible(150)
+    top = lc.GetTopItem()
+    assert top > 0
+
+    frame.FillItemsList(cat)  # as after Save
+
+    assert lc.column_filters == {'zones': {'Ag'}} and len(lc.list_datas) == 200
+    assert lc.GetColumnWidth(2) == 222
+    assert lc.GetTopItem() == top
+
+    frame.FillItemsList(_t21_category(*descs))
+
+    assert lc.column_filters == {} and len(lc.list_datas) == 400
