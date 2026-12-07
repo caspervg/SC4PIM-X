@@ -3320,9 +3320,6 @@ class NoteBookPanel(wx.Panel):
         return
 
     def _safe_exemplar_name(self):
-        name_prop = self.exemplar.GetProp(32)
-        if name_prop and len(name_prop) > 0 and str(name_prop[0]).strip():
-            return name_prop[0]
         return t21_display_name(self.exemplar, self.exemplar.entry)
 
     def UndoInCaseModified(self):
@@ -3908,11 +3905,7 @@ class NoteBookPanel(wx.Panel):
         texEntry = self.virtual_dat.getEntry(2238569388, 1782082854, IID)
         if texEntry is not None:
             texEntry.content = texEntry.rawContent = None
-        name_prop = self.exemplar.GetProp(32)
-        if name_prop and len(name_prop) > 0 and str(name_prop[0]).strip():
-            self.descriptor.name = name_prop[0]
-        else:
-            self.descriptor.name = t21_display_name(self.exemplar, self.exemplar.entry)
+        self.descriptor.name = self._safe_exemplar_name()
         if isinstance(self.descriptor, T21Desc):
             self.virtual_dat.RefreshT21Descriptor(self.descriptor, self.exemplar)
         self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
