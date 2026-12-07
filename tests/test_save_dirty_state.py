@@ -156,3 +156,28 @@ def test_save_keeps_the_entries_of_the_file_that_a_later_file_overrides(tmp_path
     assert NoteBookPanel.InternalSave(page, path)
 
     assert [e.tgi for e in DatFile(path, None, False).entries] == tgis
+
+
+class _DeadFrame:
+    def __bool__(self):
+        return False
+
+
+def test_texture_progress_after_close_does_nothing():
+    from sc4pimx.SC4PIMApp import MainFrame
+
+    MainFrame._show_texture_progress(_DeadFrame(), 1, 2)  # no startupPanel: it raises if it uses one
+
+
+def test_close_stops_the_texture_loader():
+    from sc4pimx.SC4Data import ImageListLoaderTexture
+    from sc4pimx.SC4PIMApp import MainFrame
+
+    loader = ImageListLoaderTexture(None)
+    loader.keepGoing = True
+    loader.on_progress = loader.on_done = print
+    frame = SimpleNamespace(texLoader=loader)
+
+    MainFrame._stop_texture_loader(frame)
+
+    assert not loader.keepGoing and loader.on_progress is None and loader.on_done is None

@@ -6610,8 +6610,16 @@ class MainFrame(wx.Frame):
                 event.Veto()
                 return
         self._save_main_window_state()
+        self._stop_texture_loader()
         self.Destroy()
         sys.exit(0)
+
+    def _stop_texture_loader(self):
+        loader = getattr(self, 'texLoader', None)
+        if loader is not None:
+            # Its callbacks use the windows of this frame.
+            loader.on_progress = loader.on_done = None
+            loader.Stop()
 
     def _save_main_window_state(self):
         """Persist window geometry, sash positions and column widths."""
@@ -7519,6 +7527,8 @@ class MainFrame(wx.Frame):
         _exit_after('loaddatas:done')
 
     def _show_texture_progress(self, added, total):
+        if not self:
+            return
         self.startupPanel.SetStatus(startupLoadingTextures, startupTextureProgress % (added, total),
                                     progress=(added, total))
 
