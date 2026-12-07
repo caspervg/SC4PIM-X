@@ -419,3 +419,12 @@ def test_the_complement_button_hides_for_a_pattern_size_of_zero():
 
     assert _bar_editor(cfg)._t21_complement_btn.calls["Show"] == (True,)
     assert _bar_editor(dataclasses.replace(cfg, pattern_size=0))._t21_complement_btn.calls["Show"] == (False,)
+
+
+def test_the_sidewalks_checkbox_shows_only_with_the_neighbouring_tiles():
+    from sc4pimx.SC4T21Data import new_t21_config
+
+    cfg = new_t21_config((0x4B00,), "T21")
+
+    assert _bar_editor(cfg, sim=False)._t21_sidewalks_cb.calls["Show"] == (False,)
+    assert _bar_editor(cfg, sim=True)._t21_sidewalks_cb.calls["Show"] == (True,)

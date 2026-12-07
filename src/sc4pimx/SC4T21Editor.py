@@ -640,6 +640,8 @@ class T21EditorMixin:
         self._t21_var_choice.SetSelection(variations.index(shown) if shown in variations else wx.NOT_FOUND)
         self._t21_paths_cb.SetValue(bool(self._t21_show_paths))
         self._t21_sidewalks_cb.SetValue(bool(self._t21_show_sidewalks))
+        # The zone and wealth of the neighbouring tiles select the sidewalk.
+        self._t21_sidewalks_cb.Show(bool(self._t21_sim))
         self._t21_conflicts_btn.SetLabel(self._t21_odds_label)
         self._t21_conflicts_btn.SetToolTip(self._t21_odds_tip)
         # A pattern size of 0 is an error: the complement of an invalid pattern is not valid either.
