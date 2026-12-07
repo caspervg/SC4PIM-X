@@ -581,7 +581,7 @@ def _execute_exemplar_submenu_updates(virtual_dat, packages, submenu_id, create_
                     _remove_exemplar_submenu_membership(virtual_dat, target.exemplar, submenu_id)
                 else:
                     _set_exemplar_submenu_membership(virtual_dat, target.exemplar, submenu_id)
-            entries = list(virtual_dat.GetAllEntriesFromFile(file_name))
+            entries = list(virtual_dat.LoadedEntriesOfFile(file_name))
             if not entries:
                 raise ValueError('Package has no indexed entries')
             if create_backups:
@@ -1092,7 +1092,7 @@ def change_submenu_icon_flow(window, virtual_dat, menu_entry):
     if image is None:
         return False
 
-    entries = list(virtual_dat.GetAllEntriesFromFile(target_file))
+    entries = list(virtual_dat.LoadedEntriesOfFile(target_file))
     if not entries:
         wx.MessageBox(LEXSubmenuIconWriteFailed % target_file, LEXSubmenuIconDialogTitle,
                       wx.OK | wx.ICON_ERROR, window)
@@ -1162,7 +1162,7 @@ def _remove_patch_submenu_member(virtual_dat, menu_id, target_tgi):
         if not file_name or not os.path.isfile(file_name) or not os.access(file_name, os.W_OK):
             continue
         remaining = [pair for pair in pairs if pair != target_pair]
-        entries = list(virtual_dat.GetAllEntriesFromFile(file_name))
+        entries = list(virtual_dat.LoadedEntriesOfFile(file_name))
         if remaining:
             flat = tuple(v for pair in remaining for v in pair)
             exemplar.AddTextProp(CreateAProp(virtual_dat.properties[0x0062E78A], flat))
@@ -1231,7 +1231,7 @@ def remove_member_from_submenu_flow(window, virtual_dat, menu_id, member):
             exemplar.Maj()
         else:
             _remove_exemplar_submenu_membership(virtual_dat, exemplar, menu_id)
-        entries = list(virtual_dat.GetAllEntriesFromFile(file_name))
+        entries = list(virtual_dat.LoadedEntriesOfFile(file_name))
         _write_entries_atomic(file_name, entries, bRecompress=False)
         invalidate_menu_cache(virtual_dat)
         wx.MessageBox(

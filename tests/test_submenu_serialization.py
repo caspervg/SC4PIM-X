@@ -110,7 +110,7 @@ def test_direct_batch_update_preserves_membership_and_creates_backup(tmp_path):
         [CreateAProp(submenu, (0xAAAA0001,))],
     )
     _write_entries_atomic(str(package), [entry])
-    virtual_dat.GetAllEntriesFromFile = lambda path: [entry] if path == str(package) else []
+    virtual_dat.LoadedEntriesOfFile = lambda path: [entry] if path == str(package) else []
     virtual_dat._submenu_cache = {"stale": True}
     target = PatchTarget("building", entry.exemplar, "Test building")
 
@@ -158,7 +158,7 @@ def test_direct_batch_removal_removes_submenu_and_clears_empty_property(tmp_path
         [CreateAProp(submenu, (0xAAAA0001,))],
     )
     _write_entries_atomic(str(package), [entry])
-    virtual_dat.GetAllEntriesFromFile = lambda path: [entry] if path == str(package) else []
+    virtual_dat.LoadedEntriesOfFile = lambda path: [entry] if path == str(package) else []
     target = PatchTarget("building", entry.exemplar, "Test building")
 
     packages, skipped = _plan_exemplar_submenu_updates([], 0xAAAA0001, removals=[target])
