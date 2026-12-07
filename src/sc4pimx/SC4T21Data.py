@@ -51,8 +51,6 @@ PROP_ROTATIONS = 0xEC3BD470
 PROP_FLIPS = 0xCC3E4755
 PROP_ZONES = 0x88EDC793
 PROP_WEALTH = 0x88EDC795
-PROP_MIN_SLOPE = 0x699B08A4
-PROP_MAX_SLOPE = 0xE99B068C
 PROP_NET_MIN_SLOPE = 0xAA120972
 PROP_NET_MAX_SLOPE = 0xAA120973
 
@@ -180,13 +178,9 @@ def flip_lot_object_values(values: Sequence[int]) -> List[int]:
 # ---------------------------------------------------------------------------
 
 
-def normalize_pattern(raw_pattern: Optional[Sequence[int]], default_all: bool = True) -> Tuple[int, int, int, int]:
-    """Normalize a 0x49D55951 value to a 4-tuple of Uint8 bytes."""
-    if raw_pattern is None or len(raw_pattern) == 0:
-        if default_all:
-            return DEFAULT_PATTERN
-        return (0x00, 0x00, 0x00, 0x00)
-    vals = [int(b) & 0xFF for b in raw_pattern[:4]]
+def normalize_pattern(raw_pattern: Optional[Sequence[int]]) -> Tuple[int, int, int, int]:
+    """Normalize a 0x49D55951 value to a 4-tuple of Uint8 bytes. No value gives no cells."""
+    vals = [int(b) & 0xFF for b in (raw_pattern or ())[:4]]
     while len(vals) < 4:
         vals.append(0)
     return (vals[0], vals[1], vals[2], vals[3])
@@ -224,7 +218,7 @@ def set_pattern_cell(
 ) -> Tuple[int, int, int, int]:
     """Return updated 4-byte pattern with cell (gx, gz) set to *active*."""
     n = normalize_pattern_size(grid_size)
-    vals = list(normalize_pattern(pattern, default_all=False))
+    vals = list(normalize_pattern(pattern))
     row = int(gz) % n
     col = int(gx) % n
     if active:
@@ -238,7 +232,7 @@ def invert_pattern(pattern: Sequence[int], grid_size: int = 4) -> Tuple[int, int
     """Invert active bits within the N×N grid (cells >= N are cleared to 0)."""
     n = normalize_pattern_size(grid_size)
     mask = (1 << n) - 1
-    vals = list(normalize_pattern(pattern, default_all=False))
+    vals = list(normalize_pattern(pattern))
     out = [0, 0, 0, 0]
     for r in range(n):
         out[r] = (vals[r] ^ mask) & mask
@@ -341,10 +335,6 @@ class T21Config:
             out.append(("slope", slope))
         return out
 
-    def matches_scenario(self, **tests) -> bool:
-        """True if this T21 applies to the given preview scenario filters (the arguments of failed_tests)."""
-        return not self.failed_tests(**tests)
-
     def why_not_at(self, x: int, z: int, zone: int, wealth: int, rotation: int, flipped: bool,
                    slope: float = 0.0) -> List[Tuple[str, object]]:
         """The game tests (cSC4NetworkLotManager::IsLotCompatible) that this T21 fails at world cell (x, z)."""
@@ -367,8 +357,7 @@ def t21_display_name(exemplar, entry=None) -> str:
         if entry is None:
             entry = getattr(exemplar, "entry", None)
     if entry is not None and getattr(entry, "tgi", None):
-        t, g, i = entry.tgi
-        return "T21 0x%08X" % i
+        return "T21 0x%08X" % entry.tgi[2]
     return "Unnamed T21"
 
 
@@ -461,7 +450,7 @@ def apply_t21_config(exemplar, cfg: T21Config, properties_def: dict) -> None:
     tile_vals = [int(t) & 0xFFFFFFFF for t in cfg.tile_ids] if cfg.tile_ids else [0]
     exemplar.AddTextProp(CreateAProp(properties_def[PROP_NETWORK_TILE_ID], tile_vals))
 
-    pat_vals = list(normalize_pattern(cfg.pattern, default_all=False))
+    pat_vals = list(normalize_pattern(cfg.pattern))
     exemplar.AddTextProp(CreateAProp(properties_def[PROP_PATTERN], pat_vals))
 
     if pattern_size_prop_needed(cfg, cfg.pattern_size):
@@ -861,7 +850,7 @@ def _ensure_exemplar(src_entry: SC4Entry, virtual_dat) -> SC4Exemplar:
     return ex
 
 
-def _flatten_cohort_props(ex: SC4Exemplar, *, skip_lot_objects: bool = False) -> None:
+def _flatten_cohort_props(ex: SC4Exemplar) -> None:
     """Copy inherited properties from the parent cohort chain onto *ex* and unlink."""
     if ex.parentCohort == (0, 0, 0) and getattr(ex, "link", None) is None:
         return
@@ -876,8 +865,6 @@ def _flatten_cohort_props(ex: SC4Exemplar, *, skip_lot_objects: bool = False) ->
         for p in parent_ex.props:
             if p.id == 0 or p.id in existing_ids:
                 continue
-            if skip_lot_objects and LOT_CONFIG_PROPERTY_FIRST <= p.id <= LOT_CONFIG_PROPERTY_LAST:
-                continue
             ex.AddTextProp(p.TextRep())
             existing_ids.add(p.id)
         link_entry = getattr(parent_ex, "link", None)
@@ -886,19 +873,10 @@ def _flatten_cohort_props(ex: SC4Exemplar, *, skip_lot_objects: bool = False) ->
 
 
 def _clone_exemplar_into_entry(
-    src_exemplar: SC4Exemplar,
-    tgi: Tuple[int, int, int],
-    out_path: str,
-    virtual_dat,
-    *,
-    flatten_cohort: bool = False,
-    skip_cohort_lot_objects: bool = False,
+    src_exemplar: SC4Exemplar, tgi: Tuple[int, int, int], out_path: str, virtual_dat
 ) -> Tuple[SC4Entry, SC4Exemplar]:
     """Deep-copy *src_exemplar* into a new SC4Entry targeting *out_path*."""
-    entry, ex = _exemplar_entry(src_exemplar.BinaryRep(), tgi, out_path, virtual_dat)
-    if flatten_cohort:
-        _flatten_cohort_props(ex, skip_lot_objects=skip_cohort_lot_objects)
-    return entry, ex
+    return _exemplar_entry(src_exemplar.BinaryRep(), tgi, out_path, virtual_dat)
 
 
 def _exemplar_entry(raw: bytes, tgi: Tuple[int, int, int], out_path: str, virtual_dat) -> Tuple[SC4Entry, SC4Exemplar]:
@@ -939,7 +917,6 @@ def build_new_t21(
     ex.AddTextProp(CreateAProp(props_def[PROP_LOT_CONFIG_VERSION], [2]))
     _sync_exemplar_id_prop(ex, out_iid, virtual_dat)
     apply_t21_config(ex, new_t21_config(tile_ids, name), props_def)
-    ex.Maj()
     write_t21_entries_to_dat(
         out_path, [entry], virtual_dat, append_existing=append_existing, maxis_folder=maxis_folder
     )
@@ -958,7 +935,6 @@ def write_t21_entries_to_dat(
     virtual_dat=None,
     *,
     append_existing: bool = False,
-    compress: bool = True,
     maxis_folder: Optional[str] = None,
 ) -> str:
     """Atomically write *new_entries* to *out_path*, preserving sibling entries if appending."""
@@ -1002,7 +978,7 @@ def write_t21_entries_to_dat(
 
     loaded = virtual_dat.LoadedEntriesOfFile(out_path) if hasattr(virtual_dat, "LoadedEntriesOfFile") else ()
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    write_entries_atomic(out_path, ordered_entries, compress)
+    write_entries_atomic(out_path, ordered_entries)
     _move_loaded_entries(loaded, ordered_entries)
     return out_path
 
@@ -1029,7 +1005,6 @@ def build_override_t21(
     out_path: str,
     *,
     append_existing: bool = False,
-    flatten_cohort: bool = False,
     maxis_folder: Optional[str] = None,
 ) -> Tuple[SC4Entry, SC4Exemplar]:
     """Clone *src_entry* with identical TGI & 0x00000021 into a plugin override .dat."""
@@ -1037,9 +1012,8 @@ def build_override_t21(
         raise ValueError("Override output path must differ from source file path.")
     src_ex = _ensure_exemplar(src_entry, virtual_dat)
     tgi = tuple(src_entry.tgi)
-    entry, ex = _clone_exemplar_into_entry(src_ex, tgi, out_path, virtual_dat, flatten_cohort=flatten_cohort)
+    entry, ex = _clone_exemplar_into_entry(src_ex, tgi, out_path, virtual_dat)
     _sync_exemplar_id_prop(ex, tgi[2], virtual_dat)
-    ex.Maj()
     write_t21_entries_to_dat(
         out_path, [entry], virtual_dat, append_existing=append_existing, maxis_folder=maxis_folder
     )
@@ -1054,8 +1028,6 @@ def build_variant_t21(
     new_iid: Optional[int] = None,
     gid: Optional[int] = None,
     append_existing: bool = False,
-    flatten_cohort: bool = False,
-    name_suffix: str = " (Variant)",
     maxis_folder: Optional[str] = None,
 ) -> Tuple[SC4Entry, SC4Exemplar]:
     """Clone *src_entry* with a new unique IID and synchronized 0x00000021."""
@@ -1063,13 +1035,12 @@ def build_variant_t21(
     out_gid = int(gid) if gid is not None else int(src_entry.tgi[1])
     out_iid = int(new_iid) if new_iid is not None else allocate_unique_t21_iid(virtual_dat, out_gid)
     tgi = (EXEMPLAR_TYPE_ID, out_gid, out_iid)
-    entry, ex = _clone_exemplar_into_entry(src_ex, tgi, out_path, virtual_dat, flatten_cohort=flatten_cohort)
+    entry, ex = _clone_exemplar_into_entry(src_ex, tgi, out_path, virtual_dat)
     _sync_exemplar_id_prop(ex, out_iid, virtual_dat)
     props_def = getattr(virtual_dat, "properties", None)
-    if name_suffix and props_def and PROP_EXEMPLAR_NAME in props_def:
+    if props_def and PROP_EXEMPLAR_NAME in props_def:
         base_name = t21_display_name(ex, entry)
-        ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_NAME], [base_name + name_suffix]))
-    ex.Maj()
+        ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_NAME], [base_name + " (Variant)"]))
     write_t21_entries_to_dat(
         out_path, [entry], virtual_dat, append_existing=append_existing, maxis_folder=maxis_folder
     )
@@ -1110,11 +1081,13 @@ def build_complementary_t21(
         base_name = t21_display_name(ex, entry)
         ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_NAME], [base_name + " (Complement)"]))
 
-    ex.Maj()
     write_t21_entries_to_dat(
         out_path, [entry], virtual_dat, append_existing=append_existing, maxis_folder=maxis_folder
     )
     return entry, ex
+
+
+REMOVED_PREFIX = "[Removed] "
 
 
 def build_cancellation_t21(
@@ -1123,7 +1096,6 @@ def build_cancellation_t21(
     out_path: str,
     *,
     append_existing: bool = False,
-    name_prefix: str = "[Removed] ",
     maxis_folder: Optional[str] = None,
 ) -> Tuple[SC4Entry, SC4Exemplar]:
     """Override *src_entry* with only Exemplar Type, Name and Exemplar ID, as Jondor's Cancellation Entry.
@@ -1132,11 +1104,9 @@ def build_cancellation_t21(
         raise ValueError("Cancellation output path must differ from source file path.")
     src_ex = _ensure_exemplar(src_entry, virtual_dat)
     tgi = tuple(src_entry.tgi)
-    # Flatten non-LotObject cohort properties and unlink parentCohort so
-    # ReindexLotConfig() and the game never inherit LotObjects from a cohort.
-    entry, ex = _clone_exemplar_into_entry(
-        src_ex, tgi, out_path, virtual_dat, flatten_cohort=True, skip_cohort_lot_objects=True
-    )
+    # Copy the cohort properties and unlink the cohort, so the copy inherits no rules or lot objects.
+    entry, ex = _clone_exemplar_into_entry(src_ex, tgi, out_path, virtual_dat)
+    _flatten_cohort_props(ex)
     _sync_exemplar_id_prop(ex, tgi[2], virtual_dat)
 
     keep = (PROP_EXEMPLAR_TYPE, PROP_EXEMPLAR_NAME, PROP_EXEMPLAR_ID)
@@ -1144,13 +1114,11 @@ def build_cancellation_t21(
         ex.RemoveProp(pid)
 
     props_def = getattr(virtual_dat, "properties", None) or {}
-    if name_prefix and PROP_EXEMPLAR_NAME in props_def:
+    if PROP_EXEMPLAR_NAME in props_def:
         base_name = t21_display_name(ex, entry)
-        if not base_name.startswith(name_prefix):
-            ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_NAME], [name_prefix + base_name]))
+        if not base_name.startswith(REMOVED_PREFIX):
+            ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_NAME], [REMOVED_PREFIX + base_name]))
 
-    ex.ReindexLotConfig(False)
-    ex.Maj()
     write_t21_entries_to_dat(
         out_path, [entry], virtual_dat, append_existing=append_existing, maxis_folder=maxis_folder
     )

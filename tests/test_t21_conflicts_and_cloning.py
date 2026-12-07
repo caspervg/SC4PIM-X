@@ -201,17 +201,19 @@ def test_cancellation_and_flatten_cohort_do_not_leak_cohort_props(tmp_path):
         vdat, (EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x55556666), [(PROP_NETWORK_TILE_ID, [0x00004B00])],
         cohort_tgi=cohort_tgi, file_name=src_path)
 
-    # Flatten cohort on variant clone
+    # A variant keeps the cohort link: it inherits the pattern and the lot object, with no local copies.
     var_path = str(tmp_path / "var.dat")
-    _ve, var_ex = build_variant_t21(child_entry, vdat, var_path, new_iid=0x55556667, flatten_cohort=True)
-    assert var_ex.parentCohort == (0, 0, 0)
-    assert var_ex.GetProp(PROP_PATTERN) == [0x0A, 0x05, 0x0A, 0x05]
-    assert var_ex.GetProp(LOT_CONFIG_PROPERTY_FIRST) is not None
+    _ve, var_ex = build_variant_t21(child_entry, vdat, var_path, new_iid=0x55556667)
+    assert var_ex.parentCohort == cohort_tgi
+    assert parse_t21_config(var_ex).pattern == (0x0A, 0x05, 0x0A, 0x05)
+    assert var_ex.GetProp(LOT_CONFIG_PROPERTY_FIRST) == c_row
+    assert not [p for p in var_ex.props if p.id in (PROP_PATTERN, LOT_CONFIG_PROPERTY_FIRST)]
 
-    # Cancellation T21 must strip cohort-inherited LotObjects and unlink cohort
+    # A Remove copy has its own Exemplar Type from the cohort, and no cohort link, rules or lot objects.
     can_path = str(tmp_path / "zzz_cancel.dat")
     _ce, can_ex = build_cancellation_t21(child_entry, vdat, can_path)
-    assert can_ex.parentCohort == (0, 0, 0)
+    assert can_ex.parentCohort == (0, 0, 0) and can_ex.link is None
+    assert [p.values for p in can_ex.props if p.id == PROP_EXEMPLAR_TYPE] == [[EXEMPLAR_TYPE_T21]]
     assert can_ex.GetProp(PROP_PATTERN) is None
     assert can_ex.GetProp(LOT_CONFIG_PROPERTY_FIRST) is None
 

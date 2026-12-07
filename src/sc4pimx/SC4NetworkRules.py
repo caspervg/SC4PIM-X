@@ -31,11 +31,9 @@ NETWORKS = (
 NET_INDEX = {name: i for i, name in enumerate(NETWORKS)}
 AVENUE = NET_INDEX["avenue"]
 
-# Plain straight / diagonal tile of the single-tile base networks.
+# Plain straight tile of the single-tile base networks.
 BASE_STRAIGHT = {0: 0x00004B00, 1: 0x5D540000, 3: 0x05004B00, 8: 0x08031500,
                  9: 0x0D031500, 10: 0x09004B00, 11: 0x57000000}
-BASE_DIAGONAL = {0: 0x00000A00, 1: 0x5D540100, 3: 0x5F500200, 8: 0x08001A00,
-                 9: 0x0D001A00, 10: 0x09000A00, 11: 0x57000200}
 
 FLEX_AUTO_TILE_BASE = 0x55387000
 FLIP = 0x80

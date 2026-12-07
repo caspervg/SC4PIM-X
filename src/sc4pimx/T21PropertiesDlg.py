@@ -56,7 +56,7 @@ class PatternGridControl(wx.Panel):
         on_change: Optional[Callable[[Tuple[int, int, int, int], int], None]] = None,
     ):
         super().__init__(parent)
-        self._pattern = normalize_pattern(pattern, default_all=False)
+        self._pattern = normalize_pattern(pattern)
         self._grid_size = normalize_pattern_size(grid_size)
         self._on_change = on_change
         self._buttons = [[None] * 4 for _ in range(4)]
@@ -91,7 +91,7 @@ class PatternGridControl(wx.Panel):
 
     def load(self, pattern: Tuple[int, int, int, int], grid_size: int) -> None:
         """Show a pattern without calling on_change."""
-        self._pattern = normalize_pattern(pattern, default_all=False)
+        self._pattern = normalize_pattern(pattern)
         self._grid_size = normalize_pattern_size(grid_size)
         self._sync_ui()
 
@@ -101,7 +101,7 @@ class PatternGridControl(wx.Panel):
         self._notify()
 
     def set_pattern(self, pattern: Tuple[int, int, int, int]) -> None:
-        self._pattern = normalize_pattern(pattern, default_all=False)
+        self._pattern = normalize_pattern(pattern)
         self._sync_ui()
         self._notify()
 
