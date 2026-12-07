@@ -375,6 +375,21 @@ def LotObjectExceedsBounds(values, max_x, max_y, is_t21=False):
     return False
 
 
+def cardinal_label_points(half_x, half_y, margin, turns=0):
+    """(label, x, y) of the N/S/E/W labels round a lot of half size (half_x, half_y), in centred lot space.
+    *turns* quarter turns of the lot frame against the city frame turn the points with it."""
+    points = (
+        (LEXFacingNorth, -1.0, -half_y - margin),
+        (LEXFacingSouth, -1.0, half_y + margin),
+        (LEXFacingEast, half_x + margin, -1.0),
+        (LEXFacingWest, -half_x - margin, -1.0),
+    )
+    for _ in range(turns % 4):
+        # The 2D view turns the lot by rotate_z(-90 * rotation2D).
+        points = tuple((label, -y, x) for label, x, y in points)
+    return points
+
+
 def QuadInQuad(qIn, qOut):
     minx, maxx = minmax(qOut[0], qOut[2])
     miny, maxy = minmax(qOut[1], qOut[3])
@@ -6022,22 +6037,9 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         y = self.lotSizeYOffset
         if not x or not y:
             return
-        margin = 6.0
-        if self.is_t21:
-            # In T21 exemplar space, NW sits at (lx=16, lz=16) so North is +y and West is +x
-            cardinal_pts = (
-                (LEXFacingNorth, -1.0, y + margin),
-                (LEXFacingSouth, -1.0, -y - margin),
-                (LEXFacingEast, -x - margin, -1.0),
-                (LEXFacingWest, x + margin, -1.0),
-            )
-        else:
-            cardinal_pts = (
-                (LEXFacingNorth, -1.0, -y - margin),
-                (LEXFacingSouth, -1.0, y + margin),
-                (LEXFacingEast, x + margin, -1.0),
-                (LEXFacingWest, -x - margin, -1.0),
-            )
+        # A T21 tile shows turned against the city, so turn the labels back to the city frame.
+        turns = (self.rotation2D - self._t21_user_view_rot) % 4 if self.is_t21 else 0
+        cardinal_pts = cardinal_label_points(x, y, 6.0, turns)
         for label, lx, ly in cardinal_pts:
             self._draw_text(
                 lx,
