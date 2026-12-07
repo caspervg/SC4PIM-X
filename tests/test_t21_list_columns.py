@@ -99,3 +99,20 @@ def test_every_descriptor_kind_has_entry_and_tgi():
     texts = [VirtualListCtrl._column_value(lc, d, 'tgi') for d in (lot, t21)]
     assert texts == ['6534284A-A8FBD372-00000010', '6534284A-89AC5643-00000020']
     assert all(VirtualListCtrl._column_value(lc, d, 'date') for d in (lot, t21))
+
+
+def _width_list(columns, widths, fill_last_column):
+    return SimpleNamespace(columns=columns, fill_last_column=fill_last_column,
+                           GetColumnCount=lambda: len(columns), GetColumnWidth=widths.__getitem__)
+
+
+def test_column_widths_are_saved_by_column_key():
+    from sc4pimx.SC4PIMApp import list_width_settings
+
+    t21 = _width_list(['name', 'tile_id', 'zones', 'wealth', 'file'], [300, 110, 160, 95, 222], False)
+    assert list_width_settings(t21) == {'ColName': 300, 'ColFile': 222}
+    normal = _width_list(['name', 'tgi', 'file', 'date'], [250, 190, 180, 400], True)
+    assert list_width_settings(normal) == {'ColName': 250, 'ColTGI': 190, 'ColFile': 180}
+    # The last column fills the list, so its width is not saved.
+    models = _width_list(['name', 'file'], [260, 700], True)
+    assert list_width_settings(models) == {'ColName': 260}

@@ -2706,6 +2706,19 @@ class MyTreeCtrl(wx.TreeCtrl):
         return
 
 
+_LIST_WIDTH_SETTINGS = {'name': 'ColName', 'tgi': 'ColTGI', 'file': 'ColFile'}
+
+
+def list_width_settings(list_ctrl):
+    """The saved width settings of the columns that *list_ctrl* shows, found by column key."""
+    keys = list(list_ctrl.columns[:list_ctrl.GetColumnCount()])
+    if list_ctrl.fill_last_column:
+        # Its width is the free space of the list, not a width that the user set.
+        keys = keys[:-1]
+    return {_LIST_WIDTH_SETTINGS[key]: int(list_ctrl.GetColumnWidth(col))
+            for col, key in enumerate(keys) if key in _LIST_WIDTH_SETTINGS}
+
+
 class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
 
     def __init__(self, parent):
@@ -6573,10 +6586,7 @@ class MainFrame(wx.Frame):
             settings['TreeSash'] = int(self.splitter.GetSashPosition())
             settings['TreeExpanded'] = self.tree.GetExpandedKeys()
             settings['ListSash'] = int(self.splitterHoriz.GetSashPosition())
-            if self.listItems.GetColumnCount() >= 3:
-                settings['ColName'] = int(self.listItems.GetColumnWidth(0))
-                settings['ColTGI'] = int(self.listItems.GetColumnWidth(1))
-                settings['ColFile'] = int(self.listItems.GetColumnWidth(2))
+            settings.update(list_width_settings(self.listItems))
             page = self.nb.GetCurrentPage() if hasattr(self, 'nb') else None
             prop_list = getattr(page, 'listProperties', None)
             if prop_list is not None and prop_list.GetColumnCount() >= 4:
@@ -7649,12 +7659,7 @@ class MainFrame(wx.Frame):
         wx.CallAfter(self._capture_list_col_widths)
 
     def _capture_list_col_widths(self):
-        count = self.listItems.GetColumnCount()
-        if count >= 1:
-            self._mw_settings['ColName'] = int(self.listItems.GetColumnWidth(0))
-        if count >= 3:
-            self._mw_settings['ColTGI'] = int(self.listItems.GetColumnWidth(1))
-            self._mw_settings['ColFile'] = int(self.listItems.GetColumnWidth(2))
+        self._mw_settings.update(list_width_settings(self.listItems))
 
     def OnListSearch(self, event):
         self.listItems.SetFilter(self.listSearch.GetValue())
