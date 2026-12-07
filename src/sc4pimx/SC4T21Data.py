@@ -808,10 +808,10 @@ def analyze_tile_conflicts(
 
 
 def pattern_claims(t21_list: Sequence[T21Desc]) -> List[List[List[T21Desc]]]:
-    """[z][x] lists of the active T21s whose pattern includes each world cell, over one full
-    period: the LCM of the pattern sizes, so 3x3 and 4x4 patterns show a 12x12 grid."""
-    live = [d for d in t21_list if not d.is_shadowed]
-    n = math.lcm(*(normalize_pattern_size(d.pattern_size) for d in live)) if live else 1
+    """[z][x] lists of the T21s whose pattern includes each world cell, over one full period: the LCM
+    of the pattern sizes, so 3x3 and 4x4 patterns show a 12x12 grid. As pick_odds, without T21s with errors."""
+    live = [d for d in t21_list if not t21_problems(d)]
+    n = math.lcm(*(d.pattern_size for d in live)) if live else 1
     return [[[d for d in live if pattern_cell_active(d.pattern, d.pattern_size, x, z)] for x in range(n)]
             for z in range(n)]
 

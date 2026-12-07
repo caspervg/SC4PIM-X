@@ -421,3 +421,14 @@ def test_copies_are_named_after_the_source_or_their_own_id(tmp_path):
     assert var_ex.GetProp(PROP_EXEMPLAR_NAME) == ["Lamps (Variant)"]
     assert comp_ex.GetProp(PROP_EXEMPLAR_NAME) == ["Lamps (Complement)"]
     assert can_ex.GetProp(PROP_EXEMPLAR_NAME) == ["[Removed] Lamps"]
+
+
+def test_pattern_cells_leave_out_the_t21s_that_the_odds_leave_out():
+    vdat = make_vdat()
+    _, ok = _make_t21(vdat, 0xB001, pattern=(0x01, 0, 0, 0), zones=(1,), wealths=(1,))
+    _, no_zone = _make_t21(vdat, 0xB002, zones=(), wealths=(1,))
+    _, size0 = _make_t21(vdat, 0xB003, pattern_size=0, zones=(1,), wealths=(1,))
+    assert pick_odds([ok, no_zone, size0]) == [1, 0, 0]
+    claims = pattern_claims([ok, no_zone, size0])
+    assert len(claims) == 4
+    assert claims[0][0] == [ok] and claims[1][1] == []

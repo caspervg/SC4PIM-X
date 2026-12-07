@@ -47,7 +47,8 @@ Overlap is not an error. Maxis uses it on purpose for variety.
 ### Pattern Cells
 
 The grid shows the city cells of one full repeat of all patterns of the tile. For 4x4 patterns,
-this is a 4x4 grid. When a 3x3 and a 4x4 pattern are on the same tile, the grid is 12x12.
+this is a 4x4 grid. When a 3x3 and a 4x4 pattern are on the same tile, the grid is 12x12. A T21
+with errors is not in the grid, because the game never places it.
 
 - The number in a cell is the number of T21s whose pattern includes the cell.
 - Grey: no T21. Green: one T21. Blue: two or more T21s.
