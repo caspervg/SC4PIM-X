@@ -1,5 +1,6 @@
 """T21 Properties dialog: what get_config() writes, without a wx.App."""
 
+import dataclasses
 from types import SimpleNamespace
 
 from sc4pimx import translation
@@ -343,3 +344,19 @@ def test_the_tile_picker_forgets_a_tile_that_a_filter_hides():
         assert dlg.selected_tile_id is None and not dlg.FindWindow(wx.ID_OK).IsEnabled()
     finally:
         dlg.Destroy()
+
+
+def test_a_broken_t21_with_more_tile_ids_counts_once():
+    from sc4pimx.SC4T21Data import T21Config, T21Desc
+    from sc4pimx.T21ManagerDlg import build_tile_rows, t21s_with_errors
+
+    broken = T21Desc.__new__(T21Desc)
+    for field in dataclasses.fields(T21Config):
+        setattr(broken, field.name, field.default)
+    broken.name, broken.tile_ids, broken.zones, broken.is_shadowed = "Broken", (1, 2, 3, 4), (), False
+    broken.entry = SimpleNamespace(fileName="a.dat")
+    vdat = SimpleNamespace(t21TileIndex={tid: [broken] for tid in broken.tile_ids}, t21ShadowedDescriptors=())
+    rows = build_tile_rows(vdat)
+
+    assert len(rows) == 4 and all(row.errors == 1 for row in rows)
+    assert t21s_with_errors(rows) == 1

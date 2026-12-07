@@ -22,6 +22,7 @@ from .SC4T21Data import (
     NEW_ID_MODES,
     SAME_ID_MODES,
     T21Desc,
+    TileConflictReport,
     analyze_tile_conflicts,
     parse_id,
     pattern_claims,
@@ -39,9 +40,16 @@ TILE_FILTER_ALL, TILE_FILTER_ERRORS, TILE_FILTER_SHARED = range(3)
 class TileRow:
     tile_id: int
     t21s: List[T21Desc]
-    max_odds: int
-    errors: int
+    report: TileConflictReport
     search_text: str
+
+    @property
+    def max_odds(self) -> int:
+        return self.report.max_odds
+
+    @property
+    def errors(self) -> int:
+        return self.report.problem_count
 
 
 def build_tile_rows(virtual_dat) -> List[TileRow]:
@@ -57,8 +65,13 @@ def build_tile_rows(virtual_dat) -> List[TileRow]:
         report = analyze_tile_conflicts(active, tile_id=tid, shadowed_list=shadowed.get(tid, ()))
         t21s = report.active + report.shadowed
         text = " ".join(["0x%08x" % tid] + [f"{d.name} {os.path.basename(d.fileName)}" for d in t21s]).lower()
-        rows.append(TileRow(tid, t21s, report.max_odds, report.problem_count, text))
+        rows.append(TileRow(tid, t21s, report, text))
     return rows
+
+
+def t21s_with_errors(rows: List[TileRow]) -> int:
+    """How many T21s of *rows* have errors. A T21 with more tile IDs is in more rows."""
+    return len({d for row in rows for d in row.report.problems})
 
 
 def filter_tile_rows(rows: List[TileRow], query: str, mode: int) -> List[TileRow]:
@@ -245,8 +258,7 @@ class ConflictInspectorDlg(wx.Dialog):
     def _reload(self, select_tile_id: Optional[int] = None) -> None:
         with wx.BusyCursor():
             self._rows = build_tile_rows(self.virtual_dat)
-        errors = sum(r.errors for r in self._rows)
-        self.summary_lbl.SetLabel(LEXT21TilesSummary % (len(self._rows), errors))
+        self.summary_lbl.SetLabel(LEXT21TilesSummary % (len(self._rows), t21s_with_errors(self._rows)))
         self._apply_filter(select_tile_id)
 
     def _selected_tile_id(self) -> Optional[int]:
