@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from sc4pimx import SC4T21Sim as S
-from sc4pimx.SC4T21Data import T21Config, t21_view_rotation
+from sc4pimx.SC4T21Data import T21Config, lot_to_world, t21_view_rotation, view_rotation, world_to_lot
 
 
 class FakeDesc(T21Config):
@@ -29,13 +29,18 @@ class FakeDat:
 
 
 def test_frames():
+    # Game positions of lot point (x, z) = (2, 5) in the city cell (game-rules.md, Position, Height and Facing).
+    assert [lot_to_world(2, 5, r, False) for r in range(4)] == [(14, 11), (5, 14), (2, 5), (11, 2)]
+    # A flipped tile mirrors east-west.
+    assert [lot_to_world(2, 5, r, True) for r in range(4)] == [(2, 11), (11, 14), (14, 5), (5, 2)]
     for r in range(4):
         for lx, lz in ((1, 2), (15, 3), (8, 8)):
             # A flipped tile at R is the mirrored lot frame at -R: what the editor shows.
-            assert S.lot_to_world(16 - lx, lz, S.view_rotation(r, True), False) == S.lot_to_world(lx, lz, r, True)
-            assert S.world_to_lot(*S.lot_to_world(lx, lz, r, True), r, True) == (lx, lz)
+            assert lot_to_world(16 - lx, lz, view_rotation(r, True), False) == lot_to_world(lx, lz, r, True)
+            for f in (False, True):
+                assert world_to_lot(*lot_to_world(lx, lz, r, f), r, f) == (lx, lz)
         for f in (False, True):
-            v = S.view_rotation(r, f)
+            v = view_rotation(r, f)
             assert S.cell_texture_flag(v, f, v) == (0x80000000 if f else 0)
     assert S.view_to_view(0, 0, 2, 1, 0, 2) == (16, 0)  # R2 lot frame is the world frame
     assert t21_view_rotation(0, 1, True) == 3 and t21_view_rotation(0, 1) == 1
@@ -88,6 +93,11 @@ def test_layouts_follow_the_tile():
     ave = S.build_world("avenue", S.AVENUE_STRAIGHT, 0, False, (1, 3), (1, 1))
     assert ave.network[(-1, 0)].rotation == 2 and ave.network[(0, 0)].rotation == 0  # median west at R0
     assert all(S.AVENUE in c.nets for c in ave.network.values())
+    # The median turns with the tile: north at R1, south at R3, east for a flipped tile at R0.
+    for rot, flipped, side in ((1, False, (0, -1)), (3, False, (0, 1)), (0, True, (1, 0))):
+        turned = S.build_world("avenue", S.AVENUE_STRAIGHT, rot, flipped, (1, 3), (1, 1))
+        assert turned.network[side].rotation == (rot + 2) & 3
+        assert (-side[0], -side[1]) not in turned.network
     # Majority zone/wealth floods the whole avenue: west lots are $$$, east lots $.
     res = ave.resolve(FakeDat([]))
     assert len({(r.zone, r.wealth) for r in res.values()}) == 1

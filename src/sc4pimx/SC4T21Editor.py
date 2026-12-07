@@ -46,6 +46,7 @@ from .SC4T21Data import (
     t21_display_name,
     t21_problems,
     t21_view_rotation,
+    view_rotation,
 )
 from .SC4T21Labels import layout_label, problem_text, wealth_label, why_not_text, zone_code
 from .SC4T21Sim import (
@@ -55,7 +56,6 @@ from .SC4T21Sim import (
     cell_texture_flag,
     default_layout,
     under_texture_for,
-    view_rotation,
     view_to_view,
 )
 from .SC4TransitLotTools import draw_sc4path_overlay_2d, draw_sc4path_overlay_3d

@@ -32,7 +32,6 @@ from sc4pimx.SC4T21Data import (
     T21Desc,
     apply_t21_config,
     flip_lot_object_values,
-    flip_prop_coords,
     invert_pattern,
     parse_t21_config,
     parse_tile_id_text,
@@ -162,20 +161,11 @@ def test_parse_and_apply_t21_config_roundtrip():
 
 
 def test_coordinate_and_flip_involution():
-    # View rotation formula aligns FSH North-top and RKT1 slots (o + R) % 4
-    assert t21_view_rotation(0, 0) == 2
-    assert t21_view_rotation(0, 1) == 1
-    assert t21_view_rotation(0, 2) == 0
-    assert t21_view_rotation(0, 3) == 3
-
-    # Self-inverse flip transform (16 - lx, lz, (-o) & 3)
-    for o in range(4):
-        fx, fz, fo = flip_prop_coords(4.25, 11.5, o)
-        assert fx == 11.75
-        assert fz == 11.5
-        assert fo == (-o) & 3
-        bx, bz, bo = flip_prop_coords(fx, fz, fo)
-        assert (bx, bz, bo) == (4.25, 11.5, o)
+    # The editor shows the tile in the world frame: the lot frame turned by 2 - R, or by 2 + R when flipped.
+    assert [t21_view_rotation(0, r) for r in range(4)] == [2, 1, 0, 3]
+    assert [t21_view_rotation(0, r, True) for r in range(4)] == [2, 3, 0, 1]
+    assert [t21_view_rotation(1, r) for r in range(4)] == [3, 2, 1, 0]
+    assert [t21_view_rotation(3, r, True) for r in range(4)] == [1, 2, 3, 0]
 
     # LotObject row flip involution
     row = lot_object_row(0xAABBCCDD, 3.0, 12.0, y=-1.5, orient=1, object_id=7)
@@ -186,6 +176,8 @@ def test_coordinate_and_flip_involution():
     assert abs(ToCoord(flipped[8]) - 14.0) < 1e-4
     restored = flip_lot_object_values(flipped)
     assert restored == row
+    facings = [flip_lot_object_values(lot_object_row(1, orient=o))[2] for o in range(4)]
+    assert facings == [0, 3, 2, 1]
 
 
 def test_pattern_helpers():

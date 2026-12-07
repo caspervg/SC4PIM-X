@@ -122,19 +122,42 @@ ZONE_GROUPS = tuple(tuple(z.code for z in ZONES if z.group == g) for g in range(
 # ---------------------------------------------------------------------------
 
 
+# In rotation 2, the lot frame and the city cell are the same (game-rules.md, Position, Height and Facing).
+WORLD_FRAME_ROTATION = 2
+
+
+def lot_to_world(ox: float, oz: float, rot: int, flipped: bool) -> Tuple[float, float]:
+    """T21 lot coordinates -> metres inside the tile (x east, z south).
+    This flip model mirrors the position in the world frame."""
+    x, z = ox, oz
+    for _ in range((int(rot) - WORLD_FRAME_ROTATION) & 3):
+        x, z = 16 - z, x
+    return (16 - x, z) if flipped else (x, z)
+
+
+def world_to_lot(x: float, z: float, rot: int, flipped: bool) -> Tuple[float, float]:
+    """The inverse of lot_to_world."""
+    if flipped:
+        x = 16 - x
+    for _ in range((int(rot) - WORLD_FRAME_ROTATION) & 3):
+        x, z = z, 16 - x
+    return x, z
+
+
+def view_rotation(rot: int, flipped: bool) -> int:
+    """Rotation of the unflipped lot frame the editor shows a (rot, flipped) tile in:
+    a flipped tile at R is the mirrored lot frame at -R."""
+    return (-rot if flipped else rot) & 3
+
+
 def t21_view_rotation(user_view_rot: int, tile_rot: int, flipped: bool = False) -> int:
-    """Effective LotEditorWin view rotation aligning FSH North, SC4Path, and RKT1.
-    The editor shows a flipped tile mirrored, which turns the other way round."""
-    return (int(user_view_rot) + 2 + (int(tile_rot) if flipped else -int(tile_rot))) % 4
-
-
-def flip_prop_coords(lx: float, lz: float, orient: int) -> Tuple[float, float, int]:
-    """Self-inverse (involution) transform for a prop on a flipped network tile."""
-    return (16.0 - float(lx), float(lz), (-int(orient)) & 3)
+    """LotEditorWin view rotation that shows the tile (tile_rot, flipped) in the world frame, turned by the user."""
+    return (int(user_view_rot) + WORLD_FRAME_ROTATION - view_rotation(int(tile_rot), flipped)) % 4
 
 
 def flip_lot_object_values(values: Sequence[int]) -> List[int]:
     """Return a copy of a LotConfigPropertyLotObject row mirrored for a flipped tile.
+    This flip model mirrors in the lot frame; shown at view_rotation, it gives the positions of lot_to_world.
 
     Mirrors X center (values[3]), swaps/mirrors X bounds (values[6], values[8]),
     and transforms facing orientation (values[2] -> (-o) & 3). Self-inverse.

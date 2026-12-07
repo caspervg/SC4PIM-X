@@ -169,7 +169,7 @@ this frame with the tile rotation:
 
 - In rotation 0, an object at lot position (x, z) goes to (16 − x, 16 − z) in the city cell.
 - In rotation 2, the lot frame and the city cell are the same.
-- Rotations 1 and 3 are the turns between them.
+- In rotation 1, it goes to (z, 16 − x). In rotation 3, it goes to (16 − z, x).
 - The facing of the object turns with the tile: facing + tile rotation.
 
 The object height (y) is added to the height of the network at the object position. A prop on a

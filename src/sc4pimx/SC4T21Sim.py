@@ -12,7 +12,7 @@ from typing import Dict, Optional, Sequence, Tuple
 
 from .SC4DataFunctions import texture_coords_for_flag
 from .SC4NetworkRules import AVENUE, BASE_STRAIGHT, NET_INDEX, PlacedCell
-from .SC4T21Data import ZONES, cell_candidates, network_wealth, network_zone
+from .SC4T21Data import ZONES, cell_candidates, lot_to_world, network_wealth, network_zone, world_to_lot
 
 Cell = Tuple[int, int]
 
@@ -54,28 +54,6 @@ def under_texture_for(zone: int, wealth: int, rail_only: bool = False) -> int:
         return 0x08400000 if zone else 0
     n = UNDER_TEXTURE[(zone & 15) * 4 + (wealth & 3)]
     return 0x08000000 + n * 0x00100000 if n else 0
-
-
-def lot_to_world(ox: float, oz: float, rot: int, flipped: bool) -> Tuple[float, float]:
-    """T21 lot coordinates -> metres inside the tile (x east, z south)."""
-    x, z = ((16 - ox, 16 - oz), (oz, 16 - ox), (ox, oz), (16 - oz, ox))[rot & 3]
-    return (16 - x, z) if flipped else (x, z)
-
-
-def world_to_lot(x: float, z: float, rot: int, flipped: bool) -> Tuple[float, float]:
-    if flipped:
-        x = 16 - x
-    return ((16 - x, 16 - z), (16 - z, x), (x, z), (z, 16 - x))[rot & 3]
-
-
-def world_facing(o: int, rot: int, flipped: bool) -> int:
-    return (-(o + rot) if flipped else (o + rot)) & 3
-
-
-def view_rotation(rot: int, flipped: bool) -> int:
-    """Rotation of the unflipped lot frame the editor shows a (rot, flipped) tile in:
-    a flipped tile at R is the mirrored lot frame at -R."""
-    return (-rot if flipped else rot) & 3
 
 
 def view_to_view(px: float, pz: float, from_rot: int, dx: int, dz: int, to_rot: int) -> Tuple[float, float]:
