@@ -649,6 +649,41 @@ def _safe_conversion_file_stem(name):
     return stem[:80] or 'Converted_Building'
 
 
+def _default_plugins_root():
+    return os.path.join(wx.StandardPaths.Get().GetDocumentsDir(), 'SimCity 4', 'Plugins')
+
+
+def _plugins_folder(frame):
+    """The Plugins folder of the user. New files go there, not into the working folder of the app."""
+    return getattr(frame, 'rootFolder', '') or _default_plugins_root()
+
+
+def _ask_t21_copy(parent, virtual_dat, plugins_dir, *, name, src_path, gid, modes):
+    """Show Copy T21, or New T21 for COPY_NEW. Returns (mode, path, iid, name), or None on Cancel."""
+    from .T21ManagerDlg import CopyT21Dlg
+
+    maxis = virtual_dat.maxis_folder
+    tgis = virtual_dat.TGIIndex
+    dlg = CopyT21Dlg(
+        parent,
+        name=name,
+        src_path=src_path,
+        src_protected=bool(src_path) and is_protected_archive(src_path, maxis),
+        plugins_dir=plugins_dir,
+        stem=_safe_conversion_file_stem(name),
+        suggested_iid=allocate_unique_t21_iid(virtual_dat, gid),
+        iid_in_use=lambda iid: (EXEMPLAR_TYPE_ID, gid, iid) in tgis,
+        is_protected=lambda path: is_protected_archive(path, maxis),
+        modes=modes,
+    )
+    try:
+        if dlg.ShowModal() != wx.ID_OK:
+            return None
+        return dlg.mode, dlg.path, dlg.iid, dlg.name
+    finally:
+        dlg.Destroy()
+
+
 def _conversion_tgi_text(tgi):
     return '0x%08X-0x%08X-0x%08X' % tuple(tgi)
 
@@ -5078,32 +5113,17 @@ class NoteBookPanel(wx.Panel):
 
     def copy_t21(self, desc, modes=None):
         """Ask how to copy *desc*, write the copy, and open it. Returns the new descriptor or None."""
-        from .T21ManagerDlg import COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT, CopyT21Dlg
+        from .T21ManagerDlg import COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT
 
-        maxis = self._maxis_folder()
-        gid = desc.tgi[1]
-        tgis = self.virtual_dat.TGIIndex
-        dlg = CopyT21Dlg(
-            self,
-            name=desc.name,
-            src_path=desc.fileName,
-            src_protected=is_protected_archive(desc.fileName, maxis),
-            plugins_dir=getattr(self.parent.parent, 'rootFolder', '') or os.getcwd(),
-            stem=_safe_conversion_file_stem(desc.name),
-            suggested_iid=allocate_unique_t21_iid(self.virtual_dat, gid),
-            iid_in_use=lambda iid: (EXEMPLAR_TYPE_ID, gid, iid) in tgis,
-            is_protected=lambda path: is_protected_archive(path, maxis),
-            modes=modes or (COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE),
-        )
-        try:
-            if dlg.ShowModal() != wx.ID_OK:
-                return None
-            mode, path, iid = dlg.mode, dlg.path, dlg.iid
-        finally:
-            dlg.Destroy()
+        choice = _ask_t21_copy(self, self.virtual_dat, _plugins_folder(self.parent.parent), name=desc.name,
+                               src_path=desc.fileName, gid=desc.tgi[1],
+                               modes=modes or (COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE))
+        if choice is None:
+            return None
+        mode, path, iid, _name = choice
         try:
             entry, _ex = build_t21_copy(mode, desc.entry, self.virtual_dat, path, new_iid=iid,
-                                        append_existing=os.path.exists(path), maxis_folder=maxis)
+                                        append_existing=os.path.exists(path), maxis_folder=self._maxis_folder())
         except Exception as exc:
             logger.exception('Copying T21 %s to %s failed', desc.name, path)
             wx.MessageBox(str(exc), LEXT21CopyFailedTitle, wx.OK | wx.ICON_ERROR, self)
@@ -7002,7 +7022,7 @@ class MainFrame(wx.Frame):
         self.maxisFolder = self.gameFolders[0] if self.gameFolders else ''
         self.maxisPluginsFolder = os.path.join(self.maxisFolder, 'Plugins') if self.maxisFolder else ''
         self.mydocs = wx.StandardPaths.Get().GetDocumentsDir()
-        default_root = os.path.join(self.mydocs, 'SimCity 4', 'Plugins')
+        default_root = _default_plugins_root()
         try:
             self.rootFolder = os.path.normpath(config.load_user_plugins_root(default_root))
         except Exception:
@@ -7475,7 +7495,7 @@ class MainFrame(wx.Frame):
     def new_t21(self, tile_id=None):
         """Ask for a tile, a name and a file, write a new T21 there, and open it in the T21 Editor.
         Returns the editor or None."""
-        from .T21ManagerDlg import COPY_NEW, CopyT21Dlg, pick_network_tile
+        from .T21ManagerDlg import COPY_NEW, pick_network_tile
 
         vdat = self.virtualDAT
         if tile_id is None:
@@ -7483,29 +7503,14 @@ class MainFrame(wx.Frame):
             if tile_id is None:
                 return None
         # Piece LTEXTs are often hover sentences, so they make poor default names.
-        default_name = "T21 0x%08X" % tile_id
-        maxis = vdat.maxis_folder
-        dlg = CopyT21Dlg(
-            self,
-            name=default_name,
-            src_path="",
-            src_protected=False,
-            plugins_dir=getattr(self, 'rootFolder', '') or os.getcwd(),
-            stem=_safe_conversion_file_stem(default_name),
-            suggested_iid=allocate_unique_t21_iid(vdat, T21_GROUP_ID),
-            iid_in_use=lambda iid: (EXEMPLAR_TYPE_ID, T21_GROUP_ID, iid) in vdat.TGIIndex,
-            is_protected=lambda path: is_protected_archive(path, maxis),
-            modes=(COPY_NEW,),
-        )
-        try:
-            if dlg.ShowModal() != wx.ID_OK:
-                return None
-            path, iid, name = dlg.path, dlg.iid, dlg.name
-        finally:
-            dlg.Destroy()
+        choice = _ask_t21_copy(self, vdat, _plugins_folder(self), name="T21 0x%08X" % tile_id, src_path="",
+                               gid=T21_GROUP_ID, modes=(COPY_NEW,))
+        if choice is None:
+            return None
+        _mode, path, iid, name = choice
         try:
             entry, _ex = build_new_t21([tile_id], vdat, path, name=name, new_iid=iid,
-                                       append_existing=os.path.exists(path), maxis_folder=maxis)
+                                       append_existing=os.path.exists(path), maxis_folder=vdat.maxis_folder)
         except Exception as exc:
             logger.exception('Writing a new T21 to %s failed', path)
             wx.MessageBox(str(exc), LEXT21NewTitle, wx.OK | wx.ICON_ERROR, self)

@@ -79,3 +79,37 @@ def test_tile_picker_helper_returns_the_pick_and_destroys_the_dialog(monkeypatch
     assert T21ManagerDlg.pick_network_tile(None, None, 0x4B00) == 0x4B00
     assert T21ManagerDlg.pick_network_tile(None, None) is None
     assert all(p.destroyed for p in made)
+
+
+def test_copy_dialog_falls_back_to_the_plugins_folder(monkeypatch, tmp_path):
+    import os
+
+    import wx
+
+    from sc4pimx import SC4PIMApp, T21ManagerDlg
+
+    monkeypatch.chdir(tmp_path)
+    folder = SC4PIMApp._plugins_folder(SimpleNamespace(rootFolder=""))
+    assert os.path.basename(folder) == "Plugins" and not folder.startswith(str(tmp_path))
+    assert SC4PIMApp._plugins_folder(SimpleNamespace(rootFolder="P")) == "P"
+
+    seen = {}
+
+    class FakeCopy:
+        def __init__(self, parent, **kw):
+            seen.update(kw)
+            self.mode, self.path, self.iid, self.name = kw["modes"][0], "p.dat", 7, kw["name"]
+
+        def ShowModal(self):
+            return wx.ID_OK
+
+        def Destroy(self):
+            seen["destroyed"] = True
+
+    monkeypatch.setattr(T21ManagerDlg, "CopyT21Dlg", FakeCopy)
+    vdat = SimpleNamespace(maxis_folder=None, TGIIndex={(0x6534284A, 0x10, 5): None}, allEntries=[], cohorts=[])
+    monkeypatch.setattr(SC4PIMApp, "allocate_unique_t21_iid", lambda v, gid: 6)
+    choice = SC4PIMApp._ask_t21_copy(None, vdat, "P", name="T21 0x00004B00", src_path="", gid=0x10, modes=("new",))
+    assert choice == ("new", "p.dat", 7, "T21 0x00004B00")
+    assert seen["plugins_dir"] == "P" and seen["src_protected"] is False and seen["destroyed"]
+    assert seen["iid_in_use"](5) and not seen["iid_in_use"](6)
