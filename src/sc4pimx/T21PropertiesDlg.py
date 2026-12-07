@@ -11,6 +11,8 @@ import wx.lib.sized_controls as sc
 from . import UITheme
 from .SC4LETools import BitmapFromPIL
 from .SC4T21Data import (
+    DEFAULT_PATTERN,
+    DEFAULT_PATTERN_SIZE,
     FLIP_ANY,
     FLIP_VALUES,
     ZONE_GROUPS,
@@ -46,8 +48,8 @@ class PatternGridControl(wx.Panel):
     def __init__(
         self,
         parent,
-        pattern: Tuple[int, int, int, int] = (0x0F, 0x0F, 0x0F, 0x0F),
-        grid_size: int = 4,
+        pattern: Tuple[int, int, int, int] = DEFAULT_PATTERN,
+        grid_size: int = DEFAULT_PATTERN_SIZE,
         on_change: Optional[Callable[[Tuple[int, int, int, int], int], None]] = None,
     ):
         super().__init__(parent)
