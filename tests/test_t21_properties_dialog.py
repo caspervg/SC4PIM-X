@@ -21,7 +21,7 @@ def _fake_dialog(zones=(), wealths=()):
         zone_checks={z: _ctrl(z in zone_set) for z in range(16)},
         wealth_checks={w: _ctrl(w in wealth_set) for w in range(4)},
         slope_cb=_ctrl(False),
-        pattern_grid=SimpleNamespace(grid_size=4, pattern=(0x0F,) * 4),
+        pattern_panel=SimpleNamespace(grid_size=4, pattern=(0x0F,) * 4),
         min_slope_ctrl=_ctrl(0.0),
         max_slope_ctrl=_ctrl(64.0),
         cfg=SimpleNamespace(has_pattern_size_prop=False),

@@ -126,6 +126,46 @@ class PatternGridControl(wx.Panel):
             self._on_change(self._pattern, self._grid_size)
 
 
+PATTERN_SIZE_CHOICES = ["%d x %d" % (n, n) for n in range(1, 5)]
+
+
+class PatternPanel(wx.Panel):
+    """The pattern size choice above a PatternGridControl."""
+
+    def __init__(
+        self,
+        parent,
+        pattern: Tuple[int, int, int, int] = DEFAULT_PATTERN,
+        grid_size: int = DEFAULT_PATTERN_SIZE,
+        on_change: Optional[Callable[[Tuple[int, int, int, int], int], None]] = None,
+    ):
+        super().__init__(parent)
+        col = wx.BoxSizer(wx.VERTICAL)
+        size_row = wx.BoxSizer(wx.HORIZONTAL)
+        size_row.Add(wx.StaticText(self, label=LEXT21GridSizeLabel), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.size_choice = wx.Choice(self, choices=PATTERN_SIZE_CHOICES)
+        self.size_choice.SetSelection(normalize_pattern_size(grid_size) - 1)
+        self.size_choice.Bind(wx.EVT_CHOICE, lambda _e: self.grid.set_grid_size(self.size_choice.GetSelection() + 1))
+        size_row.Add(self.size_choice, 0)
+        col.Add(size_row, 0, wx.ALL, 4)
+        self.grid = PatternGridControl(self, pattern, grid_size, on_change)
+        col.Add(self.grid, 1, wx.EXPAND | wx.ALL, 2)
+        self.SetSizer(col)
+
+    @property
+    def pattern(self) -> Tuple[int, int, int, int]:
+        return self.grid.pattern
+
+    @property
+    def grid_size(self) -> int:
+        return self.grid.grid_size
+
+    def load(self, pattern: Tuple[int, int, int, int], grid_size: int) -> None:
+        """Show a pattern and its size without calling on_change."""
+        self.size_choice.SetSelection(normalize_pattern_size(grid_size) - 1)
+        self.grid.load(pattern, grid_size)
+
+
 class T21PropertiesDialog(sc.SizedDialog):
     """Modal dialog for the rules that decide where the game places a T21."""
 
@@ -212,20 +252,14 @@ class T21PropertiesDialog(sc.SizedDialog):
 
         pat_box = _group(pane, LEXT21GroupPattern, "0x49D55951, 0xCA81B8D4")
         sb = pat_box.GetStaticBox()
-        size_row = wx.BoxSizer(wx.HORIZONTAL)
-        size_row.Add(wx.StaticText(sb, label=LEXT21GridSizeLabel), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-        self.size_choice = wx.Choice(sb, choices=["1 x 1", "2 x 2", "3 x 3", "4 x 4"])
-        self.size_choice.SetSelection(normalize_pattern_size(self.cfg.pattern_size) - 1)
-        self.size_choice.Bind(wx.EVT_CHOICE, self._on_grid_size_change)
-        size_row.Add(self.size_choice, 0)
-        pat_box.Add(size_row, 0, wx.ALL, 4)
+        self.pattern_panel = PatternPanel(sb, self.cfg.pattern, self.cfg.pattern_size)
         if self.cfg.pattern_size == 0:
-            warn = wx.StaticText(sb, label=LEXT21SizeZeroWarning)
+            warn = wx.StaticText(self.pattern_panel, label=LEXT21SizeZeroWarning)
             warn.SetForegroundColour(wx.Colour(220, 65, 65))
             warn.Wrap(220)
-            pat_box.Add(warn, 0, wx.ALL, 4)
-        self.pattern_grid = PatternGridControl(sb, self.cfg.pattern, self.cfg.pattern_size)
-        pat_box.Add(self.pattern_grid, 1, wx.EXPAND | wx.ALL, 2)
+            # Below the size choice.
+            self.pattern_panel.GetSizer().Insert(1, warn, 0, wx.ALL, 4)
+        pat_box.Add(self.pattern_panel, 1, wx.EXPAND)
         pat_help = wx.StaticText(sb, label=LEXT21PatternGridHelp)
         pat_help.Wrap(220)
         pat_box.Add(pat_help, 0, wx.ALL, 4)
@@ -304,7 +338,7 @@ class T21PropertiesDialog(sc.SizedDialog):
         pane.GetSizer().Add(bot_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
 
         if self.read_only:
-            for ctrl in (self.name_ctrl, self.size_choice, self.pattern_grid, self.slope_cb,
+            for ctrl in (self.name_ctrl, self.pattern_panel, self.slope_cb,
                          *self.tile_buttons, *self.rot_checks, *self.flip_radios.values(),
                          *self.wealth_checks.values(), *self.zone_checks.values(),
                          *(h for h, _zones in self._zone_heads)):
@@ -418,9 +452,6 @@ class T21PropertiesDialog(sc.SizedDialog):
                 wx.CHK_CHECKED if n == len(zones) else wx.CHK_UNCHECKED if n == 0 else wx.CHK_UNDETERMINED
             )
 
-    def _on_grid_size_change(self, _evt) -> None:
-        self.pattern_grid.set_grid_size(self.size_choice.GetSelection() + 1)
-
     def _sync_slope(self) -> None:
         on = self.slope_cb.IsChecked() and not self.read_only
         self.min_slope_ctrl.Enable(on)
@@ -440,13 +471,13 @@ class T21PropertiesDialog(sc.SizedDialog):
     def get_config(self) -> T21Config:
         rot_mask = sum(1 << idx for idx, cb in enumerate(self.rot_checks) if cb.IsChecked())
         flip_val = next((val for val, rb in self.flip_radios.items() if rb.GetValue()), FLIP_ANY)
-        grid_size = self.pattern_grid.grid_size
+        grid_size = self.pattern_panel.grid_size
         name = self.name_ctrl.GetValue().strip()
         return T21Config(
             name=name,
             has_name_prop=bool(name),
             tile_ids=tuple(self._tile_ids) or (0,),
-            pattern=self.pattern_grid.pattern,
+            pattern=self.pattern_panel.pattern,
             has_pattern_prop=True,
             pattern_size=grid_size,
             has_pattern_size_prop=pattern_size_prop_needed(self.cfg, grid_size),

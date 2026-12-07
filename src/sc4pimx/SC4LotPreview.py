@@ -5112,7 +5112,7 @@ class LotEditorWin(wx.Frame):
 
     def _build_t21_panel(self, parent):
         """Side panel of the T21 editor: the neighbouring tiles and the placement pattern."""
-        from .T21PropertiesDlg import PatternGridControl
+        from .T21PropertiesDlg import PatternPanel
 
         panel = wx.Panel(parent)
         col = wx.BoxSizer(wx.VERTICAL)
@@ -5183,16 +5183,8 @@ class LotEditorWin(wx.Frame):
 
         pat_box = wx.StaticBoxSizer(wx.VERTICAL, panel, LEXT21GroupPattern)
         sb = pat_box.GetStaticBox()
-        size_row = wx.BoxSizer(wx.HORIZONTAL)
-        size_row.Add(wx.StaticText(sb, label=LEXT21GridSizeLabel), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-        self._t21_size_choice = wx.Choice(sb, choices=["1 x 1", "2 x 2", "3 x 3", "4 x 4"])
-        self._t21_size_choice.Bind(
-            wx.EVT_CHOICE, lambda _e: self._t21_pattern_grid.set_grid_size(self._t21_size_choice.GetSelection() + 1)
-        )
-        size_row.Add(self._t21_size_choice, 0)
-        pat_box.Add(size_row, 0, wx.ALL, 4)
-        self._t21_pattern_grid = PatternGridControl(sb, on_change=self._on_t21_pattern_change)
-        pat_box.Add(self._t21_pattern_grid, 0, wx.ALL, 2)
+        self._t21_pattern_panel = PatternPanel(sb, on_change=self._on_t21_pattern_change)
+        pat_box.Add(self._t21_pattern_panel, 0)
         sb.SetToolTip(LEXT21PatternGridHelp)
         col.Add(pat_box, 0, wx.EXPAND)
 
@@ -5550,10 +5542,8 @@ class LotEditorWin(wx.Frame):
         rul0 = self._t21_rules()[0] if self._t21_sim and current is not None else None
         self._t21_ring_btn.Enable(bool(self._t21_sim and rul0 and next_in_ring(rul0, current) is not None))
         read_only = self._t21_is_read_only()
-        self._t21_size_choice.SetSelection(normalize_pattern_size(cfg.pattern_size) - 1)
-        self._t21_size_choice.Enable(not read_only)
-        self._t21_pattern_grid.load(cfg.pattern, cfg.pattern_size)
-        self._t21_pattern_grid.Enable(not read_only)
+        self._t21_pattern_panel.load(cfg.pattern, cfg.pattern_size)
+        self._t21_pattern_panel.Enable(not read_only)
         self._t21_sim_lbl.SetLabel(self._t21_sim_text)
         self._t21_sim_lbl.SetToolTip(self._t21_sim_text)
         self.t21Panel.Layout()
