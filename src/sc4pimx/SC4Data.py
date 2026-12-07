@@ -787,7 +787,7 @@ def _rkt_model(prop, data, virtualDAT):
         ids = data[2:] + (0,) * 20
         what = SC4Model(data[1], data[2], virtualDAT, [[ids[z * 4 + slot] for slot in _VIEW_SLOTS] for z in range(5)])
     else:
-        what = SC4Model1MeshPerZoom(data[0], data[1], data[2:7], virtualDAT)
+        what = SC4Model1MeshPerZoom(data[1], data[2:7], virtualDAT)
     if not what.is_valid:
         return None
     models = virtualDAT.otherModels if prop in (RKT0, RKT3) else virtualDAT.standardModels
@@ -897,7 +897,7 @@ class ResourceViewer():
 
 class SC4Model1MeshPerZoom():
 
-    def __init__(self, TID, GID, IIDs, virtualDAT):
+    def __init__(self, GID, IIDs, virtualDAT):
         self.name = '0x%08X-0x%08X' % (GID, IIDs[0])
         self.GID = GID
         self.IID = IIDs[0]
