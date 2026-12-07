@@ -20,6 +20,7 @@ from .SC4T21Data import (
     T21Config,
     allowed_rotations,
     apply_t21_config,
+    edited_pattern_size,
     normalize_pattern,
     normalize_pattern_size,
     parse_t21_config,
@@ -471,7 +472,7 @@ class T21PropertiesDialog(sc.SizedDialog):
     def get_config(self) -> T21Config:
         rot_mask = sum(1 << idx for idx, cb in enumerate(self.rot_checks) if cb.IsChecked())
         flip_val = next((val for val, rb in self.flip_radios.items() if rb.GetValue()), FLIP_ANY)
-        grid_size = self.pattern_panel.grid_size
+        grid_size = edited_pattern_size(self.cfg, self.pattern_panel.grid_size)
         name = self.name_ctrl.GetValue().strip()
         return T21Config(
             name=name,

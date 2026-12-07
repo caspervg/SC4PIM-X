@@ -1122,6 +1122,7 @@ LEXT21LimitSlope = "Only on slopes between:"
 LEXT21SlopeMin = "Min:"
 LEXT21SlopeMax = "Max:"
 LEXT21NeverAppearsMsg = "The game will not show this T21:\n%s\n\nDo you want to keep these settings?"
+LEXT21ProblemSizeLarge = "pattern size larger than 4 does not work"
 
 [lists]
 # Order must match SC4IconMakerDlg.ICON_STYLES.

@@ -35,6 +35,7 @@ from .SC4T21Data import (
     allowed_rotations,
     apply_t21_config,
     complement_pattern,
+    edited_pattern_size,
     flip_lot_object_values,
     normalize_pattern_size,
     parse_t21_config,
@@ -737,6 +738,7 @@ class T21EditorMixin:
 
     def _on_t21_pattern_change(self, pattern, size):
         cfg = self._t21_cfg
+        size = edited_pattern_size(cfg, size)
         self._t21_write_config(dataclasses.replace(
             cfg, pattern=pattern, has_pattern_prop=True, pattern_size=size,
             has_pattern_size_prop=pattern_size_prop_needed(cfg, size),

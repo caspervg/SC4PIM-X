@@ -24,7 +24,7 @@ def _fake_dialog(zones=(), wealths=()):
         pattern_panel=SimpleNamespace(grid_size=4, pattern=(0x0F,) * 4),
         min_slope_ctrl=_ctrl(0.0),
         max_slope_ctrl=_ctrl(64.0),
-        cfg=SimpleNamespace(has_pattern_size_prop=False),
+        cfg=SimpleNamespace(has_pattern_size_prop=False, pattern_size=4),
     )
 
 

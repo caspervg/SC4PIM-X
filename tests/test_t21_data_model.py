@@ -370,3 +370,21 @@ def test_the_pattern_size_property_is_kept_or_needed():
     assert not pattern_size_prop_needed(T21Config(has_pattern_size_prop=False), 4)
     assert pattern_size_prop_needed(T21Config(has_pattern_size_prop=False), 2)
     assert pattern_size_prop_needed(T21Config(has_pattern_size_prop=True), 4)
+
+
+def test_a_pattern_size_larger_than_4_is_kept_and_flagged():
+    from sc4pimx.SC4T21Data import PROBLEM_SIZE_LARGE, edited_pattern_size, t21_problems
+
+    vdat = make_vdat()
+    entry, ex = _make_exemplar(vdat, [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_NETWORK_TILE_ID, [0x4B00]),
+                                      (PROP_PATTERN_SIZE, [6]), (PROP_ZONES, [1]), (PROP_WEALTH, [1])])
+    cfg = parse_t21_config(ex)
+    assert cfg.pattern_size == 6
+    assert t21_problems(cfg) == [PROBLEM_SIZE_LARGE]
+    # The grid shows 4 for size 6. Without a change of the grid size, a save keeps 6.
+    assert edited_pattern_size(cfg, 4) == 6
+    assert edited_pattern_size(cfg, 3) == 3
+    apply_t21_config(ex, cfg, vdat.properties)
+    ex.Maj()
+    entry.content = ex.BinaryRep()
+    assert parse_t21_config(SC4Exemplar(entry, vdat)).pattern_size == 6

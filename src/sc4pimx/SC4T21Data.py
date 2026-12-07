@@ -358,8 +358,8 @@ def parse_t21_config(exemplar) -> T21Config:
 
     raw_size = exemplar.GetProp(PROP_PATTERN_SIZE)
     has_size = raw_size is not None and len(raw_size) > 0
-    # Kept as 0 so it can be flagged: the game divides by it.
-    pattern_size = 0 if has_size and int(raw_size[0]) == 0 else normalize_pattern_size(raw_size)
+    # Kept as it is, also 0 or larger than 4, so t21_problems can flag it and a save keeps it.
+    pattern_size = int(raw_size[0]) if has_size else DEFAULT_PATTERN_SIZE
 
     raw_rot = exemplar.GetProp(PROP_ROTATIONS)
     rotations = (int(raw_rot[0]) & 0x0F) if (raw_rot is not None and len(raw_rot) > 0) else ALL_ROTATIONS
@@ -396,6 +396,14 @@ def parse_t21_config(exemplar) -> T21Config:
     )
 
 
+def edited_pattern_size(cfg: T21Config, shown: int) -> int:
+    """The pattern size to write when the pattern grid of *cfg* has the size *shown*.
+    The grid cannot show a size larger than 4, so that size stays until the user changes the grid size."""
+    if cfg.pattern_size > MAX_PATTERN_SIZE and shown == normalize_pattern_size(cfg.pattern_size):
+        return cfg.pattern_size
+    return shown
+
+
 def pattern_size_prop_needed(cfg: T21Config, size: int) -> bool:
     """True when a T21 with the rules *cfg* and the pattern size *size* has the pattern size property.
     A size other than 4 needs it, and a T21 that has it keeps it."""
@@ -417,9 +425,7 @@ def apply_t21_config(exemplar, cfg: T21Config, properties_def: dict) -> None:
 
     if pattern_size_prop_needed(cfg, cfg.pattern_size):
         if PROP_PATTERN_SIZE in properties_def:
-            exemplar.AddTextProp(
-                CreateAProp(properties_def[PROP_PATTERN_SIZE], [normalize_pattern_size(cfg.pattern_size)])
-            )
+            exemplar.AddTextProp(CreateAProp(properties_def[PROP_PATTERN_SIZE], [int(cfg.pattern_size) & 0xFF]))
     else:
         exemplar.RemoveProp(PROP_PATTERN_SIZE)
 
@@ -698,6 +704,7 @@ class TileConflictReport:
 # Codes of t21_problems. SC4T21Labels.problem_text gives the text.
 PROBLEM_TILE_ZERO = "tile_zero"
 PROBLEM_SIZE_ZERO = "size_zero"
+PROBLEM_SIZE_LARGE = "size_large"
 PROBLEM_SHADOWED = "shadowed"
 PROBLEM_NO_ZONES = "no_zones"
 PROBLEM_NO_WEALTHS = "no_wealths"
@@ -715,6 +722,8 @@ def t21_problems(d) -> List[str]:
         out.append(PROBLEM_TILE_ZERO)
     if d.pattern_size == 0:
         out.append(PROBLEM_SIZE_ZERO)
+    elif d.pattern_size > MAX_PATTERN_SIZE:
+        out.append(PROBLEM_SIZE_LARGE)
     if getattr(d, "is_shadowed", False):
         out.append(PROBLEM_SHADOWED)
     if not d.zones:

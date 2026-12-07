@@ -63,7 +63,8 @@ rule:
 
 A pattern size of `0` crashes the game. The game divides by this value. SC4PIM-X shows an error
 for this size, and asks to set it to `4` when you save. A size larger than `4` does not work
-correctly, because the pattern has only four bytes.
+correctly, because the pattern has only four bytes. SC4PIM-X shows an error for this size, and
+keeps it until you change the size.
 
 ## Zone of a Tile
 
