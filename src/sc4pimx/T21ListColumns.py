@@ -2,19 +2,18 @@
 
 import wx
 
-from .SC4T21Data import ALL_WEALTHS, T21Desc, allowed_rotations, t21_problems
-from .SC4T21Labels import RULE_KEYS, rule_text, wealth_label, zone_code
+from .SC4T21Data import ALL_WEALTHS, T21Desc, t21_problems
+from .SC4T21Labels import rule_text, wealth_label, zone_code
 from .translation import *  # noqa: F401,F403
 
-T21_RULE_COLUMNS = (*RULE_KEYS, 'props')
+# The rule columns of the T21 layout. Few columns, so that the list scrolls fast with NAM.
+T21_RULE_COLUMNS = ('zones', 'wealth')
 # Above this many values, a column filter list is too long to use. The search box is better there.
 COLUMN_FILTER_MAX_VALUES = 60
 
 
 def t21_column_tokens(desc, key):
     """The values of a T21 rule column. A row can have several, for example one per zone."""
-    if key == 'rot':
-        return {str(r) for r in allowed_rotations(desc.rotations)}
     if key == 'zones':
         return {zone_code(z) for z in desc.zones}
     if key == 'wealth':
@@ -23,9 +22,7 @@ def t21_column_tokens(desc, key):
 
 
 def t21_column_text(desc, key):
-    if key == 'props':
-        return str(desc.prop_count)
-    return rule_text(desc, key) if key in RULE_KEYS else ''
+    return rule_text(desc, key) if key in T21_RULE_COLUMNS else ''
 
 
 def column_token_sort_key(key, token):
@@ -35,8 +32,6 @@ def column_token_sort_key(key, token):
         names = [wealth_label(w) for w in ALL_WEALTHS]
         if token in names:
             return (0, names.index(token), '')
-    if key in ('props', 'size') and token[:1].isdigit():
-        return (0, int(token.split('x')[0]), '')
     return (1, 0, token.casefold())
 
 
@@ -91,7 +86,7 @@ class ColumnFilterMixin:
     column_labels and scope_filter, and has _column_value and _refilter."""
 
     def _column_tokens(self, data, key):
-        if key in ('rot', 'zones', 'wealth') and isinstance(data, T21Desc):
+        if key in T21_RULE_COLUMNS and isinstance(data, T21Desc):
             return t21_column_tokens(data, key)
         return {self._column_value(data, key)}
 

@@ -973,12 +973,8 @@ LEXT21BadgePlugin = "Plugin"
 LEXT21BadgeOverride = "Override"
 LEXT21BadgeShadowed = "Shadowed"
 LEXT21ColTileId = "Tile ID"
-LEXT21ColRot = "Rot"
-LEXT21ColFlip = "Flip"
 LEXT21ColZones = "Zones"
 LEXT21ColWealth = "Wealth"
-LEXT21ColSize = "Size"
-LEXT21ColProps = "Props"
 LEXT21FlipShort = ["Any", "Flipped", "Unflipped"]
 LEXT21ColumnAll = "All"
 # Short zone names for the T21 list, by zone value 0x00..0x0F. L, M, H: low, medium, high density.

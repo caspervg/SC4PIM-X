@@ -2919,8 +2919,6 @@ class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthM
                 return format_tile_ids(getattr(data, 'tile_ids', ()))
             if key in T21_RULE_COLUMNS:
                 return t21_column_text(data, key) if isinstance(data, T21Desc) else ''
-            if key == 'status':
-                return status_label(data) if isinstance(data, T21Desc) else ''
             if key == 'tgi':
                 tgi = data.tgi
                 return '%08X-%08X-%08X' % (tgi[0], tgi[1], tgi[2])
@@ -2964,8 +2962,6 @@ class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthM
                     return data.entry.dateUpdated
                 except Exception:
                     return 0
-            if key in ('props', 'size') and isinstance(data, T21Desc):
-                return '%010d' % (data.prop_count if key == 'props' else data.pattern_size)
             return self._column_value(data, key).upper()
 
         try:

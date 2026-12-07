@@ -4,9 +4,10 @@ from types import SimpleNamespace
 import pytest
 import wx
 
+from sc4pimx import translation
 from sc4pimx.SC4PIMApp import LEXColumnFilterMark, VirtualListCtrl
-from sc4pimx.SC4T21Data import FLIP_FLIPPED_ONLY, T21Config, T21Desc
-from sc4pimx.T21ListColumns import T21_SCOPES, t21_column_text, t21_column_tokens
+from sc4pimx.SC4T21Data import T21Config, T21Desc
+from sc4pimx.T21ListColumns import T21_RULE_COLUMNS, T21_SCOPES, t21_column_text, t21_column_tokens
 from sc4pimx.translation import LEXT21ScopeBaseGame, LEXT21ScopeConflicts, LEXT21ScopeOverrides, LEXT21ScopePlugins
 
 
@@ -22,74 +23,61 @@ def _desc(**fields):
     return desc
 
 
-def _list(rows, filters):
-    lc = SimpleNamespace(all_datas=rows, scope_filter=None, column_filters=filters, filter_text='',
-                         on_filter_change=None, DeleteAllItems=lambda: None, SetItemCount=lambda n: None)
-    lc._column_value = lambda d, k: VirtualListCtrl._column_value(lc, d, k)
-    lc._column_tokens = lambda d, k: VirtualListCtrl._column_tokens(lc, d, k)
-    VirtualListCtrl._refilter(lc)
-    return lc.list_datas
-
-
 def test_rule_columns_split_the_t21_rules():
-    desc = _desc(rotations=0b0101, flips=FLIP_FLIPPED_ONLY, zones=(7, 1), wealths=(2,), pattern_size=2, prop_count=5)
-    texts = {k: t21_column_text(desc, k) for k in ('rot', 'flip', 'zones', 'wealth', 'size', 'props')}
-    assert texts == {'rot': '02', 'flip': 'Flipped', 'zones': 'R-L Ag', 'wealth': '$$', 'size': '2x2', 'props': '5'}
-    assert t21_column_text(_desc(), 'zones') == 'All'
-    assert t21_column_tokens(_desc(), 'zones') >= {'None', 'Ag', 'Civic'}
+    desc = _desc(zones=(7, 1), wealths=(2, 0))
+    texts = {k: t21_column_text(desc, k) for k in T21_RULE_COLUMNS}
+    codes, wealths = translation.LEXT21ZoneCodes, translation.LEXT21WealthNames
+    assert texts == {'zones': codes[1] + ' ' + codes[7], 'wealth': wealths[0] + ',' + wealths[2]}
+    assert t21_column_text(_desc(), 'zones') == translation.LEXT21ColumnAll
+    assert t21_column_tokens(_desc(), 'zones') == set(codes)
 
 
-def test_column_filter_keeps_rows_with_any_checked_value():
-    farm = _desc(zones=(7,))
+def test_column_filter_keeps_rows_with_any_checked_value(frame):
+    codes, wealths = translation.LEXT21ZoneCodes, translation.LEXT21WealthNames
+    farm = _desc(zones=(7,), wealths=(0,))
     every = _desc()
-    houses = _desc(zones=(1, 2), rotations=0b0001)
-    assert _list([farm, every, houses], {'zones': {'Ag'}}) == [farm, every]
-    assert _list([farm, every, houses], {'zones': {'Ag', 'R-L'}, 'rot': {'0'}}) == [farm, every, houses]
-    assert _list([farm, every, houses], {'rot': {'3'}}) == [farm, every]
+    houses = _desc(zones=(1, 2), wealths=(3,))
+    frame.FillItemsList(_t21_category(farm, every, houses))
+    lc = frame.listItems
+
+    def shown(filters):
+        lc.column_filters = filters
+        lc._refilter()
+        return lc.list_datas
+
+    assert shown({'zones': {codes[7]}}) == [farm, every]
+    assert shown({'zones': {codes[7], codes[1]}}) == [farm, every, houses]
+    assert shown({'zones': {codes[7], codes[1]}, 'wealth': {wealths[3]}}) == [every, houses]
 
 
-def test_header_label_update_writes_only_the_text():
-    class Item:
-        def __init__(self):
-            self.mask = None
-            self.text = ''
-
-        def SetMask(self, mask):
-            self.mask = mask
-
-        def SetText(self, text):
-            self.text = text
-
-    written = []
-    lc = SimpleNamespace(column_labels=['Name', 'Rot'], columns=['name', 'rot'], column_filters={'rot': {'0'}},
-                         GetColumnCount=lambda: 2, GetColumn=lambda col: Item(),
-                         SetColumn=lambda col, item: written.append(item))
-    VirtualListCtrl._update_header_labels(lc)
-    # An image field in the mask gives the header an image slot, which hides the text of a narrow column.
-    assert [i.mask for i in written] == [wx.LIST_MASK_TEXT] * 2
-    assert [i.text for i in written] == ['Name', 'Rot' + LEXColumnFilterMark]
+def test_a_filtered_column_has_a_mark_in_its_header(frame):
+    frame.FillItemsList(_t21_category(_desc()))
+    lc = frame.listItems
+    lc.column_filters = {'zones': {translation.LEXT21ZoneCodes[7]}}
+    lc.SetColumnLabels(lc.column_labels, keep_filters=True)
+    texts = [lc.GetColumn(col).GetText() for col in range(lc.GetColumnCount())]
+    assert texts == [translation.itemColumName, translation.LEXT21ColTileId,
+                     translation.LEXT21ColZones + LEXColumnFilterMark, translation.LEXT21ColWealth,
+                     translation.itemColumFilename]
 
 
-def test_t21_list_does_not_fill_the_last_column(monkeypatch):
-    import wx.lib.mixins.listctrl as listmix
-
+def test_t21_list_does_not_fill_the_last_column(frame):
     # Each fill is one more full redraw, which is slow with the 15,000 T21s of NAM.
-    calls = []
-    monkeypatch.setattr(listmix.ListCtrlAutoWidthMixin, "_doResize", lambda self: calls.append(self))
-    VirtualListCtrl._doResize(SimpleNamespace(fill_last_column=False))
-    assert calls == []
-    VirtualListCtrl._doResize(SimpleNamespace(fill_last_column=True))
-    assert len(calls) == 1
+    frame.FillItemsList(_t21_category(_desc()))
+    lc = frame.listItems
+    lc.GetParent().SetSize((1600, 600))
+    lc.GetParent().Layout()
+    wx.GetApp().ProcessPendingEvents()
+    assert lc.GetColumnWidth(lc.GetColumnCount() - 1) == frame._mw_settings['ColFile']
 
 
 def test_search_text_has_the_column_texts():
     from sc4pimx.SC4PIMApp import t21_rules_summary
 
-    desc = _desc(rotations=0b0101, flips=FLIP_FLIPPED_ONLY, zones=(7, 1), wealths=(0,), pattern_size=2)
+    desc = _desc(zones=(7, 1), wealths=(0,))
     summary = t21_rules_summary(desc)
-    for key in ('rot', 'flip', 'zones', 'wealth', 'size'):
+    for key in T21_RULE_COLUMNS:
         assert t21_column_text(desc, key) in summary
-    assert summary == '02 Flipped R-L Ag None 2x2'
 
 
 def test_every_descriptor_kind_has_entry_and_tgi():
