@@ -79,3 +79,53 @@ def test_the_editor_of_a_new_lot_saves_the_tab_of_the_new_lot(monkeypatch):
 
     assert saved == [None]
     assert new_page.lotEditorWin is editor
+
+
+class _PropertiesDlg:
+    changed = True
+
+    def __init__(self, *_args, **_kwargs):
+        pass
+
+    def ShowModal(self):
+        import wx
+
+        return wx.ID_OK
+
+    def apply_to_exemplar(self):
+        return self.changed
+
+    def Destroy(self):
+        pass
+
+
+def _t21_tab(monkeypatch):
+    from sc4pimx import SC4PIMApp as App
+    from sc4pimx import T21PropertiesDlg
+
+    monkeypatch.setattr(T21PropertiesDlg, "T21PropertiesDialog", _PropertiesDlg)
+    monkeypatch.setattr(App, "is_base_game_entry", lambda *a: False)
+    titles, dirty = {}, []
+    nb = SimpleNamespace(currentPage=0, SetPageText=titles.__setitem__,
+                         parent=SimpleNamespace(listItems=SimpleNamespace(Refresh=lambda: None)))
+    page = SimpleNamespace(
+        parent=nb, is_shadowed_copy=False, virtual_dat=None, lotEditorWin=None,
+        exemplar=SimpleNamespace(IsT21=lambda: True, entry=None),
+        descriptor=SimpleNamespace(name="Old"), _maxis_folder=lambda: "",
+        _safe_exemplar_name=lambda: "New", listProperties=SimpleNamespace(DeleteAllItems=lambda: None),
+        FillTheList=lambda: None, MarkDirty=lambda: dirty.append(True),
+    )
+    page._show_name_in_tab = lambda: App.NoteBookPanel._show_name_in_tab(page)
+    nb.FindPage = lambda p: 2 if p is page else -1
+    return page, titles, dirty
+
+
+def test_t21_properties_rename_their_own_tab_not_the_selected_tab(monkeypatch):
+    from sc4pimx import SC4PIMApp as App
+
+    page, titles, dirty = _t21_tab(monkeypatch)
+
+    App.NoteBookPanel.OnEditT21Properties(page, None)
+
+    assert titles == {2: "New"}
+    assert dirty == [True]

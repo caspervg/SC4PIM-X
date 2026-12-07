@@ -3194,6 +3194,12 @@ class NoteBookPanel(wx.Panel):
     def _safe_exemplar_name(self):
         return t21_display_name(self.exemplar, self.exemplar.entry)
 
+    def _show_name_in_tab(self):
+        # Not currentPage: the T21 Editor or a tab close can act on a tab that is not selected.
+        index = self.parent.FindPage(self)
+        if index != wx.NOT_FOUND:
+            self.parent.SetPageText(index, self.descriptor.name)
+
     def UndoInCaseModified(self):
         instance_id = self.exemplar.entry.tgi[2]
         tex_entry = VirtualDat.this.getEntry(2238569388, 1782082854, instance_id)
@@ -3206,7 +3212,7 @@ class NoteBookPanel(wx.Panel):
                 self.virtual_dat.RefreshT21Descriptor(self.descriptor, self.exemplar)
             else:
                 self.parent.parent.tree.Recategorize(self.descriptor)
-            self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
+            self._show_name_in_tab()
             self.parent.parent.listItems.Refresh()
             self.listProperties.DeleteAllItems()
             self.FillTheList()
@@ -3779,7 +3785,7 @@ class NoteBookPanel(wx.Panel):
         self.descriptor.name = self._safe_exemplar_name()
         if isinstance(self.descriptor, T21Desc):
             self.virtual_dat.RefreshT21Descriptor(self.descriptor, self.exemplar)
-        self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
+        self._show_name_in_tab()
         self.parent.parent.listItems.Refresh()
         self.listProperties.DeleteAllItems()
         self.FillTheList()
@@ -4938,7 +4944,7 @@ class NoteBookPanel(wx.Panel):
                     self.descriptor.name = self._safe_exemplar_name()
                     if isinstance(self.descriptor, T21Desc):
                         self.virtual_dat.RefreshT21Descriptor(self.descriptor, self.exemplar)
-                    self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
+                    self._show_name_in_tab()
                     self.listProperties.DeleteAllItems()
                     self.FillTheList()
                     self.MarkDirty()
