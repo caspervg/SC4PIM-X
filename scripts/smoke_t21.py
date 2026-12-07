@@ -166,8 +166,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
     state = {"started": False}
 
     def exercise_editor(page, desc):
-        page.OnOpenT21Editor(None)
-        le = page.lotEditorWin
+        le = frame.nb.open_t21_editor(desc, frame.virtualDAT)
         _pump(app, 300)
         assert le.is_t21, "editor did not enter T21 mode"
         for sim in (False, True):
@@ -292,10 +291,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
 
     def edit_pattern(new_desc):
         # The side panel pattern grid writes straight into a writable T21.
-        frame.nb.AddNewDesc(new_desc, frame.virtualDAT, False)
-        page = frame.nb.GetPage(frame.nb.GetSelection())
-        page.OnOpenT21Editor(None)
-        le = page.lotEditorWin
+        le = frame.nb.open_t21_editor(new_desc, frame.virtualDAT)
         _pump(app, 200)
         le._on_t21_pattern_change((0x01, 0, 0, 0), 2)
         got = tuple(le.exemplar.GetProp(T.PROP_PATTERN))[:1], le.exemplar.GetProp(T.PROP_PATTERN_SIZE)

@@ -103,6 +103,7 @@ _GROWABLE_LOT_RCI_CATEGORY = 0xAC8FBB73
 # Safety cap on animated-prop GIF length (frames). Vanilla ATCs sit well under
 # this; the cap just bounds file size/time for a pathological frame count.
 _ATC_GIF_MAX_FRAMES = 120
+T21_EDITOR_SIZE = (960, 820)
 _LOT_CONFIG_BUILDING_TYPE = 0
 _LOT_CONFIG_TRANSIT_SWITCH_TYPE = 7
 _LOT_EXEMPLAR_GROUP = 0xA8FBD372
@@ -5059,13 +5060,8 @@ class NoteBookPanel(wx.Panel):
         self.bSave.Enable(True)
 
     def OnOpenT21Editor(self, event):
-        if not self.exemplar.IsT21():
-            return
-        frame = LotEditorWin(self, -1, LEXT21EditorTitle + ' - ' + self.descriptor.name, size=(960, 820))
-        frame.descPage = self
-        frame.Display(self.exemplar, self.virtual_dat)
-        frame.Show()
-        self.lotEditorWin = frame
+        if self.exemplar.IsT21():
+            self.parent.open_t21_editor(self.descriptor, self.virtual_dat)
 
     def OnEditT21Properties(self, event):
         if not self.exemplar.IsT21():
@@ -5092,14 +5088,7 @@ class NoteBookPanel(wx.Panel):
             dlg.Destroy()
 
     def _open_t21_desc_from_inspector(self, desc):
-        self.parent.AddNewDesc(desc, self.virtual_dat, False)
-        page = self.parent.GetPage(self.parent.GetSelection())
-        frame = LotEditorWin(page, -1, LEXT21EditorTitle + ' - ' + desc.name, size=(960, 820))
-        frame.descPage = page
-        frame.Display(desc.exemplar, self.virtual_dat)
-        frame.Show()
-        page.lotEditorWin = frame
-        return frame
+        return self.parent.open_t21_editor(desc, self.virtual_dat)
 
     def _publish_new_t21_entry(self, entry, is_override=False):
         return publish_new_t21_entry(self.parent, self.virtual_dat, entry, is_override)
@@ -6098,6 +6087,18 @@ class SC4NoteBook(wx.Notebook):
             self.SetPageText(index, title)
             return True
         return False
+
+    def open_t21_editor(self, descriptor, virtualDAT):
+        """Show *descriptor* in a tab and open the T21 Editor of that tab. Returns the editor."""
+        page = self.GetCurrentPage()
+        if page is None or page.descriptor is not descriptor:
+            page = self.AddNewDesc(descriptor, virtualDAT, False)
+        frame = LotEditorWin(page, -1, LEXT21EditorTitle + ' - ' + page.descriptor.name, size=T21_EDITOR_SIZE)
+        frame.descPage = page
+        frame.Display(page.exemplar, page.virtual_dat)
+        frame.Show()
+        page.lotEditorWin = frame
+        return frame
 
     def AddNewDesc(self, descriptor, virtualDAT, bAdd):
         try:
@@ -7508,22 +7509,13 @@ class MainFrame(wx.Frame):
             logger.exception('Writing a new T21 to %s failed', path)
             wx.MessageBox(str(exc), LEXT21NewTitle, wx.OK | wx.ICON_ERROR, self)
             return None
-        publish_new_t21_entry(self.nb, vdat, entry)
-        page = self.nb.GetPage(self.nb.GetSelection())
-        page.OnOpenT21Editor(None)
-        return page.lotEditorWin
+        return self.nb.open_t21_editor(publish_new_t21_entry(self.nb, vdat, entry), vdat)
 
     def OnOpenT21ConflictInspector(self, _event):
         from .T21ManagerDlg import ConflictInspectorDlg
 
         def _open_desc(desc):
-            self.nb.AddNewDesc(desc, self.virtualDAT, False)
-            page = self.nb.GetPage(self.nb.GetSelection())
-            frame = LotEditorWin(page, -1, LEXT21EditorTitle + ' - ' + desc.name, size=(960, 820))
-            frame.descPage = page
-            frame.Display(desc.exemplar, self.virtualDAT)
-            frame.Show()
-            page.lotEditorWin = frame
+            self.nb.open_t21_editor(desc, self.virtualDAT)
 
         def _copy(desc):
             page = self.nb.AddNewDesc(desc, self.virtualDAT, False)

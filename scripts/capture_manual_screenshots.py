@@ -266,10 +266,8 @@ def _t21(vdat, iid: int):
 
 
 def _open_t21_editor(frame, vdat, desc, app):
-    frame.nb.AddNewDesc(desc, vdat, False)
-    page = frame.nb.GetPage(frame.nb.GetSelection())
-    page.OnOpenT21Editor(None)
-    le = page.lotEditorWin
+    le = frame.nb.open_t21_editor(desc, vdat)
+    page = le.descPage
     le.SetSize((1480, 860))
     le.SetPosition((20, 20))
     _pump(app, 600)
