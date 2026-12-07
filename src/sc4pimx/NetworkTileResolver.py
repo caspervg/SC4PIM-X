@@ -57,7 +57,6 @@ class NetworkTileAsset:
     fsh_entries: Dict[Tuple[int, int], object] = field(default_factory=dict)  # (var, zoom) -> SC4Entry
     available_variations: Tuple[int, ...] = ()
     tile_exemplar_entry: Optional[object] = None
-    s3d_tgi: Optional[Tuple[int, int, int]] = None
     # (RKT property, values) the game draws the tile model from
     s3d_rkt: Optional[Tuple[int, Tuple[int, ...]]] = None
     sc4path_info: Dict[str, object] = field(default_factory=dict)
@@ -290,11 +289,7 @@ class NetworkTileResolver:
         fsh_entries, avail_vars = self._collect_fsh(tid, s3d_rkt is not None)
 
         # The game draws a model only for a tile whose AutoTileBase exemplar has an RKT, else the FSH quad.
-        s3d_tgi = None
         if s3d_rkt is not None:
-            s3d_tgi = tuple(int(v) for v in (s3d_rkt[1][5:8] if s3d_rkt[0] == RKT4 else s3d_rkt[1][:3]))
-
-        if s3d_tgi is not None:
             kind = "s3d"
         elif fsh_entries:
             kind = "fsh"
@@ -307,10 +302,6 @@ class NetworkTileResolver:
         elif fsh_entries:
             first_entry = next(iter(fsh_entries.values()))
             source_file = getattr(first_entry, "fileName", "") or ""
-        elif s3d_tgi is not None:
-            s3d_entry = self.virtual_dat.getEntry(*s3d_tgi)
-            if s3d_entry is not None:
-                source_file = getattr(s3d_entry, "fileName", "") or ""
 
         sc4path_info = load_sc4path_info(self.virtual_dat, tid, self._sc4path_by_iid)
         label = "0x%08X" % tid
@@ -323,7 +314,6 @@ class NetworkTileResolver:
             fsh_entries=fsh_entries,
             available_variations=tuple(avail_vars),
             tile_exemplar_entry=tile_ex_entry,
-            s3d_tgi=s3d_tgi,
             s3d_rkt=s3d_rkt,
             sc4path_info=sc4path_info,
             source_file=source_file,
@@ -337,7 +327,8 @@ class NetworkTileResolver:
                     self._asset_cache.popitem(last=False)
         return asset
 
-    def suggest_variation_for_t21(self, asset: NetworkTileAsset, wealths: Tuple[int, ...]) -> int:
+    @staticmethod
+    def suggest_variation_for_t21(asset: NetworkTileAsset, wealths: Tuple[int, ...]) -> int:
         """Suggest wealth/zone FSH variation (0..7) matching a T21's wealth list."""
         for w in (3, 2, 1):
             if w in wealths and w in asset.available_variations:
