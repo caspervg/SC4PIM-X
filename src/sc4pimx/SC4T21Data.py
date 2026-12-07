@@ -1072,3 +1072,31 @@ def build_cancellation_t21(
         out_path, [entry], virtual_dat, append_existing=append_existing, maxis_folder=maxis_folder
     )
     return entry, ex
+
+
+# Copy T21 modes.
+COPY_OVERRIDE = "override"
+COPY_VARIANT = "variant"
+COPY_REMOVE = "remove"
+COPY_COMPLEMENT = "complement"
+COPY_NEW = "new"  # not a copy: a T21 without lot objects for one tile
+NEW_ID_MODES = (COPY_VARIANT, COPY_COMPLEMENT, COPY_NEW)
+SAME_ID_MODES = (COPY_OVERRIDE, COPY_REMOVE)
+
+
+def build_t21_copy(
+    mode: str, src_entry: SC4Entry, virtual_dat, out_path: str, *, new_iid: Optional[int] = None, **kwargs
+) -> Tuple[SC4Entry, SC4Exemplar]:
+    """Write the copy of *src_entry* that *mode* asks for. *kwargs* go to the builder.
+    Raises ValueError for a mode that is not a copy."""
+    builders = {
+        COPY_OVERRIDE: build_override_t21,
+        COPY_REMOVE: build_cancellation_t21,
+        COPY_VARIANT: build_variant_t21,
+        COPY_COMPLEMENT: build_complementary_t21,
+    }
+    if mode not in builders:
+        raise ValueError(f"Unknown Copy T21 mode: {mode!r}")
+    if mode in NEW_ID_MODES:
+        kwargs["new_iid"] = new_iid
+    return builders[mode](src_entry, virtual_dat, out_path, **kwargs)

@@ -57,16 +57,14 @@ from .SC4MenuScanner import EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP, invalida
 from .SC4T21Data import (
     ALL_WEALTHS,
     PROP_PATTERN_SIZE,
+    SAME_ID_MODES,
     T21_CATEGORY_ID,
     T21_GROUP_ID,
     T21Desc,
     EXEMPLAR_TYPE_ID,
     allocate_unique_t21_iid,
-    build_cancellation_t21,
-    build_complementary_t21,
     build_new_t21,
-    build_override_t21,
-    build_variant_t21,
+    build_t21_copy,
     format_tile_ids,
     allowed_rotations,
     t21_display_name,
@@ -5080,7 +5078,7 @@ class NoteBookPanel(wx.Panel):
 
     def copy_t21(self, desc, modes=None):
         """Ask how to copy *desc*, write the copy, and open it. Returns the new descriptor or None."""
-        from .T21ManagerDlg import COPY_COMPLEMENT, COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT, CopyT21Dlg
+        from .T21ManagerDlg import COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT, CopyT21Dlg
 
         maxis = self._maxis_folder()
         gid = desc.tgi[1]
@@ -5103,21 +5101,14 @@ class NoteBookPanel(wx.Panel):
             mode, path, iid = dlg.mode, dlg.path, dlg.iid
         finally:
             dlg.Destroy()
-        kwargs = dict(append_existing=os.path.exists(path), maxis_folder=maxis)
         try:
-            if mode == COPY_OVERRIDE:
-                entry, _ex = build_override_t21(desc.entry, self.virtual_dat, path, **kwargs)
-            elif mode == COPY_REMOVE:
-                entry, _ex = build_cancellation_t21(desc.entry, self.virtual_dat, path, **kwargs)
-            elif mode == COPY_VARIANT:
-                entry, _ex = build_variant_t21(desc.entry, self.virtual_dat, path, new_iid=iid, **kwargs)
-            else:
-                entry, _ex = build_complementary_t21(desc.entry, self.virtual_dat, path, new_iid=iid, **kwargs)
+            entry, _ex = build_t21_copy(mode, desc.entry, self.virtual_dat, path, new_iid=iid,
+                                        append_existing=os.path.exists(path), maxis_folder=maxis)
         except Exception as exc:
             logger.exception('Copying T21 %s to %s failed', desc.name, path)
             wx.MessageBox(str(exc), LEXT21CopyFailedTitle, wx.OK | wx.ICON_ERROR, self)
             return None
-        return self._publish_new_t21_entry(entry, is_override=mode in (COPY_OVERRIDE, COPY_REMOVE))
+        return self._publish_new_t21_entry(entry, is_override=mode in SAME_ID_MODES)
 
     def OnCopyT21(self, event):
         if isinstance(self.descriptor, T21Desc):

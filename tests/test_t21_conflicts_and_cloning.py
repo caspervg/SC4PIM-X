@@ -346,3 +346,24 @@ def test_t21_write_refuses_a_file_that_is_not_dbpf(tmp_path):
     with pytest.raises(ValueError, match="not a DBPF file"):
         write_t21_entries_to_dat(str(path), [entry], vdat, append_existing=True)
     assert path.read_bytes() == b"These are my notes."
+
+
+def test_copy_mode_picks_its_builder_and_refuses_an_unknown_mode(tmp_path):
+    vdat = make_vdat()
+    src_path = str(tmp_path / "src.dat")
+    src_entry, _desc = _make_t21(vdat, 0x5EC4B200, pattern=(0x01, 0x02, 0x04, 0x08), file_name=src_path)
+    write_t21_entries_to_dat(src_path, [src_entry], vdat)
+    vdat.addEntries([src_entry], None, False, False)
+
+    comp_entry, comp_ex = T.build_t21_copy(T.COPY_COMPLEMENT, src_entry, vdat, str(tmp_path / "c.dat"),
+                                           new_iid=0x5EC4B201)
+    assert comp_entry.tgi[2] == 0x5EC4B201
+    assert parse_t21_config(comp_ex).pattern == (0x0E, 0x0D, 0x0B, 0x07)
+    ov_entry, _ex = T.build_t21_copy(T.COPY_OVERRIDE, src_entry, vdat, str(tmp_path / "o.dat"), new_iid=0x1)
+    assert tuple(ov_entry.tgi) == tuple(src_entry.tgi)
+    # An unknown mode made a complement before.
+    with pytest.raises(ValueError):
+        T.build_t21_copy("Complement", src_entry, vdat, str(tmp_path / "x.dat"), new_iid=0x5EC4B202)
+    with pytest.raises(ValueError):
+        T.build_t21_copy(T.COPY_NEW, src_entry, vdat, str(tmp_path / "x.dat"), new_iid=0x5EC4B202)
+    assert not (tmp_path / "x.dat").exists()

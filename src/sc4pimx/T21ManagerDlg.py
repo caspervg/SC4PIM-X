@@ -13,7 +13,19 @@ import wx
 from . import UITheme
 from .SC4LETools import BitmapFromPIL
 from .SC4NetworkRules import tile_piece_names
-from .SC4T21Data import T21Desc, analyze_tile_conflicts, parse_id, pattern_claims
+from .SC4T21Data import (
+    COPY_COMPLEMENT,
+    COPY_NEW,
+    COPY_OVERRIDE,
+    COPY_REMOVE,
+    COPY_VARIANT,
+    NEW_ID_MODES,
+    SAME_ID_MODES,
+    T21Desc,
+    analyze_tile_conflicts,
+    parse_id,
+    pattern_claims,
+)
 from .SC4T21Labels import problem_text, status_label
 from .TablerIcons import dialog_button_sizer
 from .translation import *  # noqa: F401,F403
@@ -296,14 +308,6 @@ class ConflictInspectorDlg(wx.Dialog):
             self._reload(self._selected_tile_id())
 
 
-COPY_OVERRIDE = "override"
-COPY_VARIANT = "variant"
-COPY_REMOVE = "remove"
-COPY_COMPLEMENT = "complement"
-COPY_NEW = "new"  # not a copy: a T21 without lot objects for one tile
-NEW_ID_MODES = (COPY_VARIANT, COPY_COMPLEMENT, COPY_NEW)
-
-
 def copy_default_path(mode: str, stem: str, src_path: str, src_protected: bool, plugins_dir: str) -> str:
     """Suggested output .dat for a copy: next to the source, or in Plugins for a base-game source."""
     folder = os.path.dirname(src_path) if src_path and not src_protected else plugins_dir
@@ -327,7 +331,7 @@ def copy_path_problem(mode: str, path: str, src_path: str, is_protected: Callabl
     if is_protected(path):
         return LEXT21CopyProtectedFile
     same = src_path and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(src_path))
-    if mode in (COPY_OVERRIDE, COPY_REMOVE) and same:
+    if mode in SAME_ID_MODES and same:
         return LEXT21CopySameFile
     return None
 
