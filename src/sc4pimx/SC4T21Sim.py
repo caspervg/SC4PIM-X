@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Optional, Sequence, Tuple
 
 from .SC4DataFunctions import texture_coords_for_flag
 from .SC4NetworkRules import AVENUE, BASE_STRAIGHT, NET_INDEX, PlacedCell
-from .SC4T21Data import ZONES, cell_candidates, network_wealth, network_zone, pattern_cell_active
+from .SC4T21Data import ZONES, cell_candidates, network_wealth, network_zone
 
 Cell = Tuple[int, int]
 
@@ -93,23 +93,6 @@ def cell_texture_flag(view_rot: int, flipped: bool, to_rot: int) -> int:
     uv_at = {tuple(round(v) for v in view_to_view(x, z, view_rot, 0, 0, to_rot)): uv for (x, z), uv in zip(_QUAD, own)}
     want = [uv_at[c] for c in _QUAD]
     return next(f for r in range(4) for f in (r, 0x80000000 | r) if texture_coords_for_flag(f) == want)
-
-
-def why_not(cfg, x: int, z: int, zone: int, wealth: int, rotation: int,
-            flipped: bool) -> List[Tuple[str, object]]:
-    """Why *cfg* does not apply at cell (x, z): (kind, value) pairs. SC4T21Labels.why_not_text makes the text."""
-    out = []
-    if not pattern_cell_active(cfg.pattern, cfg.pattern_size, x, z):
-        out.append(("pattern", (x, z)))
-    if zone not in cfg.zones:
-        out.append(("zone", zone))
-    if wealth not in cfg.wealths:
-        out.append(("wealth", wealth))
-    if not cfg.matches_scenario(rotation=rotation):
-        out.append(("rotation", rotation))
-    if not cfg.matches_scenario(flipped=flipped):
-        out.append(("flip", flipped))
-    return out
 
 
 @dataclass

@@ -57,7 +57,6 @@ from .SC4T21Sim import (
     under_texture_for,
     view_rotation,
     view_to_view,
-    why_not,
 )
 from .SC4TransitLotTools import draw_sc4path_overlay_2d, draw_sc4path_overlay_3d
 from .translation import *  # noqa: F401,F403
@@ -514,7 +513,7 @@ class T21EditorMixin:
         elif cfg in here.candidates:
             verdict = LEXT21SimHere % len(here.candidates)
         else:
-            reasons = why_not(cfg, ox, oz, here.zone, here.wealth, self._t21_tile_rot, self._t21_tile_flip)
+            reasons = cfg.why_not_at(ox, oz, here.zone, here.wealth, self._t21_tile_rot, self._t21_tile_flip)
             verdict = LEXT21SimNotHere % "; ".join([why_not_text(r) for r in reasons] or ["-"])
         placed = sum(1 for r in res.values() if r.pick is cfg)
         self._t21_sim_text = LEXT21SimSummary % (

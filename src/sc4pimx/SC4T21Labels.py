@@ -107,7 +107,7 @@ def layout_label(layout: str) -> str:
 
 
 def why_not_text(reason: Tuple[str, object]) -> str:
-    """Text of a reason from SC4T21Sim.why_not."""
+    """Text of a reason from T21Config.why_not_at."""
     kind, value = reason
     if kind == "pattern":
         return tr.LEXT21WhyPattern % value
@@ -119,4 +119,6 @@ def why_not_text(reason: Tuple[str, object]) -> str:
         return tr.LEXT21WhyRotation % value
     if kind == "flip":
         return tr.LEXT21WhyFlip[bool(value)]
+    if kind == "slope":
+        return tr.LEXT21WhySlope % value
     raise KeyError(kind)

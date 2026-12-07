@@ -49,7 +49,7 @@ def test_resolve_picks_and_reasons():
     live = T21Config(tile_ids=(tile,), zones=(5,), wealths=(3,))
     res = world.resolve(FakeDat([odd, plain]), live=(plain.tgi, live))
     assert res[(0, 0)].candidates == [odd]
-    assert S.why_not(live, 1, 0, 5, 2, 0, False) == [("wealth", 2)]
+    assert live.why_not_at(1, 0, 5, 2, 0, False) == [("wealth", 2)]
 
     assert S.build_world("piece", tile, 0, False, (0, 0), (0, 0), ()) is None
     assert S.variation_for(5, 2) == 5 and S.variation_for(0, 0) == 0
@@ -141,10 +141,19 @@ def test_reasons_read_the_zone_and_wealth_labels():
     from sc4pimx.SC4T21Labels import why_not_text
 
     cfg = T21Config(tile_ids=(0x4B00,), pattern=(0x01, 0, 0, 0), zones=(5,), wealths=(3,), rotations=0b0001,
-                    flips=1)
-    reasons = S.why_not(cfg, 1, 0, 15, 2, 1, False)
+                    flips=1, min_slope=5.0, max_slope=20.0)
+    reasons = cfg.why_not_at(1, 0, 15, 2, 1, False)
     assert [why_not_text(r) for r in reasons] == [
-        "pattern off at (1, 0)", "zone Civic not listed", "wealth $$ not listed", "rotation 1 masked", "unflipped"]
+        "pattern off at (1, 0)", "zone Civic not listed", "wealth $$ not listed", "rotation 1 masked", "unflipped",
+        "slope 0 out of range"]
+
+
+def test_a_t21_that_fails_only_on_slope_has_a_reason():
+    cfg = T21Config(tile_ids=(0x4B00,), zones=(5,), wealths=(2,), min_slope=5.0, max_slope=20.0)
+    assert not cfg.applies_at(0, 0, 5, 2, 0, False)
+    assert cfg.why_not_at(0, 0, 5, 2, 0, False) == [("slope", 0.0)]
+    assert cfg.applies_at(0, 0, 5, 2, 0, False, slope=10.0)
+    assert cfg.why_not_at(0, 0, 5, 2, 0, False, slope=10.0) == []
 
 
 def test_lots_of_the_other_zones_have_no_wealth():

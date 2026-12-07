@@ -294,7 +294,7 @@ class T21Config:
     def primary_tile_id(self) -> int:
         return self.tile_ids[0] if self.tile_ids else 0
 
-    def matches_scenario(
+    def failed_tests(
         self,
         *,
         zone: Optional[int] = None,
@@ -302,27 +302,37 @@ class T21Config:
         rotation: Optional[int] = None,
         flipped: Optional[bool] = None,
         slope: Optional[float] = None,
-    ) -> bool:
-        """True if this T21 applies to the given preview scenario filters."""
+    ) -> List[Tuple[str, object]]:
+        """The rule tests that this T21 fails, as (kind, value) pairs. A test without a value is skipped.
+        SC4T21Labels.why_not_text gives the text of a pair."""
+        out: List[Tuple[str, object]] = []
         if zone is not None and zone not in self.zones:
-            return False
+            out.append(("zone", zone))
         if wealth is not None and wealth not in self.wealths:
-            return False
+            out.append(("wealth", wealth))
         if rotation is not None and rotation % 4 not in allowed_rotations(self.rotations):
-            return False
-        if flipped is not None:
-            flip_state = 1 if flipped else 0
-            if flip_state not in flips_to_states(self.flips):
-                return False
-        if slope is not None:
-            if not (self.min_slope <= slope <= self.max_slope):
-                return False
-        return True
+            out.append(("rotation", rotation))
+        if flipped is not None and (1 if flipped else 0) not in flips_to_states(self.flips):
+            out.append(("flip", flipped))
+        if slope is not None and not self.min_slope <= slope <= self.max_slope:
+            out.append(("slope", slope))
+        return out
+
+    def matches_scenario(self, **tests) -> bool:
+        """True if this T21 applies to the given preview scenario filters (the arguments of failed_tests)."""
+        return not self.failed_tests(**tests)
+
+    def why_not_at(self, x: int, z: int, zone: int, wealth: int, rotation: int, flipped: bool,
+                   slope: float = 0.0) -> List[Tuple[str, object]]:
+        """The game tests (cSC4NetworkLotManager::IsLotCompatible) that this T21 fails at world cell (x, z)."""
+        out: List[Tuple[str, object]] = []
+        if not pattern_cell_active(self.pattern, self.pattern_size, x, z):
+            out.append(("pattern", (x, z)))
+        return out + self.failed_tests(zone=zone, wealth=wealth, rotation=rotation, flipped=flipped, slope=slope)
 
     def applies_at(self, x: int, z: int, zone: int, wealth: int, rotation: int, flipped: bool, slope: float = 0.0) -> bool:
-        """Game test (cSC4NetworkLotManager::IsLotCompatible) for world cell (x, z)."""
-        return pattern_cell_active(self.pattern, self.pattern_size, x, z) and self.matches_scenario(
-            zone=zone, wealth=wealth, rotation=rotation, flipped=flipped, slope=slope)
+        """True if the game can place this T21 at world cell (x, z)."""
+        return not self.why_not_at(x, z, zone, wealth, rotation, flipped, slope)
 
 
 def t21_display_name(exemplar, entry=None) -> str:
