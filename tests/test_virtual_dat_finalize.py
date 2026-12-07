@@ -205,3 +205,125 @@ def test_finalize_incremental_logs_file_and_tgi_on_failure(monkeypatch, caplog):
     assert "plugins/broken.dat" in message
     assert "0x2A3B4C5D" in message
     assert "0x0BADF00D" in message
+
+
+def test_update_entry_reads_the_xml_of_an_incomplete_model_once():
+    from sc4pimx import SC4PIMApp
+
+    s3d_type, xml_type, gid, iid = 0x5AD0E817, 0x88777601, 0x1234, 0x100000
+    reads = []
+    xml = SimpleNamespace(fileName="m.dat", content=b"", rawContent=None)
+    xml.read_file = lambda *a: reads.append(True)
+    s3d = SimpleNamespace(tgi=(s3d_type, gid, iid), fileName="m.dat")
+    entries = {(s3d_type, gid, iid): s3d, (xml_type, gid, iid): xml}
+    vdat = SimpleNamespace(getEntry=lambda t, g, i: entries.get((t, g, i)),
+                           standardModels=[], standardModelsDict={}, otherModels=[], otherModelsDict={})
+
+    SC4PIMApp.MyTreeCtrl.UpdateEntry(SimpleNamespace(), s3d, vdat, False, None)
+
+    assert reads == [True]
+    assert list(vdat.otherModelsDict) == [s3d.tgi]
+
+
+def test_finalize_incremental_yields_between_shadowed_t21s(monkeypatch):
+    from conftest import make_exemplar_entry, make_vdat
+
+    from sc4pimx.SC4T21Data import (
+        EXEMPLAR_TYPE_ID,
+        EXEMPLAR_TYPE_T21,
+        PROP_EXEMPLAR_TYPE,
+        PROP_NETWORK_TILE_ID,
+        T21_GROUP_ID,
+    )
+
+    monkeypatch.setattr(SC4VirtualDat, "FinalizeCategory", lambda _root: None)
+    vdat = make_vdat()
+    props = [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_NETWORK_TILE_ID, [0x4B00])]
+    for iid in range(3):
+        tgi = (EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x1000 + iid)
+        vdat.addEntries([make_exemplar_entry(vdat, tgi, props, file_name="old.dat")[0]], None, False, False)
+        new, _ex = make_exemplar_entry(vdat, tgi, props, file_name="new.dat")
+        vdat.addEntries([new], None, False, False)
+        vdat.AddT21Entry(new, release_exemplar=False)
+    vdat.tree = SimpleNamespace(UpdateEntry=lambda *_args: None)
+    vdat.standardModels, vdat.otherModels, vdat.atcs, vdat.allTextures = [], [], [], []
+
+    yields = list(vdat.FinalizeIncremental(None, batch_size=50))
+
+    assert len(vdat.t21ShadowedDescriptors) == 3
+    assert len(yields) == 4  # one for each shadowed T21, and the last one
+
+
+def test_a_shadowed_exemplar_frees_its_body():
+    import struct
+
+    from conftest import make_vdat
+
+    from sc4pimx.SC4DatTools import SC4Entry
+
+    def loaded(file_name):
+        entry = SC4Entry(struct.pack("IIIII", 0x6534284A, 1, 1, 0, 4), 0, file_name)
+        entry.rawContent = entry.content = b"EQZB"
+        return entry
+
+    vdat = make_vdat(read_properties=False)
+    old, new = loaded("a.dat"), loaded("b.dat")
+    vdat.addEntries([old], None, False, False)
+    vdat.addEntries([new], None, False, False)
+
+    assert vdat.shadowed_entries == {old.tgi: [old]}
+    assert old.rawContent is None and old.content is None
+    assert new.rawContent == b"EQZB"
+
+
+def _unsaved_edit_after_a_t21_write(tmp_path):
+    """A loaded T21 with an unsaved edit, and a T21 write that moves it in its file. Returns it and name()."""
+    from conftest import make_exemplar_entry, make_vdat
+
+    from sc4pimx.SC4DatTools import CreateAProp, DatFile, SC4Exemplar
+    from sc4pimx.SC4T21Data import (
+        EXEMPLAR_TYPE_ID,
+        EXEMPLAR_TYPE_T21,
+        PROP_EXEMPLAR_NAME,
+        PROP_EXEMPLAR_TYPE,
+        T21_GROUP_ID,
+        write_t21_entries_to_dat,
+    )
+
+    vdat = make_vdat()
+    path = str(tmp_path / "pack.dat")
+
+    def t21(iid, name):
+        props = [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_EXEMPLAR_NAME, [name])]
+        return make_exemplar_entry(vdat, (EXEMPLAR_TYPE_ID, T21_GROUP_ID, iid), props, file_name=path)[0]
+
+    write_t21_entries_to_dat(path, [t21(0x9001, "A"), t21(0x9002, "B")], None)
+    vdat.addEntries(DatFile(path, None, True).entries, None, False, False)
+    entry = vdat.getEntry(EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x9002)
+    edited = SC4Exemplar(entry, vdat)
+    edited.AddTextProp(CreateAProp(vdat.properties[PROP_EXEMPLAR_NAME], ["B2"]))
+    edited.Maj()
+    # The longer first entry moves the second one in the file.
+    write_t21_entries_to_dat(path, [t21(0x9001, "A" * 400)], vdat, append_existing=True)
+    return entry, lambda e: SC4Exemplar(e, vdat).GetProp(PROP_EXEMPLAR_NAME)
+
+
+def test_an_unsaved_edit_keeps_its_content_after_a_t21_write(tmp_path):
+    from sc4pimx.SC4DatTools import DatFile, write_entries_atomic
+
+    entry, name = _unsaved_edit_after_a_t21_write(tmp_path)
+
+    assert name(entry) == ["B2"]
+    saved = str(tmp_path / "saved.dat")
+    write_entries_atomic(saved, [entry])
+    assert [name(e) for e in DatFile(saved, None, True).entries] == [["B2"]]
+
+
+def test_an_unsaved_edit_points_at_its_new_place_after_a_t21_write(tmp_path):
+    entry, name = _unsaved_edit_after_a_t21_write(tmp_path)
+
+    # Without its edit, the entry reads the saved copy from its file.
+    entry.rawContent = entry.content = None
+    entry.read_file(None, True, True)
+
+    assert name(entry) == ["B"]

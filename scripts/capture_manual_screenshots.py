@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import os
+import struct
 import sys
 import tempfile
 import time
@@ -95,6 +96,36 @@ def _composite_gl_canvases(win: "wx.TopLevelWindow", pil_img: "Image.Image") -> 
             pass
 
 
+def _physical_screen_box(win) -> tuple:
+    """Box of *win* in the physical pixels of the virtual screen, as ImageGrab.grab(all_screens=True) wants it.
+
+    Window rects are logical pixels. Each monitor can have its own scale, so the box uses the monitor of *win*.
+    """
+    from ctypes import wintypes
+
+    class MONITORINFOEXW(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD), ("szDevice", wintypes.WCHAR * 32)]
+
+    rect = win.GetScreenRect()
+    user32 = ctypes.windll.user32
+    info = MONITORINFOEXW(cbSize=ctypes.sizeof(MONITORINFOEXW))
+    user32.GetMonitorInfoW(user32.MonitorFromWindow(win.GetHandle(), 2), ctypes.byref(info))  # nearest monitor
+    # DEVMODEW: dmSize at 68, dmPosition at 76, dmPelsWidth at 172, 220 bytes in all.
+    mode = ctypes.create_string_buffer(220)
+    struct.pack_into("<H", mode, 68, 220)
+    if not user32.EnumDisplaySettingsW(info.szDevice, -1, mode):  # ENUM_CURRENT_SETTINGS
+        return rect.x, rect.y, rect.x + rect.width, rect.y + rect.height
+    left, top = struct.unpack_from("<ii", mode, 76)
+    k = struct.unpack_from("<I", mode, 172)[0] / max(1, info.rcMonitor.right - info.rcMonitor.left)
+    x, y = rect.x - info.rcMonitor.left, rect.y - info.rcMonitor.top
+    return tuple(round(v) for v in (left + x * k, top + y * k, left + (x + rect.width) * k, top + (y + rect.height) * k))
+
+
+def _is_black(img) -> bool:
+    return img.convert("L").getextrema()[1] <= 16
+
+
 def _grab_window_pil(win: "wx.TopLevelWindow", app: "wx.App") -> "Image.Image":
     """Capture *win* cleanly via PrintWindow + OpenGL glReadPixels compositing."""
     import wx
@@ -122,40 +153,42 @@ def _grab_window_pil(win: "wx.TopLevelWindow", app: "wx.App") -> "Image.Image":
                         break
                 except Exception:
                     pass
-        # Without PrintWindow the bitmap stays black, so the scaled screen grab below takes over.
-        # A wx.ScreenDC blit gives an enlarged copy on a scaled display.
+            # When PrintWindow fails, the screen grab below takes over. A wx.ScreenDC blit gives an enlarged copy
+            # on a scaled Windows display.
+        else:
+            mem_dc.Blit(0, 0, w, h, wx.ScreenDC(), rect.x, rect.y)
         mem_dc.SelectObject(wx.NullBitmap)
         wx_img = bmp.ConvertToImage()
         pil_img = Image.frombytes("RGB", (wx_img.GetWidth(), wx_img.GetHeight()), bytes(wx_img.GetData()))
 
-        if pil_img is not None and pil_img.convert("L").getextrema()[1] > 16:
+        if pil_img is not None and not _is_black(pil_img):
             break
         _pump(app, 300)
 
-    if pil_img is not None and pil_img.convert("L").getextrema()[1] <= 16:
+    if sys.platform == "win32" and pil_img is not None and _is_black(pil_img):
         # PrintWindow gave a black frame (some sized dialogs): fall back to a screen grab.
         from PIL import ImageGrab, ImageStat
 
         # Raise() cannot pull a window in front of another program's window. Without this, the grab copies that window.
-        if sys.platform == "win32":
-            ctypes.windll.user32.SetWindowPos(win.GetHandle(), -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
-        for _ in range(6):
-            win.Raise()
-            _pump(app, 400)
-            rect = win.GetScreenRect()
-            try:
-                # Window rects are logical pixels. On a scaled display the grab is in physical pixels.
-                screen = ImageGrab.grab()
-                k = screen.width / wx.GetDisplaySize().width
-                box = tuple(round(v * k) for v in (rect.x, rect.y, rect.x + rect.width, rect.y + rect.height))
-                grabbed = screen.crop(box).resize((rect.width, rect.height), Image.LANCZOS)
-            except OSError:
-                continue
-            # The app runs light, so a dark title bar means the grab copied another window.
-            title = grabbed.convert("L").crop((0, 0, grabbed.width, min(24, grabbed.height)))
-            if grabbed.convert("L").getextrema()[1] > 16 and ImageStat.Stat(title).mean[0] > 120:
-                pil_img = grabbed
-                break
+        flags = 0x0001 | 0x0002 | 0x0010 | 0x0040  # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW
+        ctypes.windll.user32.SetWindowPos(win.GetHandle(), -1, 0, 0, 0, 0, flags)  # HWND_TOPMOST
+        try:
+            for _ in range(6):
+                win.Raise()
+                _pump(app, 400)
+                rect = win.GetScreenRect()
+                try:
+                    grabbed = ImageGrab.grab(bbox=_physical_screen_box(win), all_screens=True)
+                    grabbed = grabbed.resize((rect.width, rect.height), Image.LANCZOS)
+                except OSError:
+                    continue
+                # The app runs light, so a dark title bar means the grab copied another window.
+                title = grabbed.convert("L").crop((0, 0, grabbed.width, min(24, grabbed.height)))
+                if not _is_black(grabbed) and ImageStat.Stat(title).mean[0] > 120:
+                    pil_img = grabbed
+                    break
+        finally:
+            ctypes.windll.user32.SetWindowPos(win.GetHandle(), -2, 0, 0, 0, 0, flags)  # HWND_NOTOPMOST
 
     _composite_gl_canvases(win, pil_img)
     return pil_img
@@ -185,7 +218,7 @@ def _capture_widget(widget: "wx.Window", dest: Path, app: "wx.App") -> None:
         if x1 <= x0 or y1 <= y0:
             return
         pil_img = full_img.crop((x0, y0, x1, y1))
-        if pil_img.convert("L").getextrema()[1] > 16:
+        if not _is_black(pil_img):
             break
         _pump(app, 250)
     if pil_img is None:
@@ -199,11 +232,11 @@ def _capture_widget(widget: "wx.Window", dest: Path, app: "wx.App") -> None:
     print(f"Captured {shown} ({pil_img.width}x{pil_img.height})", flush=True)
 
 
-def _capture_window(win: "wx.TopLevelWindow", dest: Path, app: "wx.App", use_screen_grab: bool = False) -> None:
+def _capture_window(win: "wx.TopLevelWindow", dest: Path, app: "wx.App") -> None:
     """Capture *win* (including native titlebar & OpenGL canvases) to *dest*."""
     pil_img = _grab_window_pil(win, app)
     for _ in range(4):
-        if pil_img.convert("L").getextrema()[1] > 16:
+        if not _is_black(pil_img):
             break
         # Still black: force a repaint, wait, and grab again.
         win.Show()
@@ -212,8 +245,9 @@ def _capture_window(win: "wx.TopLevelWindow", dest: Path, app: "wx.App", use_scr
         win.Update()
         _pump(app, 700)
         pil_img = _grab_window_pil(win, app)
-    else:
-        print(f"WARNING: {dest.name} is still black after retries", flush=True)
+    if _is_black(pil_img):
+        print(f"WARNING: {dest.name} is black. The old file stays.", flush=True)
+        return
     if sys.platform == "win32" and pil_img.width > 30 and pil_img.height > 30:
         pil_img = pil_img.crop((7, 0, pil_img.width - 7, pil_img.height - 7))
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -311,7 +345,7 @@ def _capture_t21(frame, vdat, app) -> None:
         frame.listItems.EnsureVisible(i)
     frame.FillPropList(flora, False)
     _pump(app, 600)
-    _capture_window(frame, OUT_DIR / "t21-main-list.png", app, use_screen_grab=True)
+    _capture_window(frame, OUT_DIR / "t21-main-list.png", app)
 
     # Column filter popup of the Zones column.
     zones_col = frame.listItems.columns.index("zones")
@@ -327,7 +361,7 @@ def _capture_t21(frame, vdat, app) -> None:
     # T21 Editor: commercial $$$ on both sides of a straight road.
     page, le = _open_t21_editor(frame, vdat, flora, app)
     _t21_neighbourhood(le, app, layout=1, sides=((6, 3), (6, 3)), zoom2d=4)
-    _capture_window(le, OUT_DIR / "t21-editor.png", app, use_screen_grab=True)
+    _capture_window(le, OUT_DIR / "t21-editor.png", app)
     _capture_widget(le.t21Bar, OUT_DIR / "t21-editor-toolbar.png", app)
     _capture_widget(le.t21Panel, OUT_DIR / "t21-editor-panel.png", app)
     le.selected = []
@@ -337,11 +371,11 @@ def _capture_t21(frame, vdat, app) -> None:
 
     # Same T21 with residential next to the road: the zone rule keeps it off.
     _t21_neighbourhood(le, app, layout=1, sides=((1, 1), (1, 1)), zoom2d=4)
-    _capture_window(le, OUT_DIR / "t21-editor-not-placed.png", app, use_screen_grab=True)
+    _capture_window(le, OUT_DIR / "t21-editor-not-placed.png", app)
 
     # Block of road tiles: the diagonal pattern.
     _t21_neighbourhood(le, app, layout=3, sides=((6, 3), (6, 3)), zoom2d=4)
-    _capture_window(le, OUT_DIR / "t21-editor-block.png", app, use_screen_grab=True)
+    _capture_window(le, OUT_DIR / "t21-editor-block.png", app)
 
     dlg = T21PropertiesDialog(frame, flora.exemplar, vdat, read_only=False)
     dlg.SetPosition((80, 60))
@@ -519,7 +553,7 @@ def capture_all(maxis_dir: Path | None, t21_only: bool = False) -> None:
             frame.FillPropList(lot_desc, False)
             frame.nb.SetSelection(0)
             _pump(app, 600)
-            _capture_window(frame, OUT_DIR / "main-window.png", app, use_screen_grab=True)
+            _capture_window(frame, OUT_DIR / "main-window.png", app)
             _capture_widget(frame.leftPanel, OUT_DIR / "main-tree-and-preview.png", app)
             _capture_widget(frame.splitterHoriz, OUT_DIR / "main-property-page.png", app)
 
@@ -660,7 +694,7 @@ def capture_all(maxis_dir: Path | None, t21_only: bool = False) -> None:
             le.OnFitView(None)
             le.on_draw()
             _pump(app, 600)
-            _capture_window(le, OUT_DIR / "lot-editor-workbench.png", app, use_screen_grab=True)
+            _capture_window(le, OUT_DIR / "lot-editor-workbench.png", app)
             _capture_widget(le.lotContextLabel.GetParent(), OUT_DIR / "le-toolbar.png", app)
             _capture_widget(le.temporalBar, OUT_DIR / "le-temporal-bar.png", app)
             _capture_widget(le.paneActionBar, OUT_DIR / "le-pane-bar.png", app)
@@ -713,16 +747,16 @@ def capture_all(maxis_dir: Path | None, t21_only: bool = False) -> None:
             _capture_widget(le.glCanvas2D, target, app)
 
             # Control frame with the context layer off, to prove the scene is in the shot.
-            control = Path(tempfile.gettempdir()) / "city-context-control.png"
+            control = tmp_path / "city-context-control.png"
             le.visibleLayers3D["city_context"] = False
             le.on_draw()
             _pump(app, 600)
             _capture_widget(le.glCanvas2D, control, app)
-            first, second = Image.open(target), Image.open(control)
-            if first.size == second.size:
-                g1, g2 = first.convert("L"), second.convert("L")
-                mean_diff = sum(abs(x - y) for x, y in zip(g1.getdata(), g2.getdata())) / (g1.width * g1.height)
-                print(f"city context visible check: mean difference {mean_diff:.1f}", flush=True)
+            with Image.open(target) as first, Image.open(control) as second:
+                if first.size == second.size:
+                    g1, g2 = first.convert("L"), second.convert("L")
+                    mean_diff = sum(abs(x - y) for x, y in zip(g1.getdata(), g2.getdata())) / (g1.width * g1.height)
+                    print(f"city context visible check: mean difference {mean_diff:.1f}", flush=True)
             le.visibleLayers3D["city_context"] = True
 
             # Lot icon preview: the four states built from this lot render

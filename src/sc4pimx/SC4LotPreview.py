@@ -6367,7 +6367,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         # to the single representative model and the caller's rtk offset.
         state_models = getattr(resource, "stateModels", None)
         if state_models is not None:
-            members = state_models[state_idx] if state_idx < len(state_models) else ()
+            members = state_models.get(state_idx, ())
         else:
             members = ((resource.viewingData[state_idx], None),)
         full_geometry = getattr(resource, "full_geometry", False)

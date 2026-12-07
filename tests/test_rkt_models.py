@@ -57,14 +57,28 @@ def test_rkt4_reads_records_of_each_inner_length_and_keeps_state_gaps():
     )
     viewer = ResourceViewer(RKT4, data, _vdat(0x300000, 0x400000, 0x500000), None)
     assert len(viewer.viewingData) == 3
-    assert [len(group) for group in viewer.stateModels] == [2, 0, 1]
+    assert {state: len(group) for state, group in viewer.stateModels.items()} == {0: 2, 2: 1}
     assert viewer.stateModels[0][1][1] == (4, 5, 6)
     assert viewer.stateModels[2][0][1] == (0x10000, 0, 0)
+    assert viewer.stateCount == 3
+
+
+def test_rkt4_with_a_very_high_state_is_fast():
+    import time
+
+    start = time.perf_counter()
+    viewer = ResourceViewer(RKT4, [0xFFFFFFFF, 0, 0, 0, RKT0, S3D_TYPE, G, 0x500000], _vdat(0x500000), None)
+    assert time.perf_counter() - start < 1
+    assert list(viewer.stateModels) == [0xFFFFFFFF]
 
 
 def test_rkt5_adds_one_model_per_state():
     viewer = ResourceViewer(RKT5, [S3D_TYPE, G, 0x600000], _vdat(0x600000, 0x610000), None)
     assert [m.IID for m in viewer.viewingData] == [0x600000, 0x610000]
+
+
+def test_short_rkt5_has_no_model():
+    assert ResourceViewer(RKT5, [S3D_TYPE, G], _vdat(0x600000), None).viewingData == []
 
 
 def test_model_viewer_reads_zoom_mask_and_full_geometry():

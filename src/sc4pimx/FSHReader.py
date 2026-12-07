@@ -84,9 +84,10 @@ class FSHReader:
         """
         try:
             if QFS.is_qfs_compressed(buffer):
-                # The first bitmap header follows the directory.
-                head = QFS.decode_head(buffer, 24)
-                buffer = QFS.decode_head(buffer, struct.unpack_from("<I", head, 20)[0] + 8)
+                # The first bitmap header follows the directory. A short directory fits in the first decode.
+                head = QFS.decode_head(buffer, 64)
+                end = struct.unpack_from("<I", head, 20)[0] + 8
+                buffer = head if end <= len(head) else QFS.decode_head(buffer, end)
             if not buffer or buffer[:4] != b"SHPI":
                 return None
             return struct.unpack_from("<H", buffer, struct.unpack_from("<I", buffer, 20)[0] + 4)[0]

@@ -369,6 +369,7 @@ def CreateAPropFromString(prop, value):
     count = prop.Count
     if prop.Type != 'String':
         parts = [p for p in value.split(',') if p.strip() != '']
+        value = ','.join(parts)
         if count == 1 and len(parts) <= 1:
             count = 0
         else:
@@ -376,7 +377,7 @@ def CreateAPropFromString(prop, value):
     elif count == 1:
         count = 0
     if prop.Type == 'Bool':
-        value = ','.join(_normalize_bool_text_value(v) for v in value.split(','))
+        value = ','.join(_normalize_bool_text_value(v) for v in parts)
     if prop.Type == 'String':
         count = 1
         buffer = '0x%08x:{"%s"}=%s:%d:("%s")' % (prop.ID, prop.Name, prop.Type, count, value)
@@ -538,13 +539,6 @@ class ImageListLoaderTexture(object):
     def IsRunning(self):
         return self.running
 
-    def Reset(self):
-        self.Stop()
-        while self.IsRunning():
-            time.sleep(0.01)
-
-        self.Start()
-
     @staticmethod
     def _CmpTGI(tgi1, tgi2):
         if tgi1[0] == tgi2[0]:
@@ -584,11 +578,24 @@ class ImageListLoaderTexture(object):
     def _Drain(self):
         """Add queued textures on the GUI thread, a short slice at a time."""
         pending = self._pending
+        # Read before pending: the worker sets it after its last append.
+        decoded_all = self._decoded_all
+        if not self.keepGoing:
+            pending.clear()
+            decoded_all = True
         deadline = time.perf_counter() + self.DRAIN_SLICE_SECONDS
         while pending and time.perf_counter() < deadline:
-            self._AddTextureImage(*pending.popleft())
+            item = pending.popleft()
+            try:
+                self._AddTextureImage(*item)
+            except Exception:
+                texEntry = item[3]
+                logger.warning('Lot Editor texture %s-%s-%s from %s is not in the texture lists. '
+                               'Check or replace that file.',
+                               hex2str(texEntry.tgi[0]), hex2str(texEntry.tgi[1]), hex2str(texEntry.tgi[2]),
+                               texEntry.fileName, exc_info=True)
             self.added += 1
-        if pending or not self._decoded_all:
+        if pending or not decoded_all:
             if self.on_progress is not None:
                 self.on_progress(self.added, self.total)
             wx.CallLater(15, self._Drain)
@@ -738,6 +745,8 @@ ZOOM_MASK_PROP = 0x0ABFC024
 ATC_TYPE = 698733036
 # our per-zoom mesh order -> the game's RKT1 view slot (IID + slot * 0x10)
 _VIEW_SLOTS = (0, 3, 2, 1)
+# The resource viewer looks for at most this many RKT5 states.
+RKT5_MAX_STATES = 16
 def model_viewer(exemplar, virtualDAT, mainFrame=None, tgi=None):
     """ResourceViewer for an exemplar's model, with its zoom mask and full-geometry flag, or None."""
     rkt = first_rkt(exemplar)
@@ -778,7 +787,7 @@ def _rkt_model(prop, data, virtualDAT):
         ids = data[2:] + (0,) * 20
         what = SC4Model(data[1], data[2], virtualDAT, [[ids[z * 4 + slot] for slot in _VIEW_SLOTS] for z in range(5)])
     else:
-        what = SC4Model1MeshPerZoom(data[0], data[1], data[2:7], virtualDAT)
+        what = SC4Model1MeshPerZoom(data[1], data[2:7], virtualDAT)
     if not what.is_valid:
         return None
     models = virtualDAT.otherModels if prop in (RKT0, RKT3) else virtualDAT.standardModels
@@ -806,11 +815,9 @@ class ResourceViewer():
         self.rkType = rkType
         self.rktData = rktData
         self.viewingData = []
-        # For RKT4 only: viewingData holds one representative model per state
-        # (so len(viewingData) == number of states), while stateModels groups
-        # every model belonging to each state as (model, rawOffsetXYZ). A single
-        # state can contain several models -- e.g. a Maxis lamppost's night
-        # state is the pole plus its light cone(s). None for other RK types.
+        # For RKT4 only: viewingData holds the model of each record, and stateModels maps each occupant state
+        # to its (model, raw XYZ offset) pairs. A state can have several models, for example the pole and the
+        # light cone of a Maxis lamppost at night. None for the other RK types.
         self.stateModels = None
         # BuildingModelRotation (0xE83A081D): the model turns in the world instead of facing the camera
         self.full_geometry = False
@@ -828,10 +835,10 @@ class ResourceViewer():
                     # offsets are (X, Y, Z) with Y vertical, as the renderer's translate expects
                     groups.setdefault(state, []).append((model, offset))
             self.viewingData = flat
-            self.stateModels = [groups.get(state, []) for state in range(max(groups) + 1)] if groups else []
-        elif rkType == RKT5:
+            self.stateModels = groups
+        elif rkType == RKT5 and len(rktData) >= 3:
             # RKT1 whose IID moves 0x10000 per occupant state
-            for state in range(16):
+            for state in range(RKT5_MAX_STATES):
                 model = _rkt_model(RKT1, rktData[:2] + ((rktData[2] + state * 0x10000) & 0xFFFFFFFF,), virtualDAT)
                 if model is None:
                     break
@@ -844,10 +851,9 @@ class ResourceViewer():
 
     @property
     def stateCount(self):
-        # Number of distinct model states (not records). For RKT4 this is the
-        # grouped state count; otherwise the flat viewingData length.
+        # Highest model state + 1. A state below it can have no models.
         if self.stateModels is not None:
-            return len(self.stateModels)
+            return max(self.stateModels) + 1 if self.stateModels else 0
         return len(self.viewingData)
 
     def PreLoad(self, virtualDAT, s3DTexturesHolder):
@@ -891,7 +897,7 @@ class ResourceViewer():
 
 class SC4Model1MeshPerZoom():
 
-    def __init__(self, TID, GID, IIDs, virtualDAT):
+    def __init__(self, GID, IIDs, virtualDAT):
         self.name = '0x%08X-0x%08X' % (GID, IIDs[0])
         self.GID = GID
         self.IID = IIDs[0]
@@ -978,8 +984,9 @@ class SC4ModelMesh():
 
 class SC4Model():
 
-    def __init__(self, GID, IID, virtualDAT, iids=None):
-        """iids: 5 zooms x 4 views of instance ids (RKT2); default is the RKT1 layout from IID."""
+    def __init__(self, GID, IID, virtualDAT, iids=None, complete_only=False):
+        """iids: 5 zooms x 4 views of instance ids (RKT2); default is the RKT1 layout from IID.
+        With complete_only, an incomplete model reads no XML and makes no meshes. Only use its complete flag."""
         self.name = '0x%08X-0x%08X' % (GID, IID)
         # Always define descName; an xml SC4PLUGINDESC entry overrides it below
         # when present. Without this default, models lacking that xml raise
@@ -994,7 +1001,7 @@ class SC4Model():
         # complete: every zoom and view exists, which is how the model catalog tells RKT1 from single meshes
         self.complete = all(e is not None for row in entries for e in row)
         self.is_valid = any(e is not None for row in entries for e in row)
-        if not self.is_valid:
+        if not self.is_valid or (complete_only and not self.complete):
             return
         xmlEntry = virtualDAT.getEntry(2289530369, GID, IID)
         if xmlEntry:
