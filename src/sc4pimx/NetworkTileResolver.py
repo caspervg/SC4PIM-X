@@ -160,6 +160,8 @@ class NetworkTileResolver:
         self._asset_cache: OrderedDict[int, NetworkTileAsset] = OrderedDict()
         self._thumb_cache: OrderedDict[Tuple[int, int, int], Image.Image] = OrderedDict()
         self._browse_list: Optional[List[BrowseableNetworkTile]] = None
+        # File reads of the tile list. A T21 change keeps them.
+        self._tile_scan = None
         # Each invalidate adds 1. A worker that started before it does not store its result in a cache.
         self._generation = 0
 
@@ -175,6 +177,7 @@ class NetworkTileResolver:
             self._asset_cache.clear()
             self._thumb_cache.clear()
             self._browse_list = None
+            self._tile_scan = None
 
     def invalidate_t21_counts(self) -> None:
         """Drop the tile list, which counts the T21s of each tile. The other caches stay."""
@@ -210,22 +213,37 @@ class NetworkTileResolver:
             return entry
         return self._fsh_fallback.get(iid)
 
-    def _resolve_tile_exemplar_s3d(self, tile_id: int):
-        """Check the AutoTileBase exemplar of *tile_id* in a network tile group for an RKT.
+    def _collect_fsh(self, tid: int, has_model: bool):
+        """({(variation, zoom): FSH entry}, variations that have an entry) of tile *tid*."""
+        fsh_entries: Dict[Tuple[int, int], object] = {}
+        avail_vars: List[int] = []
+        # The game draws the model of a tile with an RKT, so wealth variations (+0x10 each) only apply to an
+        # FSH tile. For a model tile, +0x10 is often the next tile of the same pack.
+        for var in (0,) if has_model else range(8):
+            var_base = (tid + var * 0x10) & 0xFFFFFFFF
+            found_any = False
+            for zoom in range(5):
+                entry = self._lookup_fsh(var_base + zoom)
+                if entry is not None:
+                    fsh_entries[(var, zoom)] = entry
+                    found_any = True
+            if found_any:
+                avail_vars.append(var)
+        return fsh_entries, avail_vars
+
+    def _tile_rkt(self, entry, fh=None):
+        """(RKT property, values) of the tile exemplar *entry*, or None. *fh* is an open handle of its file.
 
         Thread-safe: an exemplar that the loader did not parse is parsed from a snapshot into a private,
         detached exemplar. No shared entry changes.
         """
-        entry = self._tile_exemplars.get(tile_id)
-        if entry is None:
-            return None, None
         try:
             ex = getattr(entry, "exemplar", None)
             # The loader keeps only empty stubs when the parent cohort has an exemplar type that it does not parse.
             if ex is None or not any(p.id for p in ex.props):
-                content = snapshot_entry_content(entry)
+                content = snapshot_entry_content(entry, fh)
                 if content is None:
-                    return entry, None
+                    return None
                 t, g, i = entry.tgi
                 tmp_hdr = struct.pack("IIIII", t, g, i, 0, len(content))
                 tmp_entry = SC4Entry(tmp_hdr, 0, getattr(entry, "fileName", "") or "")
@@ -234,10 +252,17 @@ class NetworkTileResolver:
                 ex = SC4Exemplar(tmp_entry, self.virtual_dat, detached=True)
             rkt = first_rkt(ex)
             if rkt is not None and len(rkt[1]) >= (8 if rkt[0] == RKT4 else 3):
-                return entry, rkt
+                return rkt
         except Exception:
-            logger.debug("Failed reading AutoTileBase exemplar 0x%08X", tile_id, exc_info=True)
-        return entry, None
+            logger.debug("Failed reading AutoTileBase exemplar 0x%08X", entry.tgi[2], exc_info=True)
+        return None
+
+    def _resolve_tile_exemplar_s3d(self, tile_id: int):
+        """(AutoTileBase exemplar entry of *tile_id* in a network tile group, its RKT), each None when absent."""
+        entry = self._tile_exemplars.get(tile_id)
+        if entry is None:
+            return None, None
+        return entry, self._tile_rkt(entry)
 
     def resolve(self, tile_id: int) -> NetworkTileAsset:
         """Resolve FSH, S3D, and SC4Path resources for *tile_id* (LRU-cached)."""
@@ -251,21 +276,7 @@ class NetworkTileResolver:
 
         tile_ex_entry, s3d_rkt = self._resolve_tile_exemplar_s3d(tid)
 
-        # Collect FSH entries across variations 0..7 and zooms 0..4
-        fsh_entries: Dict[Tuple[int, int], object] = {}
-        avail_vars: List[int] = []
-        # The game draws the model of a tile with an RKT, so wealth variations (+0x10 each) only apply to an
-        # FSH tile. For a model tile, +0x10 is often the next tile of the same pack.
-        for var in range(8) if s3d_rkt is None else (0,):
-            var_base = (tid + var * 0x10) & 0xFFFFFFFF
-            found_any = False
-            for zoom in range(5):
-                entry = self._lookup_fsh(var_base + zoom)
-                if entry is not None:
-                    fsh_entries[(var, zoom)] = entry
-                    found_any = True
-            if found_any:
-                avail_vars.append(var)
+        fsh_entries, avail_vars = self._collect_fsh(tid, s3d_rkt is not None)
 
         # The game draws a model only for a tile whose AutoTileBase exemplar has an RKT, else the FSH quad.
         s3d_tgi = None
@@ -392,75 +403,87 @@ class NetworkTileResolver:
             return None
         return load_texture([entries.get((variation, zoom)) or entries.get((0, zoom)) for zoom in range(ZOOM_LEVELS)])
 
+    def _scan_tiles(self, fsh):
+        """(FSH runs, FSH widths) for the tile list. Reads the files, so call it without the lock."""
+        runs = [iid for iid in sorted(fsh) if all((iid + z) in fsh for z in range(1, 5))]
+        return runs, _fsh_widths({fsh[i + z] for i in runs for z in (0, 1)})
+
     def list_browseable_tiles(self) -> List[BrowseableNetworkTile]:
         """Collapse zoom (+0..+4) and variation (+var*0x10) entries into canonical base tiles."""
-        self._ensure_index()
+        generation = self._ensure_index()
         with self._lock:
             if self._browse_list is not None:
                 return list(self._browse_list)
-
-            t21_index = getattr(self.virtual_dat, "t21TileIndex", {}) or {}
-            bases: Dict[int, Dict[str, object]] = {}
-
-            # A tile has five zoom textures at +0..+4, and the texture grows with the zoom (8 px, 16 px, ...).
-            # BAT, prop and automata textures share the FSH group, but most have one entry or a fixed size.
-            # A tile ID can end in 0, 5 or A.
+            scan = self._tile_scan
             fsh = self._fsh_net
-            runs = [iid for iid in sorted(fsh) if all((iid + z) in fsh for z in range(1, 5))]
-            widths = _fsh_widths({fsh[i + z] for i in runs for z in (0, 1)})
-            raw_bases = {}
-            covered = -1
-            for iid in runs:
-                w0, w1 = widths.get(iid), widths.get(iid + 1)
-                if iid > covered and (w0 is None or w1 is None or w0 < w1):
-                    raw_bases[iid] = fsh[iid]
-                    covered = iid + 4
-            for tid in t21_index:
-                if tid in fsh and tid not in raw_bases:
-                    raw_bases[tid] = fsh[tid]
+            tile_exemplars = self._tile_exemplars
+            sc4paths = self._sc4path_by_iid
+        if scan is None:
+            scan = self._scan_tiles(fsh)
+        runs, widths = scan
 
-            for base_z, entry in raw_bases.items():
-                root_var0 = base_z & ~0x70
-                var_slot = (base_z >> 4) & 0x7
-                if var_slot != 0 and root_var0 in raw_bases and base_z not in self._tile_exemplars:
-                    canonical = root_var0
-                else:
-                    canonical = base_z
-                    var_slot = 0
-                rec = bases.get(canonical)
-                if rec is None:
-                    bases[canonical] = {
-                        "kind": "fsh",
-                        "source_file": getattr(entry, "fileName", "") or "",
-                        "variations": {var_slot},
-                    }
-                else:
-                    rec["variations"].add(var_slot)
+        t21_index = getattr(self.virtual_dat, "t21TileIndex", {}) or {}
+        bases: Dict[int, Dict[str, object]] = {}
 
-            for iid, entry in self._tile_exemplars.items():
-                rec = bases.get(iid)
-                if rec is None:
-                    bases[iid] = {
-                        "kind": "s3d",
-                        "source_file": getattr(entry, "fileName", "") or "",
-                        "variations": set(),
-                    }
-                else:
-                    rec["kind"] = "s3d"
+        # A tile has five zoom textures at +0..+4, and the texture grows with the zoom (8 px, 16 px, ...).
+        # BAT, prop and automata textures share the FSH group, but most have one entry or a fixed size.
+        # A tile ID can end in 0, 5 or A.
+        raw_bases = {}
+        covered = -1
+        for iid in runs:
+            w0, w1 = widths.get(iid), widths.get(iid + 1)
+            if iid > covered and (w0 is None or w1 is None or w0 < w1):
+                raw_bases[iid] = fsh[iid]
+                covered = iid + 4
+        for tid in t21_index:
+            if tid in fsh and tid not in raw_bases:
+                raw_bases[tid] = fsh[tid]
 
-            items: List[BrowseableNetworkTile] = []
-            for tid in sorted(bases.keys()):
-                rec = bases[tid]
-                items.append(
-                    BrowseableNetworkTile(
-                        tile_id=tid,
-                        kind=str(rec["kind"]),
-                        has_sc4path=(tid in self._sc4path_by_iid),
-                        t21_count=len(t21_index.get(tid, ())),
-                        source_file=str(rec["source_file"]),
-                        variations=tuple(sorted(rec["variations"])),
-                    )
+        for base_z, entry in raw_bases.items():
+            root_var0 = base_z & ~0x70
+            var_slot = (base_z >> 4) & 0x7
+            if var_slot != 0 and root_var0 in raw_bases and base_z not in tile_exemplars:
+                canonical = root_var0
+            else:
+                canonical = base_z
+                var_slot = 0
+            rec = bases.get(canonical)
+            if rec is None:
+                bases[canonical] = {
+                    "kind": "fsh",
+                    "source_file": getattr(entry, "fileName", "") or "",
+                    "variations": {var_slot},
+                }
+            else:
+                rec["variations"].add(var_slot)
+
+        for iid, entry in tile_exemplars.items():
+            rec = bases.get(iid)
+            if rec is None:
+                bases[iid] = {
+                    "kind": "s3d",
+                    "source_file": getattr(entry, "fileName", "") or "",
+                    "variations": set(),
+                }
+            else:
+                rec["kind"] = "s3d"
+
+        items: List[BrowseableNetworkTile] = []
+        for tid in sorted(bases.keys()):
+            rec = bases[tid]
+            items.append(
+                BrowseableNetworkTile(
+                    tile_id=tid,
+                    kind=str(rec["kind"]),
+                    has_sc4path=(tid in sc4paths),
+                    t21_count=len(t21_index.get(tid, ())),
+                    source_file=str(rec["source_file"]),
+                    variations=tuple(sorted(rec["variations"])),
                 )
+            )
 
-            self._browse_list = items
-            return list(items)
+        with self._lock:
+            if self._generation == generation:
+                self._tile_scan = scan
+                self._browse_list = items
+        return list(items)

@@ -1,8 +1,10 @@
 import struct
 import threading
 
+import pytest
 from conftest import add_cohort, make_exemplar_entry, make_vdat
 
+from sc4pimx import QFS
 from sc4pimx.NetworkTileResolver import NetworkTileResolver
 from sc4pimx.SC4Constants import (
     EXEMPLAR_TYPE,
@@ -88,3 +90,46 @@ def test_a_resolve_during_invalidate_does_not_cache_a_missing_tile():
     resolver.get_tile_thumbnail_pil(TILE)
 
     assert resolver.resolve(TILE).kind == "fsh"
+
+
+def _fsh_body(width, directory_entries=1):
+    """An FSH whose first bitmap is *width* px wide, after a directory of *directory_entries* entries."""
+    first = 16 + 8 * directory_entries
+    directory = b"".join(b"G%03d" % n + struct.pack("<I", first) for n in range(directory_entries))
+    header = b"SHPI" + struct.pack("<I", first + 16 + 4096) + struct.pack("<I", directory_entries) + b"G264"
+    return header + directory + b"\x60\x00\x00\x00" + struct.pack("<HHII", width, width, 0, 0) + bytes(4096)
+
+
+@pytest.mark.parametrize("directory_entries", [1, 8])
+def test_fsh_widths_reads_the_width_of_a_compressed_entry(tmp_path, directory_entries):
+    from sc4pimx.NetworkTileResolver import _fsh_widths
+
+    stream = QFS._encode(_fsh_body(64, directory_entries))
+    raw = struct.pack("<I", len(stream) + 4) + stream
+    path = tmp_path / "tiles.dat"
+    path.write_bytes(b"pad!" + raw)
+    entry = SC4Entry(struct.pack("IIIII", FSH_TYPE, NETWORK_FSH_GROUP, TILE, 4, len(raw)), 0, str(path))
+
+    assert _fsh_widths([entry]) == {TILE: 64}
+
+
+def test_the_tile_list_reads_its_files_without_the_resolver_lock(monkeypatch):
+    import sc4pimx.NetworkTileResolver as ntr
+
+    vdat = make_vdat(read_properties=False)
+    _fsh_tile(vdat, TILE)
+    resolver = NetworkTileResolver(vdat)
+    resolved = []
+    real_widths = ntr._fsh_widths
+
+    def widths_while_a_worker_resolves(entries):
+        worker = threading.Thread(target=lambda: resolved.append(resolver.resolve(TILE).kind))
+        worker.start()
+        worker.join(timeout=5)
+        return real_widths(entries)
+
+    monkeypatch.setattr(ntr, "_fsh_widths", widths_while_a_worker_resolves)
+    tiles = resolver.list_browseable_tiles()
+
+    assert resolved == ["fsh"]
+    assert [t.tile_id for t in tiles] == [TILE]
