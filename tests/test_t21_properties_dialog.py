@@ -484,3 +484,22 @@ def test_a_read_only_t21_has_no_enabled_control(tmp_path):
         assert enabled == [dlg.var_choice, dlg.FindWindow(wx.ID_CANCEL)]
     finally:
         dlg.Destroy()
+
+
+def test_ok_removes_tile_id_0_without_other_changes(tmp_path):
+    import wx
+
+    from sc4pimx.SC4DatTools import CreateAProp
+    from sc4pimx.SC4T21Data import PROP_NETWORK_TILE_ID
+
+    global _APP
+    _APP = wx.App.Get() or wx.App(False)
+    vdat, source, _nb, _opened = _t21_vdat(tmp_path)
+    exemplar = source.entry.exemplar
+    exemplar.AddTextProp(CreateAProp(vdat.properties[PROP_NETWORK_TILE_ID], [0x4B00, 0]))
+    dlg = T21PropertiesDialog(None, exemplar, vdat)
+    try:
+        assert dlg.apply_to_exemplar()
+    finally:
+        dlg.Destroy()
+    assert list(exemplar.GetProp(PROP_NETWORK_TILE_ID)) == [0x4B00]

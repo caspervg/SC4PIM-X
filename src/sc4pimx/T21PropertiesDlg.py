@@ -497,8 +497,9 @@ class T21PropertiesDialog(sc.SizedDialog):
         if self.read_only:
             return False
         new_cfg = self.get_config()
-        # Size 0 crashes the game, so OK writes the size that the dialog shows.
-        if astuple(new_cfg) == self._shown_values and self.cfg.pattern_size != 0:
+        # OK also repairs what the dialog shows fixed: size 0 crashes the game, and tile ID 0 removes the T21.
+        repairs = self.cfg.pattern_size == 0 or 0 in self.cfg.tile_ids
+        if astuple(new_cfg) == self._shown_values and not repairs:
             return False
         apply_t21_config(self.exemplar, new_cfg, self.virtual_dat.properties)
         self.cfg = new_cfg
