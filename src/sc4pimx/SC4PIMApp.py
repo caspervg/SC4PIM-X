@@ -7592,10 +7592,7 @@ class MainFrame(wx.Frame):
             self.listItems.SetData(cat.descriptors)
             return
 
-        if self.t21ScopeChoice.IsShown():
-            self.t21ScopeChoice.Hide()
-            self.t21ScopeChoice.GetParent().Layout()
-        self.listItems.scope_filter = None
+        self._hide_t21_scope()
         self.listItems.fill_last_column = True
         if self.listItems.GetColumnCount() == 4 and self.listItems.columns == ['name', 'tgi', 'file', 'date']:
             self.listItems.DeleteAllItems()
@@ -7621,8 +7618,15 @@ class MainFrame(wx.Frame):
         )
         self.listItems.SetData(cat.descriptors)
 
+    def _hide_t21_scope(self):
+        if self.t21ScopeChoice.IsShown():
+            self.t21ScopeChoice.Hide()
+            self.t21ScopeChoice.GetParent().Layout()
+        self.listItems.scope_filter = None
+
     def FillItemsListModel(self, what):
         self.backupCat = None
+        self._hide_t21_scope()
         self.listItems.fill_last_column = True
         self.listItemsCat = what
         if self.listItems.GetColumnCount() == 2:

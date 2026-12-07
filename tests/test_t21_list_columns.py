@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import pytest
 import wx
 
 from sc4pimx.SC4PIMApp import LEXColumnFilterMark, VirtualListCtrl
@@ -116,3 +117,57 @@ def test_column_widths_are_saved_by_column_key():
     # The last column fills the list, so its width is not saved.
     models = _width_list(['name', 'file'], [260, 700], True)
     assert list_width_settings(models) == {'ColName': 260}
+
+
+class _Frame:
+    """The list part of MainFrame, with real wx controls."""
+
+    from sc4pimx.SC4PIMApp import MainFrame
+
+    FillItemsList = MainFrame.FillItemsList
+    FillItemsListModel = MainFrame.FillItemsListModel
+    OnT21ScopeChange = MainFrame.OnT21ScopeChange
+    _hide_t21_scope = MainFrame._hide_t21_scope
+    _resource_name_col_width = MainFrame._resource_name_col_width
+    _model_thumb_path = staticmethod(MainFrame._model_thumb_path)
+    del MainFrame
+
+    def __init__(self, window):
+        from sc4pimx.SC4PIMApp import LEXT21ScopeAll, LEXT21ScopeBaseGame
+
+        self.listItems = VirtualListCtrl(window)
+        self.t21ScopeChoice = wx.Choice(window, choices=[LEXT21ScopeAll, LEXT21ScopeBaseGame])
+        self.t21ScopeChoice.SetSelection(0)
+        self.t21ScopeChoice.Hide()
+        self._mw_settings = {'ColName': 240, 'ColTGI': 190, 'ColFile': 200}
+        self.listItemsCat = self.backupCat = None
+        self.virtualDAT = SimpleNamespace(standardModels=[])
+
+
+@pytest.fixture
+def frame():
+    app = wx.App.Get() or wx.App(False)
+    window = wx.Frame(None, size=(800, 600))
+    yield _Frame(window)
+    window.Destroy()
+    del app
+
+
+def _t21_category(*descs):
+    from sc4pimx.SC4PIMApp import T21_CATEGORY_ID
+
+    return SimpleNamespace(ID=T21_CATEGORY_ID, descriptors=list(descs))
+
+
+def test_a_model_list_after_the_t21_list_shows_every_model(frame):
+    plugin = _desc(is_base_game=False)
+    frame.FillItemsList(_t21_category(plugin))
+    frame.t21ScopeChoice.SetSelection(1)
+    frame.OnT21ScopeChange(True)
+    assert frame.listItems.list_datas == []
+
+    models = [SimpleNamespace(name='Model', fileName='m.dat')]
+    frame.FillItemsListModel(models)
+
+    assert frame.listItems.list_datas == models
+    assert not frame.t21ScopeChoice.IsShown()
