@@ -107,6 +107,7 @@ from .SC4Data import *
 from .SC4DataFunctions import (
     LOT_CONFIG_PROPERTY_FIRST,
     LOT_CONFIG_PROPERTY_LAST,
+    TEXTURE_FLAG_MIRROR,
     ToCoord,
     ToTile,
     ToUnsigned,
@@ -129,7 +130,6 @@ from .SC4T21Data import (
     FLIP_ANY,
     FLIP_FLIPPED_ONLY,
     allowed_rotations,
-    flip_lot_object_values,
     t21_display_name,
     t21_problems,
 )
@@ -345,6 +345,13 @@ def minmax(a, b):
     return (b, a)
 
 
+# Shortcuts of the lot-only tools: building, base texture, overlay texture, transit, water, land and mirror.
+T21_BLOCKED_KEYS = frozenset(map(ord, "btvewlm"))
+
+# A T21 prop can stand on the tiles next to its own tile, up to this many tiles from its tile.
+T21_PROP_REACH = 1
+
+
 def LotObjectExceedsBounds(values, max_x, max_y, is_t21=False):
     """True if a LotConfigPropertyLotObject row sits outside a max_x x max_y-tile lot.
 
@@ -353,26 +360,42 @@ def LotObjectExceedsBounds(values, max_x, max_y, is_t21=False):
     use their full min/max extent, props/flora only their centre point
     (both continuous tile coordinates), and 1x1-tile objects (base/overlay
     textures, water, land, transit) use the discrete tile index they occupy.
-    In T21 mode, props and flora are permitted to overhang the 1x1 tile.
+    In T21 mode, props and flora can be T21_PROP_REACH tiles outside the tile.
     """
     kind = values[0]
-    if is_t21 and kind in (1, 4):
-        return False
+    if kind in (1, 4):
+        reach = T21_PROP_REACH if is_t21 else 0
+        x, z = ToTile(values[3]), ToTile(values[5])
+        return x < -reach or z < -reach or x > max_x + reach or z > max_y + reach
     if kind == 0:
         return (
             ToTile(values[6]) < 0 or ToTile(values[7]) < 0
             or ToTile(values[8]) > max_x or ToTile(values[9]) > max_y
-        )
-    if kind in (1, 4):
-        return (
-            ToTile(values[3]) < 0 or ToTile(values[5]) < 0
-            or ToTile(values[3]) > max_x or ToTile(values[5]) > max_y
         )
     if kind in (2, 5, 6, TRANSIT_OBJECT_TYPE):
         tile_x = ToTileOrigin(values[3])
         tile_z = ToTileOrigin(values[5])
         return tile_x < 0 or tile_z < 0 or tile_x >= max_x or tile_z >= max_y
     return False
+
+
+# Turn about y of a full-geometry model for each lot object orientation, the turn of the offset of an RKT0 model.
+FULL_GEOMETRY_YAW = (0, -90, 180, 90)
+
+
+def cardinal_label_points(half_x, half_y, margin, turns=0):
+    """(label, x, y) of the N/S/E/W labels round a lot of half size (half_x, half_y), in centred lot space.
+    *turns* quarter turns of the lot frame against the city frame turn the points with it."""
+    points = (
+        (LEXFacingNorth, -1.0, -half_y - margin),
+        (LEXFacingSouth, -1.0, half_y + margin),
+        (LEXFacingEast, half_x + margin, -1.0),
+        (LEXFacingWest, -half_x - margin, -1.0),
+    )
+    for _ in range(turns % 4):
+        # The 2D view turns the lot by rotate_z(-90 * rotation2D).
+        points = tuple((label, -y, x) for label, x, y in points)
+    return points
 
 
 def QuadInQuad(qIn, qOut):
@@ -412,13 +435,9 @@ class LEDropTarget(wx.PyDropTarget):
         self.frame.SetMatForUnproj()
         px, py, pz = self.frame.UnProject(x, y)
         lot_x, lot_y = self.frame._exemplar_lot_size()
-        if self.frame.is_t21:
-            # Extended editing apron (+/- 1.5 tiles) for overhanging T21 props
-            if -24.0 <= px <= 24.0 and -24.0 <= py <= 24.0:
-                return d
-            return wx.DragNone
-        maxx = lot_x * 8
-        maxy = lot_y * 8
+        reach = T21_PROP_REACH * 16 if self.frame.is_t21 else 0
+        maxx = lot_x * 8 + reach
+        maxy = lot_y * 8 + reach
         minx = -maxx
         miny = -maxy
         if px >= minx and px <= maxx and py >= miny and py <= maxy:
@@ -1744,6 +1763,14 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             return bool(getattr(self, "visibleLayers3D", self._default_visible_layers()).get(key, True))
         return bool(getattr(self, "visibleLayers2D", self._default_visible_layers()).get(key, True))
 
+    def _sc4paths_visible(self, view):
+        return bool(self.modeDisplay & MODE_TE_ONLY) and self._is_layer_visible(view, LAYER_SC4PATHS)
+
+    def _lot_objects_visible(self, view, kind):
+        """True if the props (kind 1) or the flora (kind 4) show in *view*. The display mode applies in 2D only."""
+        mode, layer = (MODE_FLORA_ONLY, LAYER_FLORA) if kind == 4 else (MODE_PROP_ONLY, LAYER_PROPS)
+        return (view == "3d" or bool(self.modeDisplay & mode)) and self._is_layer_visible(view, layer)
+
     def SaveEditorState(self):
         try:
             save_lot_editor(self._editor_state())
@@ -2268,19 +2295,19 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         if self.is_t21 and self._t21_cfg is not None:
             cfg = self._t21_cfg
             warnings = [LEXT21SummaryError % problem_text(p) for p in t21_problems(cfg)]
-            for p_rec in getattr(self, "props", ()):
-                p_desc = self.virtualDAT.FindPropFromID(p_rec[12]) if hasattr(self, "virtualDAT") else None
-                if p_desc is None:
-                    continue
+            # FindPropFromID scans the props, and the summary shows on each click: look up each model once.
+            descs = self._summary_prop_descs
+            for model in dict.fromkeys(p_rec[12] for p_rec in getattr(self, "props", ())):
+                if model not in descs:
+                    descs[model] = self.virtualDAT.FindPropFromID(model) if hasattr(self, "virtualDAT") else None
+                p_desc = descs[model]
                 p_ex = getattr(p_desc, "exemplar", None)
                 if p_ex is None:
                     continue
                 if len(allowed_rotations(cfg.rotations)) > 1 and p_ex.GetProp(RKT0) is not None:
                     warnings.append(LEXT21SummaryWarning % (LEXT21Rkt0Warning, p_desc.name))
-                    break
                 if cfg.flips in (FLIP_ANY, FLIP_FLIPPED_ONLY) and p_ex.GetProp(RKT4) is not None and p_ex.GetProp(RKT4XM) is None:
                     warnings.append(LEXT21SummaryWarning % (LEXT21Rkt4FlipWarning, p_desc.name))
-                    break
             lines = [
                 LEXT21SummaryTitle,
                 "",
@@ -2430,6 +2457,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         if len(self.selected) == 1:
             values = self._lot_config_for_selection(self.selected[0])
             if values is not None:
+                values = self._shown_row(values)
                 cx = ToCoord(values[3])
                 cy = ToCoord(values[5])
                 bounds = (
@@ -2499,15 +2527,18 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         if target is None or target[0] not in (0, 1, 4):
             return
         self._push_undo()
-        dx = px - ToCoord(target[3])
-        dy = py - ToCoord(target[5])
-        target[3] = ToUnsigned(int(px * 65536))
-        target[5] = ToUnsigned(int(py * 65536))
+        # The fields show the row as it is on screen.
+        shown = self._shown_row(target)
+        dx = px - ToCoord(shown[3])
+        dy = py - ToCoord(shown[5])
+        shown[3] = ToUnsigned(int(px * 65536))
+        shown[5] = ToUnsigned(int(py * 65536))
         for idx in (6, 8):
-            target[idx] = ToUnsigned(int((ToCoord(target[idx]) + dx) * 65536))
+            shown[idx] = ToUnsigned(int((ToCoord(shown[idx]) + dx) * 65536))
         for idx in (7, 9):
-            target[idx] = ToUnsigned(int((ToCoord(target[idx]) + dy) * 65536))
-        target[4] = ToUnsigned(int(height * 65536))
+            shown[idx] = ToUnsigned(int((ToCoord(shown[idx]) + dy) * 65536))
+        shown[4] = ToUnsigned(int(height * 65536))
+        self._store_shown_row(target, shown)
         if target[0] == 0:
             self.building[:-1] = target[:]
         else:
@@ -2517,10 +2548,10 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     prop[:13] = target
                     break
         q = self.quadSelected[0]
-        q[0] = ToCoord(target[6])
-        q[1] = ToCoord(target[7])
-        q[2] = ToCoord(target[8])
-        q[3] = ToCoord(target[9])
+        q[0] = ToCoord(shown[6])
+        q[1] = ToCoord(shown[7])
+        q[2] = ToCoord(shown[8])
+        q[3] = ToCoord(shown[9])
         self.UpdatePIM()
         self.UpdateSelectionInspector()
         self.on_draw()
@@ -2532,6 +2563,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         values = self._lot_config_for_selection(self.selected[0])
         if values is None or values[0] not in (0, 1, 4):
             return
+        values = self._shown_row(values)
         # A CW Rotate step maps the rotation flag c -> (c - 1) mod 4, so to
         # reach an absolute facing the step count is (current - target).
         steps = ((values[2] & 15) - rotation) % 4
@@ -2761,11 +2793,10 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 bOk = True
         if not bOk:
             return
-        self._push_undo()
         rot = int(orientation) & 3
         if vType in (1, 4) and rot in (1, 3):
             width, depth = depth, width
-        flag = rot | (0x80000000 if (mirror and vType == 2) else 0)
+        flag = rot | (TEXTURE_FLAG_MIRROR if (mirror and vType == 2) else 0)
         xmin = posX - width / 2.0
         ymin = posY - depth / 2.0
         xmax = posX + width / 2.0
@@ -2776,7 +2807,11 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         ymin = ToUnsigned(ymin * 1048576)
         xmax = ToUnsigned(xmax * 1048576)
         ymax = ToUnsigned(ymax * 1048576)
-        v = [vType, 0, flag, posX, 0, posY, xmin, ymin, xmax, ymax, 0, currentID, v12]
+        # posX, posY and the orientation are on screen.
+        v = self._shown_row([vType, 0, flag, posX, 0, posY, xmin, ymin, xmax, ymax, 0, currentID, v12])
+        if LotObjectExceedsBounds(v, *self._exemplar_lot_size(), self.is_t21):
+            return
+        self._push_undo()
         # Cache first: an asset that fails to load must not be left in the lot.
         self.PreCacheObject(v[:])
         self.exemplar.AddTextProp(CreateAProp(self.virtualDAT.properties[lastIDProp], v[:]))
@@ -3086,6 +3121,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 if values is None:
                     break
                 if values[11] == id:
+                    # Turn the row as it is on screen.
+                    stored, values = values, self._shown_row(values)
                     flag = values[2]
                     rot = flag & 15
                     flag = (flag & 4294967280) + rotOrder[rot]
@@ -3113,6 +3150,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                         q[1] = ToCoord(values[7])
                         q[2] = ToCoord(values[8])
                         q[3] = ToCoord(values[9])
+                    self._store_shown_row(stored, values)
+                    values = stored
                     if values[0] == 0:
                         self.building[:-1] = values[:]
                     elif values[0] == 1 or values[0] == 4:
@@ -3164,6 +3203,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 if values is None:
                     break
                 if values[11] == id:
+                    values = self._shown_row(values)
                     if xMin is None:
                         xMin = ToCoord(values[6])
                     else:
@@ -3190,6 +3230,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 if values is None:
                     break
                 if values[11] == id:
+                    # Turn the row as it is on screen.
+                    stored, values = values, self._shown_row(values)
                     flag = values[2]
                     rot = flag & 15
                     flag = (flag & 4294967280) + rotOrder[rot]
@@ -3220,6 +3262,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                         q[1] = ToCoord(values[7])
                         q[2] = ToCoord(values[8])
                         q[3] = ToCoord(values[9])
+                    self._store_shown_row(stored, values)
+                    values = stored
                     if values[0] == 0:
                         self.building[:-1] = values[:]
                     elif values[0] == 1 or values[0] == 4:
@@ -3261,8 +3305,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
     def _rotate_pane(self, pane, delta):
         attr = "rotation2D" if pane == "2d" else "rotation3D"
         setattr(self, attr, (getattr(self, attr) + delta) % 4)
-        if self.is_t21 and pane == "2d":
-            self._t21_user_view_rot = (self._t21_user_view_rot + delta) % 4
+        if self.is_t21:
+            self._t21_user_view_rot[pane] = (self._t21_user_view_rot[pane] + delta) % 4
         self.glCanvas2D.Refresh(False)
 
     def OnRotateViewRight(self, event):
@@ -3577,6 +3621,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 if values is None:
                     break
                 if values[11] == id:
+                    values = self._shown_row(values)
                     if xMin is None:
                         xMin = ToCoord(values[6])
                     else:
@@ -3605,6 +3650,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 if values is None:
                     break
                 if values[11] == id:
+                    # Align on screen.
+                    stored, values = values, self._shown_row(values)
                     if anchor_avg:
                         own = (ToCoord(values[ids[1]]) + ToCoord(values[ids[2]])) / 2
                     else:
@@ -3617,12 +3664,13 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     q[1] = ToCoord(values[7])
                     q[2] = ToCoord(values[8])
                     q[3] = ToCoord(values[9])
+                    self._store_shown_row(stored, values)
                     what = self.props
                     if values[0] == 4:
                         what = self.floras
                     for prop in what:
                         if prop[11] == id:
-                            prop[:13] = values
+                            prop[:13] = stored
                             break
 
                     break
@@ -3798,7 +3846,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             25: self.OnRedo,
             99: self.OnFitView,
         }
-        if self.is_t21 and key in (98, 116, 118, 101, 119, 108, 109):
+        if self.is_t21 and key in T21_BLOCKED_KEYS:
             return True
         if key in func2call.keys():
             func2call[key](event)
@@ -4756,13 +4804,14 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         self.RefreshAssetBrowser()
         return
 
-    def LoadPropModel(self, propID):
+    def LoadPropModel(self, propID, in_lot=True):
+        """(viewer, name) of a prop model. With *in_lot*, the asset list of the lot gets the model."""
         selectedDesc = None
         if propID in self.virtualDAT.categories:
             selectedDesc = self._selected_family_desc(propID)
             if selectedDesc is not None:
                 name = self.virtualDAT.categories[propID].Name
-                if propID not in self.lotFamiliesPropID:
+                if in_lot and propID not in self.lotFamiliesPropID:
                     self.lotFamiliesPropID.append(propID)
             else:
                 return (None, "not found")
@@ -4785,10 +4834,10 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
 
         if selectedDesc is None:
             return (None, "not found")
-        if IsEffectDesc(selectedDesc):
+        if in_lot and IsEffectDesc(selectedDesc):
             if selectedDesc not in self.lotEffectDescs:
                 self.lotEffectDescs.append(selectedDesc)
-        elif selectedDesc not in self.lotPropDescs:
+        elif in_lot and selectedDesc not in self.lotPropDescs:
             self.lotPropDescs.append(selectedDesc)
         propViewer = model_viewer(selectedDesc.exemplar, self.virtualDAT)
         if propViewer is not None:
@@ -4808,13 +4857,14 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
 
         return (propViewer, name)
 
-    def LoadFloraModel(self, propID):
+    def LoadFloraModel(self, propID, in_lot=True):
+        """(viewer, name) of a flora model. With *in_lot*, the asset list of the lot gets the model."""
         selectedDesc = None
         if propID in self.virtualDAT.categories:
             selectedDesc = self._selected_family_desc(propID)
             if selectedDesc is not None:
                 name = self.virtualDAT.categories[propID].Name
-                if propID not in self.lotFamiliesPropID:
+                if in_lot and propID not in self.lotFamiliesPropID:
                     self.lotFamiliesPropID.append(propID)
             else:
                 return (None, "not found")
@@ -4829,7 +4879,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
 
         if selectedDesc is None:
             return (None, "not found")
-        if selectedDesc not in self.lotFloraDescs:
+        if in_lot and selectedDesc not in self.lotFloraDescs:
             self.lotFloraDescs.append(selectedDesc)
         propViewer = model_viewer(selectedDesc.exemplar, self.virtualDAT)
         if propViewer is not None:
@@ -4944,6 +4994,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         # instead of rescanning the growing prop/flora list per object (O(n^2)).
         self._propViewerByModel = {}
         self._floraViewerByModel = {}
+        self._summary_prop_descs = {}
         # Effect membership is a fixed set of model IIDs; resolve it once rather
         # than rescanning the effect category's descriptors for every prop.
         self._effectModelIds = self._collect_effect_model_ids()
@@ -5017,43 +5068,47 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
 
     def Display(self, exemplar, virtualDAT, bForIcon=False):
         wx.BeginBusyCursor()
-        # A newly opened lot always starts from its deterministic default
-        # context; regenerated variations are deliberately not persisted.
-        self._contextNonce = None
-        self._icon_render = bool(bForIcon)
-        self.exemplar = exemplar
-        self.virtualDAT = virtualDAT
-        self.is_t21 = bool(getattr(exemplar, "IsT21", None) and exemplar.IsT21())
-        lot_x, lot_y = self._exemplar_lot_size()
-        self.lotSizeX = lot_x
-        self.lotSizeY = lot_y
-        self.lotSizeXOver = lot_x * 16
-        self.lotSizeYOver = lot_y * 16
-        self.lotSizeXOffset = lot_x * 8
-        self.lotSizeYOffset = lot_y * 8
-        self._apply_preview_night_mode()
-        self._update_temporal_controls()
-        self.PreCache()
-        self._t21_display(exemplar, virtualDAT)
-        if self.is_t21:
-            self._context_cache_key = None
-            self._context_scene = None
-            self._context_mesh = None
-        else:
-            self._rebuild_city_context()
-        self.posy = 0
-        self.posx = 0
-        self.posz = 10
-        self.pos3Dy = 0
-        self.pos3Dx = 0
-        self.pos3Dz = -10
-        self._update_lot_context()
-        self._update_context_buttons()
-        self._update_context_ambient_timer()
-        if not bForIcon:
-            self.RefreshAssetBrowser()
-            self.UpdateSelectionInspector()
-        wx.EndBusyCursor()
+        try:
+            # A newly opened lot always starts from its deterministic default
+            # context; regenerated variations are deliberately not persisted.
+            self._contextNonce = None
+            self._icon_render = bool(bForIcon)
+            self.exemplar = exemplar
+            self.virtualDAT = virtualDAT
+            self.is_t21 = bool(getattr(exemplar, "IsT21", None) and exemplar.IsT21())
+            lot_x, lot_y = self._exemplar_lot_size()
+            self.lotSizeX = lot_x
+            self.lotSizeY = lot_y
+            self.lotSizeXOver = lot_x * 16
+            self.lotSizeYOver = lot_y * 16
+            self.lotSizeXOffset = lot_x * 8
+            self.lotSizeYOffset = lot_y * 8
+            self._apply_preview_night_mode()
+            self._update_temporal_controls()
+            # PreCache drops the texture list, so free the network tile textures first.
+            self._release_t21_gl_textures()
+            self.PreCache()
+            self._t21_display(exemplar, virtualDAT)
+            if self.is_t21:
+                self._context_cache_key = None
+                self._context_scene = None
+                self._context_mesh = None
+            else:
+                self._rebuild_city_context()
+            self.posy = 0
+            self.posx = 0
+            self.posz = 10
+            self.pos3Dy = 0
+            self.pos3Dx = 0
+            self.pos3Dz = -10
+            self._update_lot_context()
+            self._update_context_buttons()
+            self._update_context_ambient_timer()
+            if not bForIcon:
+                self.RefreshAssetBrowser()
+                self.UpdateSelectionInspector()
+        finally:
+            wx.EndBusyCursor()
         self.t2 = wx.CallLater(500, self.on_draw)
 
     def init_gl(self):
@@ -5824,7 +5879,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                         self.quadHighs = [[minx, miny, maxx, maxy]]
                 draw_transit_overlay(self, texData, self.modeEdit == MODE_EDIT_TRANSIT, rot2D, scaling)
 
-        if self.modeDisplay & MODE_TE_ONLY and self._is_layer_visible("2d", LAYER_SC4PATHS):
+        if self._sc4paths_visible("2d"):
             for texData in self.te:
                 draw_sc4path_overlay_2d(self, texData, self.modeEdit == MODE_EDIT_TRANSIT)
 
@@ -5899,13 +5954,12 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                         "%.02f" % ToCoord(self.building[4]),
                         rot2D,
                     )
-        if self.modeDisplay & MODE_PROP_ONLY and self._is_layer_visible("2d", LAYER_PROPS):
+        if self._lot_objects_visible("2d", 1):
             selected_ids = set(self.selected)
             markers = []
             labels = []
-            t21_flip = self.is_t21 and self._t21_tile_flip
             for prop, propViewer in zip(self.props, self.propViewers):
-                rv = flip_lot_object_values(prop) if t21_flip else prop
+                rv = self._shown_row(prop)
                 minx = ToCoord(rv[6])
                 miny = ToCoord(rv[7])
                 maxx = ToCoord(rv[8])
@@ -5933,13 +5987,12 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             for label_x, label_y, label_text in labels:
                 self._draw_text(label_x, label_y, label_text, rot2D)
 
-        if self.modeDisplay & MODE_FLORA_ONLY and self._is_layer_visible("2d", LAYER_FLORA):
+        if self._lot_objects_visible("2d", 4):
             selected_ids = set(self.selected)
             markers = []
             labels = []
-            t21_flip = self.is_t21 and self._t21_tile_flip
             for prop in self.floras:
-                rv = flip_lot_object_values(prop) if t21_flip else prop
+                rv = self._shown_row(prop)
                 minx = ToCoord(rv[6])
                 miny = ToCoord(rv[7])
                 maxx = ToCoord(rv[8])
@@ -6004,22 +6057,9 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         y = self.lotSizeYOffset
         if not x or not y:
             return
-        margin = 6.0
-        if self.is_t21:
-            # In T21 exemplar space, NW sits at (lx=16, lz=16) so North is +y and West is +x
-            cardinal_pts = (
-                (LEXFacingNorth, -1.0, y + margin),
-                (LEXFacingSouth, -1.0, -y - margin),
-                (LEXFacingEast, -x - margin, -1.0),
-                (LEXFacingWest, x + margin, -1.0),
-            )
-        else:
-            cardinal_pts = (
-                (LEXFacingNorth, -1.0, -y - margin),
-                (LEXFacingSouth, -1.0, y + margin),
-                (LEXFacingEast, x + margin, -1.0),
-                (LEXFacingWest, -x - margin, -1.0),
-            )
+        # A T21 tile shows turned against the city, so turn the labels back to the city frame.
+        turns = (self.rotation2D - self._t21_user_view_rot["2d"]) % 4 if self.is_t21 else 0
+        cardinal_pts = cardinal_label_points(x, y, 6.0, turns)
         for label, lx, ly in cardinal_pts:
             self._draw_text(
                 lx,
@@ -6180,6 +6220,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         shadow=False,
         shadow_projection=None,
         translated_pos=None,
+        mirrored=False,
     ):
         if shadow:
             # Shadow order is irrelevant because every caster contributes to
@@ -6267,7 +6308,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             mvp,
             normal_mat,
             frame_time=getattr(self, "_animation_frame_time", None),
-            mirrored=getattr(self, "_draw_mirrored", False),
+            mirrored=mirrored,
         )
 
     def DrawModel(
@@ -6284,6 +6325,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         shadow_direction=None,
         shadow_origin_y=0.0,
         anchor=None,
+        mirrored=False,
     ):
         if viewZoom is None:
             viewZoom = zoom
@@ -6349,6 +6391,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 shadow_origin_y=shadow_origin_y,
                 anchor=anchor,
                 full_geometry=full_geometry,
+                mirrored=mirrored,
             )
         return
 
@@ -6368,6 +6411,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         shadow_origin_y=0.0,
         anchor=None,
         full_geometry=False,
+        mirrored=False,
     ):
         render = self._render_context
 
@@ -6413,6 +6457,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     model_batches,
                     shadow=shadow,
                     shadow_projection=shadow_projection(projector_yaw, oy),
+                    mirrored=mirrored,
                     translated_pos=(ax + ox, ay + oy, az + oz),
                 )
                 return
@@ -6431,6 +6476,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     model_batches,
                     shadow=shadow,
                     shadow_projection=shadow_projection(projector_yaw, oy),
+                    mirrored=mirrored,
                 )
             return
         if anchor is not None:
@@ -6451,12 +6497,15 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     shadow_origin_y=shadow_origin_y,
                     anchor=None,
                     full_geometry=full_geometry,
+                    mirrored=mirrored,
                 )
             return
         if what.__class__ in (SC4ModelMesh, SC4Model1MeshPerZoom) and full_geometry:
             # Like the game, a full-geometry model turns with the object and the view, and its offset does not turn
             mesh = what.mainMesh if what.__class__ == SC4ModelMesh else what.s3dMeshes[zoom]
-            yaw = (180, -90, 0, 90)[0] - (180, -90, 0, 90)[rotFlag]
+            yaw = FULL_GEOMETRY_YAW[rotFlag]
+            if shadow:
+                yaw += self.SHADOW_PROJECTOR_YAW
             with render.pushed():
                 render.translate(-offset[0], offset[1], -offset[2])
                 render.rotate(yaw, 0, 1, 0)
@@ -6467,6 +6516,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     model_batches,
                     shadow=shadow,
                     shadow_projection=shadow_projection(yaw, offset[1]),
+                    mirrored=mirrored,
                 )
         elif what.__class__ in (SC4ModelMesh, SC4Model1MeshPerZoom):
             # RKT3 is RKT0 with one mesh per zoom: the game places both facing the camera
@@ -6521,6 +6571,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     model_batches,
                     shadow=shadow,
                     shadow_projection=shadow_projection(projector_yaw, offset[1]),
+                    mirrored=mirrored,
                 )
         elif what.__class__ == ATC:
             # ATC billboards are screen-facing animated sprites; skip them as
@@ -6584,10 +6635,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         half_y = lotSizeYOver * 0.5
         zero_offset = (0, 0, 0)
 
-        t21_flip = self.is_t21 and self._t21_tile_flip
-
         def cast(record, viewer):
-            rv = flip_lot_object_values(record) if t21_flip else record
+            rv = self._shown_row(record)
             offsetX = ToCoord(rv[3]) - half_x
             origin_y = ToCoord(rv[4])
             offsetZ = ToCoord(rv[5]) - half_y
@@ -6631,7 +6680,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                         cast(self.building, self.buildingViewer[self.currentBuilding])
                 except IndexError:
                     pass
-            if self._is_layer_visible("3d", LAYER_PROPS):
+            if self._lot_objects_visible("3d", 1):
                 for prop, propViewer in zip(self.props, self.propViewers):
                     if propViewer is None or propViewer.viewingData == []:
                         continue
@@ -6640,7 +6689,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     if not self._viewer_casts_shadow(propViewer):
                         continue
                     cast(prop, propViewer)
-            if self._is_layer_visible("3d", LAYER_FLORA):
+            if self._lot_objects_visible("3d", 4):
                 for flora, floraViewer in zip(self.floras, self.floraViewers):
                     if floraViewer is None or floraViewer.viewingData == []:
                         continue
@@ -6837,13 +6886,13 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             transparent_atcs = []
 
             def defer_atc(record, viewer):
-                rv = flip_lot_object_values(record) if self.is_t21 and self._t21_tile_flip else record
+                rv = self._shown_row(record)
                 x = ToCoord(rv[3]) - half_x
                 y = ToCoord(rv[4])
                 z = ToCoord(rv[5]) - half_y
                 transparent_atcs.append((_atc_anchor_depth(scene_mvp, x, y, z), rv, viewer))
 
-            if self._is_layer_visible("3d", LAYER_PROPS):
+            if self._lot_objects_visible("3d", 1):
                 for prop, propViewer in zip(self.props, self.propViewers):
                     if not self._viewer_is_temporally_active(propViewer):
                         continue
@@ -6856,7 +6905,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     if what.__class__ == ATC:
                         defer_atc(prop, tempViewer)
                     else:
-                        rv = flip_lot_object_values(prop) if self.is_t21 and self._t21_tile_flip else prop
+                        rv = self._shown_row(prop)
                         offsetX = ToCoord(rv[3]) - half_x
                         origin_y = ToCoord(rv[4])
                         offsetZ = ToCoord(rv[5]) - half_y
@@ -6872,7 +6921,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                             anchor=(offsetX, origin_y, offsetZ),
                         )
 
-            if self._is_layer_visible("3d", LAYER_FLORA):
+            if self._lot_objects_visible("3d", 4):
                 for prop, propViewer in zip(self.floras, self.floraViewers):
                     if not self._viewer_is_temporally_active(propViewer):
                         continue
@@ -6885,7 +6934,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     if what.__class__ == ATC:
                         defer_atc(prop, tempViewer)
                     else:
-                        rv = flip_lot_object_values(prop) if self.is_t21 and self._t21_tile_flip else prop
+                        rv = self._shown_row(prop)
                         offsetX = ToCoord(rv[3]) - half_x
                         origin_y = ToCoord(rv[4])
                         offsetZ = ToCoord(rv[5]) - half_y
@@ -6919,13 +6968,12 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         finally:
             self._frame_sc4model_cache = None
 
-        if self.is_t21:
-            glClear(GL_DEPTH_BUFFER_BIT)
-            self._t21_draw_paths_3d()
-        elif self.modeDisplay & MODE_TE_ONLY and self._is_layer_visible("3d", LAYER_SC4PATHS):
+        if self._sc4paths_visible("3d"):
             # Final overlay pass: keep the rendered scene, but discard its
             # depth so SC4Path lines remain readable over models and props.
             glClear(GL_DEPTH_BUFFER_BIT)
+            if self.is_t21:
+                self._t21_draw_paths_3d()
             for texData in self.te:
                 draw_sc4path_overlay_3d(self, texData, self.modeEdit == MODE_EDIT_TRANSIT)
 
@@ -7097,6 +7145,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 if values is None:
                     break
                 if values[11] == id:
+                    values = self._shown_row(values)
                     if xMin is None:
                         xMin = ToCoord(values[6])
                     else:
@@ -7122,8 +7171,6 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         return [xCenter, 0, yCenter, xMin, yMin, xMax, yMax]
 
     def MoveByAmount(self, dx, dy, dz):
-        if self.is_t21 and self._t21_tile_flip:
-            dx = -dx
         lotSizeXOver, lotSizeYOver = self._exemplar_lot_size()
         bbox = []
         dSx = 0
@@ -7149,10 +7196,12 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 q[1] += dy
                 q[3] += dy
             for lcp in range(2297284864, 2297286144):
-                values = self.exemplar.GetProp(lcp)
-                if values is None:
+                stored = self.exemplar.GetProp(lcp)
+                if stored is None:
                     break
-                if values[11] == id:
+                if stored[11] == id:
+                    # dx and dy are on screen, so move the shown row.
+                    values = self._shown_row(stored)
                     oldValues = values[:]
                     if dz != 0:
                         new_y = ToCoord(values[4]) + dz * 0.1
@@ -7193,25 +7242,16 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                             v[9] = ToUnsigned(q[3] * 65536)
                             self.building[:-1] = v[:]
                     elif values[0] == 1 or values[0] == 4:
-                        if not self.is_t21:
-                            if ToTile(values[3]) < 0:
-                                values[:] = oldValues
-                                q[:] = oldq
-                            if ToTile(values[5]) < 0:
-                                values[:] = oldValues
-                                q[:] = oldq
-                            if ToTile(values[3]) > lotSizeXOver:
-                                values[:] = oldValues
-                                q[:] = oldq
-                            if ToTile(values[5]) > lotSizeYOver:
-                                values[:] = oldValues
-                                q[:] = oldq
+                        if LotObjectExceedsBounds(values, lotSizeXOver, lotSizeYOver, self.is_t21):
+                            values[:] = oldValues
+                            q[:] = oldq
+                        self._store_shown_row(stored, values)
                         what = self.props
                         if values[0] == 4:
                             what = self.floras
                         for prop in what:
                             if prop[11] == id:
-                                prop[:13] = values
+                                prop[:13] = stored
                                 break
 
                         if self.snapSize != 0:
@@ -7228,7 +7268,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                             v[9] = ToUnsigned(q[3] * 65536)
                             for prop in what:
                                 if prop[11] == id:
-                                    prop[:13] = v
+                                    prop[:13] = self._shown_row(v)
                                     break
 
                     elif values[0] == 2:
@@ -7477,12 +7517,15 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     if values is None:
                         break
                     if values[11] == id:
-                        values[3] = ToUnsigned((q[0] + q[2]) / 2 * 65536)
-                        values[5] = ToUnsigned((q[1] + q[3]) / 2 * 65536)
-                        values[6] = ToUnsigned(q[0] * 65536)
-                        values[7] = ToUnsigned(q[1] * 65536)
-                        values[8] = ToUnsigned(q[2] * 65536)
-                        values[9] = ToUnsigned(q[3] * 65536)
+                        # q is the box on screen, so write it in the shown frame.
+                        shown = self._shown_row(values)
+                        shown[3] = ToUnsigned((q[0] + q[2]) / 2 * 65536)
+                        shown[5] = ToUnsigned((q[1] + q[3]) / 2 * 65536)
+                        shown[6] = ToUnsigned(q[0] * 65536)
+                        shown[7] = ToUnsigned(q[1] * 65536)
+                        shown[8] = ToUnsigned(q[2] * 65536)
+                        shown[9] = ToUnsigned(q[3] * 65536)
+                        self._store_shown_row(values, shown)
                         if values[0] == 0:
                             self.building[:-1] = values[:]
                         else:

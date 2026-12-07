@@ -192,6 +192,10 @@ def ToCoord(val):
         raise
 
 
+# Bit of a texture or tile flag that mirrors the texture (u -> 1 - u)
+TEXTURE_FLAG_MIRROR = 0x80000000
+
+
 def texture_coords_for_flag(flag):
     coords = [(0, 1), (0, 0), (1, 0), (1, 1)]
     rotation = flag & 15
@@ -201,7 +205,7 @@ def texture_coords_for_flag(flag):
         coords = [coords[1], coords[2], coords[3], coords[0]]
     elif rotation == 3:
         coords = [coords[3], coords[0], coords[1], coords[2]]
-    if flag & 2147483648 == 2147483648:
+    if flag & TEXTURE_FLAG_MIRROR:
         coords = [(1 - u, v) for u, v in coords]
     return coords
 

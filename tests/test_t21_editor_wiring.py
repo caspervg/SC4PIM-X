@@ -104,12 +104,14 @@ def _t21_editor(monkeypatch, page_exemplar):
     page = SimpleNamespace(parent=nb, descriptor=SimpleNamespace(name="Old"),
                            exemplar=exemplar if page_exemplar is None else page_exemplar)
     nb.FindPage = lambda p: 3 if p is page else -1
-    ed = SimpleNamespace(exemplar=exemplar, descPage=page,
+    nb.rename_tab = lambda p, name: SC4NoteBook.rename_tab(nb, p, name)
+    ed = SimpleNamespace(exemplar=exemplar, descPage=page, is_t21=True,
                          virtualDAT=SimpleNamespace(RefreshT21Descriptor=lambda d, ex: refreshed.append(d)))
     for name in ("_load_t21_backdrop", "_update_lot_context", "UpdateSelectionInspector", "_request_draw",
                  "UpdatePIM"):
         setattr(ed, name, lambda: None)
     ed._own_page = lambda: LotEditorWin._own_page(ed)
+    ed.RefreshT21State = lambda: LotEditorWin.RefreshT21State(ed)
     LotEditorWin._t21_config_changed(ed)
     return page, titles, refreshed
 
@@ -177,3 +179,319 @@ def test_a_shadowed_t21_tab_does_not_save(monkeypatch):
     App.NoteBookPanel.OnSaveTab(page, None)
 
     assert shown and shown[0][0] == App.LEXT21ShadowedReadOnlyMsg
+
+
+def test_a_read_only_t21_does_not_change(monkeypatch):
+    from sc4pimx import SC4T21Editor as LP
+    from sc4pimx import T21ManagerDlg
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    written, picked = [], []
+    monkeypatch.setattr(LP, "apply_t21_config", lambda *a: written.append(a))
+    monkeypatch.setattr(T21ManagerDlg, "pick_network_tile", lambda *a: picked.append(a) or 0x4B00)
+    ed = SimpleNamespace(_t21_is_read_only=lambda: True, _t21_config_changed=lambda: None)
+    ed._t21_write_config = lambda cfg: LotEditorWin._t21_write_config(ed, cfg)
+
+    LotEditorWin._on_t21_pick_tile(ed, None)
+    LotEditorWin._t21_write_config(ed, object())
+
+    assert written == [] and picked == []
+
+
+def test_the_props_of_a_neighbouring_t21_stay_out_of_the_lot_asset_list(monkeypatch):
+    import sc4pimx.SC4LotPreview as preview
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    monkeypatch.setattr(preview, "model_viewer", lambda exemplar, vdat: None)
+    prop = SimpleNamespace(name="Lamp", exemplar=SimpleNamespace(entry=SimpleNamespace(tgi=(0, 0, 0x1234))))
+    flora = SimpleNamespace(name="Tree", exemplar=SimpleNamespace(entry=SimpleNamespace(tgi=(0, 0, 0x5678))))
+    vdat = SimpleNamespace(categories={210746660: SimpleNamespace(descriptors=[prop]),
+                                       1830116951: SimpleNamespace(descriptors=[flora])})
+    row = SimpleNamespace(GetPropRange=lambda lo, hi: {lo: [1] + [0] * 11 + [0x1234], lo + 1: [4] + [0] * 11 + [0x5678]})
+    ed = SimpleNamespace(virtualDAT=vdat, lotFamiliesPropID=[], lotPropDescs=[], lotEffectDescs=[], lotFloraDescs=[],
+                         _propViewerByModel={}, _floraViewerByModel={}, s3DTexturesHolder=None)
+    ed.LoadPropModel = lambda iid, in_lot=True: LotEditorWin.LoadPropModel(ed, iid, in_lot)
+    ed.LoadFloraModel = lambda iid, in_lot=True: LotEditorWin.LoadFloraModel(ed, iid, in_lot)
+
+    desc = SimpleNamespace(name="T21", exemplar=row)
+    rows = LotEditorWin._t21_desc_props(ed, desc)
+
+    assert [r[0][12] for r in rows] == [0x1234, 0x5678]
+    assert ed.lotPropDescs == [] and ed.lotFloraDescs == []
+    # An edit in another editor, or an override with the same TGI, shows at the next look.
+    desc.exemplar = SimpleNamespace(GetPropRange=lambda lo, hi: {lo: [1] + [0] * 11 + [0x1234]})
+    assert [r[0][12] for r in LotEditorWin._t21_desc_props(ed, desc)] == [0x1234]
+    LotEditorWin.LoadPropModel(ed, 0x1234)
+    assert ed.lotPropDescs == [prop]
+
+
+def test_a_turn_of_the_3d_view_stays_when_the_tile_rotation_changes():
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4T21Data import t21_view_rotation
+
+    ed = SimpleNamespace(is_t21=True, rotation2D=0, rotation3D=0, _t21_user_view_rot={"2d": 0, "3d": 0},
+                         _t21_tile_rot=0, _t21_tile_flip=False, glCanvas2D=SimpleNamespace(Refresh=lambda _e: None))
+    LotEditorWin._t21_sync_camera(ed)
+
+    LotEditorWin._rotate_pane(ed, "3d", 1)
+    ed._t21_tile_rot = 1
+    LotEditorWin._t21_sync_camera(ed)
+
+    assert ed.rotation3D == t21_view_rotation(1, 1, False)
+    assert ed.rotation2D == t21_view_rotation(0, 1, False)
+
+
+def _tile_editor(monkeypatch, picked):
+    from sc4pimx import SC4T21Editor as LP
+    from sc4pimx import T21ManagerDlg
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4T21Data import new_t21_config
+
+    monkeypatch.setattr(T21ManagerDlg, "pick_network_tile", lambda *a: picked)
+    monkeypatch.setattr(LP, "default_layout", lambda tid: "piece" if tid == 0x5D340100 else "single")
+    resolver = SimpleNamespace(resolve=lambda tid: tid, suggest_variation_for_t21=lambda asset, wealths: 3)
+    written = []
+    ed = SimpleNamespace(_t21_cfg=new_t21_config((0x4B00, 0x4C00), "T21"), _t21_tile_id=0x4B00,
+                         _t21_sim_base="adopted", _t21_sim_piece=(1, 0), _t21_sim_anchor=None,
+                         _t21_sim_layout="run", _t21_variation=0, _t21_is_read_only=lambda: False,
+                         _t21_tile_choice=SimpleNamespace(GetSelection=lambda: 0),
+                         virtualDAT=SimpleNamespace(GetNetworkTileResolver=lambda: resolver),
+                         _t21_write_config=written.append)
+    for name in ("_t21_tid", "_t21_select_tile"):
+        setattr(ed, name, getattr(LotEditorWin, name).__get__(ed))
+    return ed, written
+
+
+def test_a_cancelled_tile_pick_or_the_same_tile_keeps_the_adopted_neighbourhood(monkeypatch):
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    ed, written = _tile_editor(monkeypatch, None)
+
+    LotEditorWin._on_t21_pick_tile(ed, None)
+    LotEditorWin._on_t21_tile_select(ed, None)
+
+    assert ed._t21_sim_base == "adopted" and ed._t21_sim_layout == "run" and written == []
+
+
+def test_change_tile_sets_the_layout_and_the_variation_of_the_new_tile(monkeypatch):
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    ed, written = _tile_editor(monkeypatch, 0x5D340100)
+
+    LotEditorWin._on_t21_pick_tile(ed, None)
+
+    assert written[0].tile_ids == (0x5D340100, 0x4C00)
+    assert ed._t21_tile_id == 0x5D340100 and ed._t21_sim_layout == "piece" and ed._t21_variation == 3
+    assert ed._t21_sim_base is None and ed._t21_sim_piece is None
+
+
+def _piece_editor(cells_for_turn):
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    refreshed = []
+    ed = SimpleNamespace(_t21_tile_rot=0, _t21_tile_flip=False, _t21_sim=True, _t21_sim_layout="piece",
+                         _t21_sim_piece=(7, 0), _t21_sim_anchor=None, _t21_sim_base=None, _t21_tid=lambda: 0x4B00,
+                         _t21_piece_cells=lambda rule, turns: cells_for_turn(turns),
+                         _t21_sync_camera=lambda: None, _t21_sim_refresh=lambda: refreshed.append(True),
+                         _sync_t21_bar=lambda: None, quadSelected=[])
+    ed._t21_piece_turn_for = LotEditorWin._t21_piece_turn_for.__get__(ed)
+    ed._t21_set_tile_state = LotEditorWin._t21_set_tile_state.__get__(ed)
+    ed._t21_show_tile_state = LotEditorWin._t21_show_tile_state.__get__(ed)
+    return ed, refreshed
+
+
+def test_r1_in_the_puzzle_piece_layout_turns_the_piece():
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4NetworkRules import PlacedCell
+
+    # The piece has the tile at (0, 0) in rotation 0 and at (1, 0) in rotation 2. A turn adds one to each.
+    def cells(turns):
+        return [PlacedCell(0, 0, 0x4B00, turns, False, [], True),
+                PlacedCell(1, 0, 0x4B00, (turns + 2) % 4, False, [], True)]
+
+    ed, refreshed = _piece_editor(cells)
+
+    LotEditorWin._on_t21_rot_select(ed, 3)
+
+    assert (ed._t21_tile_rot, ed._t21_sim_layout) == (3, "piece")
+    assert ed._t21_sim_piece == (7, 1) and ed._t21_sim_anchor == ((7, 1), (1, 0))
+    assert refreshed
+
+
+def test_a_flip_that_the_piece_cannot_show_changes_to_a_single_tile():
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4NetworkRules import PlacedCell
+
+    ed, _refreshed = _piece_editor(lambda turns: [PlacedCell(0, 0, 0x4B00, turns, False, [], True)])
+    ed._t21_flip_cb = SimpleNamespace(IsChecked=lambda: True)
+
+    LotEditorWin._on_t21_flip_toggle(ed, None)
+
+    assert ed._t21_tile_flip and ed._t21_sim_layout == "single"
+
+
+def test_a_pattern_or_variation_change_loads_only_new_tile_textures(monkeypatch):
+    from sc4pimx import SC4T21Editor as LP
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    monkeypatch.setattr(LP, "zoom_images", lambda texture: [texture])
+    loads = []
+
+    def load_texture(tid, variation):
+        loads.append((tid, variation))
+        return SimpleNamespace(is_overlay=False)
+
+    resolver = SimpleNamespace(resolve=lambda tid: SimpleNamespace(fsh_entries=[1]), load_texture=load_texture)
+    ed = SimpleNamespace(is_t21=True, _t21_cfg=object(), _t21_tex_keys=set(), textures={}, _t21_variation=0,
+                         virtualDAT=SimpleNamespace(GetNetworkTileResolver=lambda: resolver),
+                         glCanvas2D=SimpleNamespace(SetCurrent=lambda: None), Img2OGL=lambda im, alpha: 1,
+                         _t21_tid=lambda: 0x4B00, _t21_tile_viewer=lambda tid: None)
+    for name in ("_t21_sim_rebuild", "_t21_update_odds", "_sync_t21_bar"):
+        setattr(ed, name, lambda: None)
+    ed._t21_fsh_key = LotEditorWin._t21_fsh_key.__get__(ed)
+
+    LotEditorWin._load_t21_backdrop(ed)
+    LotEditorWin._load_t21_backdrop(ed)
+    ed._t21_variation = 1
+    LotEditorWin._load_t21_backdrop(ed)
+    ed._t21_variation = 0
+    LotEditorWin._load_t21_backdrop(ed)
+
+    assert loads == [(0x4B00, 0), (0x4B00, 1)]
+    assert ed._t21_tex_key == ("t21_fsh", 0x4B00, 0)
+
+
+def test_the_neighbour_props_follow_the_layer_toggles():
+    from sc4pimx.SC4LotPreview import LAYER_FLORA, MODE_DISPLAY_FULL, MODE_PROP_ONLY, LotEditorWin
+
+    prop, flora = [1] + [0] * 12, [4] + [0] * 12
+    ed = SimpleNamespace(modeDisplay=MODE_DISPLAY_FULL, visibleLayers2D={}, visibleLayers3D={LAYER_FLORA: False},
+                         props=[prop], floras=[flora], propViewers=["p"], floraViewers=["f"],
+                         _default_visible_layers=dict)
+    for name in ("_is_layer_visible", "_lot_objects_visible"):
+        setattr(ed, name, getattr(LotEditorWin, name).__get__(ed))
+    neighbour = SimpleNamespace(live=False, props=[(prop, "p"), (flora, "f")])
+    live = SimpleNamespace(live=True, props=None)
+
+    assert LotEditorWin._t21_sim_objects(ed, neighbour, "3d") == [(prop, "p")]
+    assert LotEditorWin._t21_sim_objects(ed, live, "2d") == [(prop, "p"), (flora, "f")]
+    ed.modeDisplay &= ~MODE_PROP_ONLY
+    assert LotEditorWin._t21_sim_objects(ed, neighbour, "2d") == [(flora, "f")]
+
+
+class _Widget:
+    """A wx control that keeps the last value of each call."""
+
+    def __init__(self):
+        self.calls = {}
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return lambda *args, **kwargs: self.calls.__setitem__(name, args)
+
+
+def _bar_editor(cfg, sim=False):
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    w = _Widget
+    ed = SimpleNamespace(
+        is_t21=True, _t21_cfg=cfg, _t21_tile_id=None, _t21_tile_rot=0, _t21_tile_flip=False, _t21_variation=0,
+        _t21_tile_asset=None, _t21_show_paths=True, _t21_show_sidewalks=True, _t21_odds_label="", _t21_odds_tip="",
+        _t21_sim=sim, _t21_sim_layout="single", _t21_sim_sides=[(1, 1), (1, 1)], _t21_sim_origin=[0, 0],
+        _t21_sim_piece=None, _t21_sim_text="", _t21_piece_options=lambda: [], _t21_is_read_only=lambda: False,
+        _own_page=lambda: SimpleNamespace(copy_t21=None),
+        _t21_tile_choice=w(), _t21_rot_btns=[w() for _ in range(4)], _t21_rot_fonts=(None, None), _t21_flip_cb=w(),
+        _t21_var_choice=w(), _t21_paths_cb=w(), _t21_sidewalks_cb=w(), _t21_conflicts_btn=w(),
+        _t21_complement_btn=w(), t21Bar=w(), _t21_sim_cb=w(), _t21_sim_ctrls=[], _t21_layout_choice=w(),
+        _t21_side_ctrls=[], _t21_origin_spins=[], _t21_piece_choice=w(), _t21_ring_btn=w(), _t21_pick_btn=w(),
+        _t21_pattern_panel=w(), _t21_sim_lbl=w(), t21Panel=w(),
+    )
+    for name in ("_t21_tid", "_t21_variations"):
+        setattr(ed, name, getattr(LotEditorWin, name).__get__(ed))
+    LotEditorWin._sync_t21_bar(ed)
+    return ed
+
+
+def test_the_complement_button_hides_for_a_pattern_size_of_zero():
+    import dataclasses
+
+    from sc4pimx.SC4T21Data import new_t21_config
+
+    cfg = dataclasses.replace(new_t21_config((0x4B00,), "T21"), pattern=(1, 2, 4, 8))
+
+    assert _bar_editor(cfg)._t21_complement_btn.calls["Show"] == (True,)
+    assert _bar_editor(dataclasses.replace(cfg, pattern_size=0))._t21_complement_btn.calls["Show"] == (False,)
+
+
+def test_the_sidewalks_checkbox_shows_only_with_the_neighbouring_tiles():
+    from sc4pimx.SC4T21Data import new_t21_config
+
+    cfg = new_t21_config((0x4B00,), "T21")
+
+    assert _bar_editor(cfg, sim=False)._t21_sidewalks_cb.calls["Show"] == (False,)
+    assert _bar_editor(cfg, sim=True)._t21_sidewalks_cb.calls["Show"] == (True,)
+
+
+def test_display_ends_the_busy_cursor_when_the_t21_setup_raises(monkeypatch):
+    import pytest
+
+    import sc4pimx.SC4LotPreview as preview
+
+    cursor = []
+    monkeypatch.setattr(preview.wx, "BeginBusyCursor", lambda: cursor.append("busy"))
+    monkeypatch.setattr(preview.wx, "EndBusyCursor", lambda: cursor.append("end"))
+
+    def fail(*_args):
+        raise ValueError("bad RUL0")
+
+    ed = SimpleNamespace(_exemplar_lot_size=lambda: (1, 1), _t21_display=fail, _release_t21_gl_textures=lambda: None)
+    for name in ("_apply_preview_night_mode", "_update_temporal_controls", "PreCache"):
+        setattr(ed, name, lambda: None)
+
+    with pytest.raises(ValueError):
+        preview.LotEditorWin.Display(ed, SimpleNamespace(IsT21=lambda: True), None)
+
+    assert cursor == ["busy", "end"]
+
+
+def test_a_path_overlay_error_warns_once_for_each_tile(caplog):
+    import logging
+
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    def fail(*_args):
+        raise ValueError("bad path")
+
+    ed = SimpleNamespace(_t21_path_errors=set())
+    with caplog.at_level(logging.DEBUG, logger="sc4pimx.SC4T21Editor"):
+        for _ in range(3):
+            LotEditorWin._t21_draw_path_overlay(ed, fail, [0] * 7 + [0x4B00, {}])
+
+    assert [r.levelno for r in caplog.records] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
+
+
+def test_a_neighbour_editor_keeps_the_world_of_the_first_editor():
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4T21Editor import SimBase
+
+    def editor():
+        ed = SimpleNamespace(_t21_cfg=SimpleNamespace(tile_ids=(0x4B00,)), _t21_tile_id=0x4B00, _t21_tile_rot=1,
+                             _t21_tile_flip=False, _t21_sim=False, _t21_sim_layout="run", _t21_sim_piece=None,
+                             _t21_sim_anchor=None, _t21_sim_base=None, _t21_sim_sides=[(1, 1), (1, 1)],
+                             _t21_sim_seed=0, _t21_sim_origin=[0, 0], quadSelected=[])
+        for name in ("_t21_sync_camera", "_load_t21_backdrop", "_update_lot_context", "_request_draw"):
+            setattr(ed, name, lambda: None)
+        for name in ("_t21_tid", "_t21_world_base", "_t21_set_tile_state"):
+            setattr(ed, name, getattr(LotEditorWin, name).__get__(ed))
+        return ed
+
+    first, second, third = editor(), editor(), editor()
+    LotEditorWin.t21_adopt_neighbourhood(second, first, SimpleNamespace(dx=1, dz=0, tile=0x4B00, rotation=3,
+                                                                       flipped=True))
+    LotEditorWin.t21_adopt_neighbourhood(third, second, SimpleNamespace(dx=0, dz=2, tile=0x4B00, rotation=1,
+                                                                       flipped=False))
+
+    assert third._t21_sim_base == SimBase(0x4B00, 1, False, None, (1, 2))
+    assert (second._t21_tile_rot, second._t21_tile_flip) == (3, True)
+    assert second._t21_sim_origin == [1, 0] and third._t21_sim_origin == [1, 2]

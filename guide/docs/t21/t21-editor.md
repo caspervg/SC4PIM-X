@@ -117,6 +117,10 @@ When you turn on the neighbourhood for a tile that only a puzzle piece puts in t
 editor selects **Puzzle piece**. The text `No RUL0 piece puts tile 0x...` means that no puzzle
 piece in the loaded files puts this tile.
 
+In **Puzzle piece**, **R0** to **R3** and **Flipped** turn the piece so that the edited tile has
+that rotation and flip. When no turn of the piece does that, the layout changes to
+**Single tile**.
+
 ### Example: A T21 That Is Not Placed
 
 The Maxis T21 `Prop_RoadEvenAll$MH-Niceflora2` puts planters and street lights on the straight
