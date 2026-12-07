@@ -302,3 +302,16 @@ def test_new_t21_has_the_property_set_of_a_maxis_t21(tmp_path):
     assert cfg.tile_ids == (0x5C500000, 0x5C500100) and cfg.zones == tuple(range(16)) and cfg.wealths == (0, 1, 2, 3)
     assert t21_problems(cfg) == []
     assert len(DatFile(path, None, True).entries) == 1
+
+
+def test_t21_iid_allocator_raises_when_every_id_is_taken():
+    from types import SimpleNamespace
+
+    from sc4pimx.SC4DatTools import NoFreeIIDError
+    from sc4pimx.SC4T21Data import allocate_unique_t21_iid
+
+    free = SimpleNamespace(getEntry=lambda t, g, i: None)
+    assert allocate_unique_t21_iid(free, T21_GROUP_ID) != 0
+    full = SimpleNamespace(getEntry=lambda t, g, i: object())
+    with pytest.raises(NoFreeIIDError):
+        allocate_unique_t21_iid(full, T21_GROUP_ID)

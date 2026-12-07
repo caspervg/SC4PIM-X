@@ -9,10 +9,7 @@ from __future__ import annotations
 import logging
 import math
 import os
-import random
 import struct
-import tempfile
-import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
@@ -37,7 +34,8 @@ from .SC4DatTools import (
     DatFile,
     SC4Entry,
     SC4Exemplar,
-    WriteADat,
+    allocate_free_iid,
+    write_entries_atomic,
 )
 
 logger = logging.getLogger(__name__)
@@ -768,14 +766,9 @@ def pattern_claims(t21_list: Sequence[T21Desc]) -> List[List[List[T21Desc]]]:
 
 
 def allocate_unique_t21_iid(virtual_dat, gid: int = T21_GROUP_ID) -> int:
-    """Allocate a fresh Instance ID unused in *virtual_dat* for (0x6534284A, gid, iid)."""
-    used_tgis = getattr(virtual_dat, "TGIIndex", {}) if virtual_dat is not None else {}
-    for _ in range(500):
-        seconds = int(time.time())
-        iid = (random.randrange(1, 16) << 28) | ((seconds ^ random.getrandbits(28)) & 0x0FFFFFFF)
-        if (EXEMPLAR_TYPE_ID, gid, iid) not in used_tgis:
-            return iid
-    return random.getrandbits(32) | 0x10000000
+    """Allocate a fresh Instance ID unused in *virtual_dat* for (0x6534284A, gid, iid).
+    Raises NoFreeIIDError when no free ID is found."""
+    return allocate_free_iid(virtual_dat, ((EXEMPLAR_TYPE_ID, int(gid)),))
 
 
 def _ensure_exemplar(src_entry: SC4Entry, virtual_dat) -> SC4Exemplar:
@@ -928,22 +921,8 @@ def write_t21_entries_to_dat(
             ordered_entries.append(entry)
         entries_by_tgi[key] = entry
 
-    out_dir = os.path.dirname(os.path.abspath(out_path))
-    os.makedirs(out_dir, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(prefix=".sc4pimx_t21_", suffix=".tmp", dir=out_dir)
-    os.close(fd)
-    try:
-        WriteADat(tmp_path, ordered_entries, None, compress)
-        os.replace(tmp_path, out_path)
-    except Exception:
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
-        raise
-
-    for entry in ordered_entries:
-        entry.fileName = out_path
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    write_entries_atomic(out_path, ordered_entries, compress)
     return out_path
 
 

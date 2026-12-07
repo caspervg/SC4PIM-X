@@ -3,12 +3,15 @@
 This module provides classes and functions for reading, parsing, and writing
 SimCity 4 .dat files, including compressed entries and property handling.
 """
+import datetime
 import io
 import logging
 import os
 import os.path
+import random
 import re
 import struct
+import tempfile
 import time
 
 import wx
@@ -1188,6 +1191,58 @@ def WriteADat(fileName, allEntries, dlg, bRecompress):
 
     sc4.close()
     return
+
+
+def write_entries_atomic(file_name, entries, bRecompress=True):
+    """Write *entries* to a temporary file next to *file_name*, then replace *file_name* with it.
+    A failed write leaves *file_name* unchanged."""
+    directory = os.path.dirname(file_name) or os.curdir
+    fd, temporary = tempfile.mkstemp(prefix='.sc4pimx-write-', suffix='.tmp', dir=directory)
+    os.close(fd)
+    try:
+        for entry in entries:
+            entry.fileName = file_name
+        WriteADat(temporary, entries, None, bRecompress)
+        os.replace(temporary, file_name)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+class NoFreeIIDError(RuntimeError):
+    """No unused Instance ID was found."""
+
+
+def candidate_iid():
+    """A random Instance ID: a random top digit, then the seconds since 2005-05-05."""
+    init = datetime.datetime(2005, 5, 5, 21, 24, 15)
+    elapsed = datetime.datetime.today() - init
+    seconds = elapsed.days * 24 * 3600 + elapsed.seconds
+    return random.randrange(1, 16) * 0x10000000 + (seconds & 0x0FFFFFFF)
+
+
+def allocate_free_iid(virtual_dat, tgi_prefixes, candidate_factory=None, forbidden_ids=None):
+    """An Instance ID that no loaded entry uses with any (type, group) of *tgi_prefixes*.
+    Raises NoFreeIIDError when no free ID is found."""
+    forbidden_ids = {
+        int(value) & 0xFFFFFFFF for value in (forbidden_ids or ())
+    }
+    get_entry = virtual_dat.getEntry if virtual_dat is not None else (lambda _t, _g, _i: None)
+    for attempt in range(256):
+        if candidate_factory is not None:
+            candidate = int(candidate_factory()) & 0xFFFFFFFF
+        else:
+            candidate = candidate_iid()
+        if attempt and candidate_factory is None:
+            candidate = (candidate + attempt * 0x00100001) & 0xFFFFFFFF
+        if (candidate and candidate not in forbidden_ids
+                and all(get_entry(t, g, candidate) is None for t, g in tgi_prefixes)):
+            return candidate
+    raise NoFreeIIDError('No free Instance ID for %s' % ', '.join(
+        '0x%08X-0x%08X' % (t, g) for t, g in tgi_prefixes))
 
 
 def breadthFirstFileScan(root, bRecurse=True):

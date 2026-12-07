@@ -10,7 +10,6 @@ import re
 import shutil
 import struct
 import sys
-import tempfile
 import threading
 import time
 import xml.dom.minidom
@@ -48,6 +47,7 @@ from .SC4DataFunctions import (
     LOT_CONFIG_PROPERTY_FIRST as _LOT_CONFIG_PROPERTY_FIRST,
     LOT_CONFIG_PROPERTY_LAST as _LOT_CONFIG_PROPERTY_LAST,
 )
+from .SC4DatTools import NoFreeIIDError, allocate_free_iid, write_entries_atomic
 from .SC4LotPreview import *
 from .SC4BaseGame import MAXIS_LOAD_ARCHIVES, MAXIS_LOCALE_ARCHIVE, is_base_game_entry, is_protected_archive
 from .SC4Constants import EXEMPLAR_TYPE
@@ -409,30 +409,12 @@ def _build_converted_lot_entry(virtual_dat, source_exemplar, building_iid,
     return entry, removed_te
 
 
-def _candidate_iid():
-    init = datetime.datetime(2005, 5, 5, 21, 24, 15)
-    elapsed = datetime.datetime.today() - init
-    seconds = elapsed.days * 24 * 3600 + elapsed.seconds
-    return random.randrange(1, 16) * 0x10000000 + (seconds & 0x0FFFFFFF)
-
-
 def _allocate_conversion_iid(
         virtual_dat, tgi_prefixes, candidate_factory=None, forbidden_ids=None):
-    forbidden_ids = {
-        int(value) & 0xFFFFFFFF for value in (forbidden_ids or ())
-    }
-    for attempt in range(256):
-        if candidate_factory is not None:
-            candidate = int(candidate_factory()) & 0xFFFFFFFF
-        else:
-            candidate = _candidate_iid()
-        if attempt and candidate_factory is None:
-            candidate = (candidate + attempt * 0x00100001) & 0xFFFFFFFF
-        if (candidate and candidate not in forbidden_ids
-                and all(virtual_dat.getEntry(t, g, candidate) is None
-                        for t, g in tgi_prefixes)):
-            return candidate
-    raise RuntimeError(convertBuildingNoFreeIID)
+    try:
+        return allocate_free_iid(virtual_dat, tgi_prefixes, candidate_factory, forbidden_ids)
+    except NoFreeIIDError:
+        raise RuntimeError(convertBuildingNoFreeIID) from None
 
 
 def _used_occupant_group_ids(virtual_dat):
@@ -525,21 +507,7 @@ def _finish_building_text_resources(virtual_dat, source_exemplar, building_entry
     return entries
 
 
-def _write_entries_atomic(file_name, entries, bRecompress=True):
-    directory = os.path.dirname(file_name) or os.curdir
-    fd, temporary = tempfile.mkstemp(prefix='.sc4pimx-convert-', suffix='.tmp', dir=directory)
-    os.close(fd)
-    try:
-        for entry in entries:
-            entry.fileName = file_name
-        WriteADat(temporary, entries, None, bRecompress)
-        os.replace(temporary, file_name)
-    except Exception:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
+_write_entries_atomic = write_entries_atomic
 
 
 def _next_backup_path(file_name):
