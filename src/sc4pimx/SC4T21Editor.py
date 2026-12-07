@@ -642,8 +642,10 @@ class T21EditorMixin:
         self._t21_sidewalks_cb.SetValue(bool(self._t21_show_sidewalks))
         self._t21_conflicts_btn.SetLabel(self._t21_odds_label)
         self._t21_conflicts_btn.SetToolTip(self._t21_odds_tip)
+        # A pattern size of 0 is an error: the complement of an invalid pattern is not valid either.
         self._t21_complement_btn.Show(
-            any(invert_pattern(cfg.pattern, cfg.pattern_size)) and hasattr(self._own_page(), "copy_t21")
+            cfg.pattern_size > 0 and any(invert_pattern(cfg.pattern, cfg.pattern_size))
+            and hasattr(self._own_page(), "copy_t21")
         )
         self.t21Bar.Layout()
 

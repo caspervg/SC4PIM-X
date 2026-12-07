@@ -374,3 +374,48 @@ def test_the_neighbour_props_follow_the_layer_toggles():
     assert LotEditorWin._t21_sim_objects(ed, live, "2d") == [(prop, "p"), (flora, "f")]
     ed.modeDisplay &= ~MODE_PROP_ONLY
     assert LotEditorWin._t21_sim_objects(ed, neighbour, "2d") == [(flora, "f")]
+
+
+class _Widget:
+    """A wx control that keeps the last value of each call."""
+
+    def __init__(self):
+        self.calls = {}
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return lambda *args, **kwargs: self.calls.__setitem__(name, args)
+
+
+def _bar_editor(cfg, sim=False):
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    w = _Widget
+    ed = SimpleNamespace(
+        is_t21=True, _t21_cfg=cfg, _t21_tile_id=None, _t21_tile_rot=0, _t21_tile_flip=False, _t21_variation=0,
+        _t21_tile_asset=None, _t21_show_paths=True, _t21_show_sidewalks=True, _t21_odds_label="", _t21_odds_tip="",
+        _t21_sim=sim, _t21_sim_layout="single", _t21_sim_sides=[(1, 1), (1, 1)], _t21_sim_origin=[0, 0],
+        _t21_sim_piece=None, _t21_sim_text="", _t21_piece_options=lambda: [], _t21_is_read_only=lambda: False,
+        _own_page=lambda: SimpleNamespace(copy_t21=None),
+        _t21_tile_choice=w(), _t21_rot_btns=[w() for _ in range(4)], _t21_rot_fonts=(None, None), _t21_flip_cb=w(),
+        _t21_var_choice=w(), _t21_paths_cb=w(), _t21_sidewalks_cb=w(), _t21_conflicts_btn=w(),
+        _t21_complement_btn=w(), t21Bar=w(), _t21_sim_cb=w(), _t21_sim_ctrls=[], _t21_layout_choice=w(),
+        _t21_side_ctrls=[], _t21_origin_spins=[], _t21_piece_choice=w(), _t21_ring_btn=w(), _t21_pick_btn=w(),
+        _t21_pattern_panel=w(), _t21_sim_lbl=w(), t21Panel=w(),
+    )
+    for name in ("_t21_tid", "_t21_variations"):
+        setattr(ed, name, getattr(LotEditorWin, name).__get__(ed))
+    LotEditorWin._sync_t21_bar(ed)
+    return ed
+
+
+def test_the_complement_button_hides_for_a_pattern_size_of_zero():
+    import dataclasses
+
+    from sc4pimx.SC4T21Data import new_t21_config
+
+    cfg = dataclasses.replace(new_t21_config((0x4B00,), "T21"), pattern=(1, 2, 4, 8))
+
+    assert _bar_editor(cfg)._t21_complement_btn.calls["Show"] == (True,)
+    assert _bar_editor(dataclasses.replace(cfg, pattern_size=0))._t21_complement_btn.calls["Show"] == (False,)
