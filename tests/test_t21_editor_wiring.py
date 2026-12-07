@@ -466,3 +466,29 @@ def test_a_path_overlay_error_warns_once_for_each_tile(caplog):
             LotEditorWin._t21_draw_path_overlay(ed, fail, [0] * 7 + [0x4B00, {}])
 
     assert [r.levelno for r in caplog.records] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
+
+
+def test_a_neighbour_editor_keeps_the_world_of_the_first_editor():
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4T21Editor import SimBase
+
+    def editor():
+        ed = SimpleNamespace(_t21_cfg=SimpleNamespace(tile_ids=(0x4B00,)), _t21_tile_id=0x4B00, _t21_tile_rot=1,
+                             _t21_tile_flip=False, _t21_sim=False, _t21_sim_layout="run", _t21_sim_piece=None,
+                             _t21_sim_anchor=None, _t21_sim_base=None, _t21_sim_sides=[(1, 1), (1, 1)],
+                             _t21_sim_seed=0, _t21_sim_origin=[0, 0])
+        for name in ("_t21_sync_camera", "_load_t21_backdrop", "_update_lot_context", "_request_draw"):
+            setattr(ed, name, lambda: None)
+        for name in ("_t21_tid", "_t21_world_base"):
+            setattr(ed, name, getattr(LotEditorWin, name).__get__(ed))
+        return ed
+
+    first, second, third = editor(), editor(), editor()
+    LotEditorWin.t21_adopt_neighbourhood(second, first, SimpleNamespace(dx=1, dz=0, tile=0x4B00, rotation=3,
+                                                                       flipped=True))
+    LotEditorWin.t21_adopt_neighbourhood(third, second, SimpleNamespace(dx=0, dz=2, tile=0x4B00, rotation=1,
+                                                                       flipped=False))
+
+    assert third._t21_sim_base == SimBase(0x4B00, 1, False, None, (1, 2))
+    assert (second._t21_tile_rot, second._t21_tile_flip) == (3, True)
+    assert second._t21_sim_origin == [1, 0] and third._t21_sim_origin == [1, 2]

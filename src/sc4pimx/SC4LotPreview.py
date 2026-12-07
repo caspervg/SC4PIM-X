@@ -107,6 +107,7 @@ from .SC4Data import *
 from .SC4DataFunctions import (
     LOT_CONFIG_PROPERTY_FIRST,
     LOT_CONFIG_PROPERTY_LAST,
+    TEXTURE_FLAG_MIRROR,
     ToCoord,
     ToTile,
     ToUnsigned,
@@ -2792,7 +2793,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         rot = int(orientation) & 3
         if vType in (1, 4) and rot in (1, 3):
             width, depth = depth, width
-        flag = rot | (0x80000000 if (mirror and vType == 2) else 0)
+        flag = rot | (TEXTURE_FLAG_MIRROR if (mirror and vType == 2) else 0)
         xmin = posX - width / 2.0
         ymin = posY - depth / 2.0
         xmax = posX + width / 2.0

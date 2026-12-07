@@ -4,7 +4,7 @@ drawing of the network tile under the T21. LotEditorWin inherits T21EditorMixin.
 import dataclasses
 import logging
 import math
-from types import SimpleNamespace
+from typing import Any, NamedTuple, Optional, Tuple
 
 import wx
 from OpenGL.GL import (
@@ -25,7 +25,7 @@ from .NetworkTileResolver import RAIL_TILE_EXEMPLAR_GROUP
 from .SC4BaseGame import is_base_game_entry
 from .SC4Constants import RKT1
 from .SC4Data import ResourceViewer
-from .SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST, ToCoord
+from .SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST, TEXTURE_FLAG_MIRROR, ToCoord
 from .SC4NetworkRules import next_in_ring, piece_name, place_rule, rotated
 from .SC4T21Data import (
     ALL_WEALTHS,
@@ -90,6 +90,42 @@ OBJECT_THIS_T21 = (0.25, 0.65, 1.0, 0.22)
 OBJECT_OTHER_T21 = (0.95, 0.65, 0.15, 0.25)
 
 
+class SimBase(NamedTuple):
+    """The tile that a simulated world is built round, and where the edited tile is in that world."""
+
+    tile: int
+    rotation: int
+    flipped: bool
+    anchor: Optional[Tuple[int, int]]  # the piece cell of the tile, in the Puzzle piece layout
+    offset: Tuple[int, int]  # the cell of the edited tile
+
+
+@dataclasses.dataclass
+class TileView:
+    """A tile of the 2D and 3D views: the edited tile at (0, 0), or a simulated neighbour."""
+
+    tx: int  # the tile on screen, in the frame of the edited tile
+    tz: int
+    dx: int  # the cell in the simulated world
+    dz: int
+    view: int  # the view rotation of the tile
+    rotation: int
+    flipped: bool
+    centre: bool
+    tile: Optional[int]
+    pick: Any  # the T21 that the game picks here, or None
+    live: bool  # the pick is the edited T21
+    flag: int  # the texture flag of the FSH
+    key: Any  # GL texture key of the FSH, or None
+    under: Any  # GL texture key of the sidewalk, or None
+    model: Any  # S3D viewer of a model tile, or None
+    props: Any  # (row, viewer) of the lot objects of another T21, or None
+
+    @property
+    def has_pick(self):
+        return self.pick is not None
+
+
 def mirrored_path_file(path_file):
     """*path_file* with each point of its paths and stops mirrored east-west, as on a flipped tile."""
 
@@ -135,7 +171,7 @@ class T21EditorMixin:
         self._t21_sim_seed = 0
         self._t21_sim_piece = None
         self._t21_sim_anchor = None  # (piece, piece cell) that the edited tile sits on
-        # (tile, rotation, flip, piece anchor, offset): the world of another editor, moved so this tile is at (0, 0)
+        # SimBase of the world of another editor, moved so that this tile is at (0, 0)
         self._t21_sim_base = None
         self._t21_tile_id = None
         self._t21_piece_labels = {}
@@ -493,15 +529,11 @@ class T21EditorMixin:
             if piece is None:
                 self._t21_sim_text = LEXT21SimNoPiece % self._t21_sim_piece[0]
                 return
-        anchor = self._t21_sim_anchor
-        base = self._t21_sim_base or (
-            tid, self._t21_tile_rot, self._t21_tile_flip,
-            anchor[1] if anchor and anchor[0] == self._t21_sim_piece else None, (0, 0),
-        )
-        world = build_world(self._t21_sim_layout, base[0], base[1], base[2], *self._t21_sim_sides,
-                            piece_cells=piece, anchor=base[3])
+        base = self._t21_world_base()
+        world = build_world(self._t21_sim_layout, base.tile, base.rotation, base.flipped, *self._t21_sim_sides,
+                            piece_cells=piece, anchor=base.anchor)
         if world is not None and self._t21_sim_base is not None:
-            world.shift(-base[4][0], -base[4][1])
+            world.shift(-base.offset[0], -base.offset[1])
             if getattr(world.network.get((0, 0)), "tile_id", None) != tid:
                 self._t21_sim_base = None
                 return self._t21_sim_rebuild()
@@ -538,10 +570,9 @@ class T21EditorMixin:
             cv = view_rotation(c.rotation, c.flipped)
             tx, tz = tile_at(dx, dz, cv)
             live = r.pick is cfg
-            self._t21_sim_cells.append(SimpleNamespace(
-                tx=tx, tz=tz, dx=dx, dz=dz, view=cv, flipped=c.flipped, centre=False,
-                tile=c.tile_id, has_pick=r.pick is not None, live=live, pick=r.pick, rotation=c.rotation,
-                flag=cell_texture_flag(cv, c.flipped, v),
+            self._t21_sim_cells.append(TileView(
+                tx=tx, tz=tz, dx=dx, dz=dz, view=cv, rotation=c.rotation, flipped=c.flipped, centre=False,
+                tile=c.tile_id, pick=r.pick, live=live, flag=cell_texture_flag(cv, c.flipped, v),
                 key=self._t21_fsh_key(c.tile_id, r.variation) if c.tile_id is not None else None,
                 under=self._t21_under_key_for(r, c),
                 model=self._t21_tile_viewer(c.tile_id) if c.tile_id is not None else None,
@@ -565,10 +596,21 @@ class T21EditorMixin:
         )
 
     def _t21_draw_cells(self):
-        centre = SimpleNamespace(tx=0, tz=0, centre=True, has_pick=True,
-                                 flag=0x80000000 if self._t21_tile_flip else 0, key=self._t21_tex_key,
-                                 under=self._t21_under_key)
+        centre = TileView(
+            tx=0, tz=0, dx=0, dz=0, view=self._t21_view, rotation=self._t21_tile_rot, flipped=self._t21_tile_flip,
+            centre=True, tile=self._t21_tid(), pick=self._t21_cfg, live=True,
+            flag=TEXTURE_FLAG_MIRROR if self._t21_tile_flip else 0, key=self._t21_tex_key, under=self._t21_under_key,
+            model=self._t21_s3d_viewer, props=None,
+        )
         return [centre] + self._t21_sim_cells
+
+    def _t21_world_base(self):
+        """The SimBase of the world on view: the adopted one, else this tile at (0, 0)."""
+        if self._t21_sim_base is not None:
+            return self._t21_sim_base
+        anchor = self._t21_sim_anchor
+        return SimBase(self._t21_tid(), self._t21_tile_rot, self._t21_tile_flip,
+                       anchor[1] if anchor and anchor[0] == self._t21_sim_piece else None, (0, 0))
 
     def _t21_under_key_for(self, result, cell):
         """GL key of the sidewalk texture the game draws under the flat tile of *cell*, or None."""
@@ -878,12 +920,8 @@ class T21EditorMixin:
         self._t21_sim_sides = list(other._t21_sim_sides)
         self._t21_sim_seed = other._t21_sim_seed
         self._t21_sim_origin = [(o + d) % PATTERN_REPEAT for o, d in zip(other._t21_sim_origin, (cell.dx, cell.dz))]
-        anchor = other._t21_sim_anchor
-        base = other._t21_sim_base or (
-            other._t21_tid(), other._t21_tile_rot, other._t21_tile_flip,
-            anchor[1] if anchor and anchor[0] == other._t21_sim_piece else None, (0, 0),
-        )
-        self._t21_sim_base = base[:4] + ((base[4][0] + cell.dx, base[4][1] + cell.dz),)
+        base = other._t21_world_base()
+        self._t21_sim_base = base._replace(offset=(base.offset[0] + cell.dx, base.offset[1] + cell.dz))
         self._t21_tile_id = cell.tile
         self._t21_tile_rot, self._t21_tile_flip = cell.rotation, cell.flipped
         self._t21_sync_camera()
@@ -960,7 +998,7 @@ class T21EditorMixin:
                               tint=(1.0, 1.0, 1.0, 1.0) if c.centre else NEIGHBOUR_TINT)
             else:
                 primitives.quad(pts, mvp, color=NO_TEXTURE_CENTRE if c.centre else NO_TEXTURE_NEIGHBOUR)
-            border = BORDER_THIS_T21 if c.centre or getattr(c, "live", False) else (
+            border = BORDER_THIS_T21 if c.live else (
                 BORDER_OTHER_T21 if c.has_pick else BORDER_NO_T21
             )
             primitives.lines(((ox, oy, 0), (ox + 16, oy, 0), (ox + 16, oy + 16, 0), (ox, oy + 16, 0)), mvp,
@@ -1000,12 +1038,12 @@ class T21EditorMixin:
         """Submit S3D network tile backdrop into model_batches."""
         render = self._render_context
         for c in self._t21_draw_cells():
-            viewer = self._t21_s3d_viewer if c.centre else c.model
+            viewer = c.model
             if viewer is None or not viewer.viewingData:
                 continue
-            o = 0 if c.centre else (c.view - self._t21_view) & 3
+            o = (c.view - self._t21_view) & 3
             anchor = (c.tx * 16.0, -0.02, c.tz * 16.0)
-            flipped = self._t21_tile_flip if c.centre else c.flipped
+            flipped = c.flipped
             # Like the game, mirror a flipped tile on x after its turn: turn(o) then mirror = mirror then turn(-o).
             # A network model faces the other way from a lot object of the same turn: add a half turn.
             o = ((-o if flipped else o) + 2) & 3
