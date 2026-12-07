@@ -460,3 +460,16 @@ def test_the_t21_cardinal_labels_point_at_the_city_directions(tile_rot, flipped,
     t21 = on_screen(cardinal_label_points(8, 8, 6.0, rotation2d - user_rot), rotation2d)
     # A normal lot shows the city frame in the view rotation of the user.
     assert t21 == on_screen(cardinal_label_points(8, 8, 6.0), user_rot)
+
+
+def test_a_double_click_after_close_or_while_placing_opens_nothing():
+    from types import SimpleNamespace
+
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    evt = SimpleNamespace(Skip=lambda: None, GetPosition=lambda: (1, 1))
+    closed = SimpleNamespace(glCanvas2D=None, is_t21=True, _t21_sim=True, _plop_asset=None)
+    LotEditorWin._on_t21_dclick(closed, evt)
+
+    placing = SimpleNamespace(glCanvas2D=object(), is_t21=True, _t21_sim=True, _plop_asset=object())
+    LotEditorWin._on_t21_dclick(placing, evt)

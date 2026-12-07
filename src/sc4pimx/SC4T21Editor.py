@@ -826,7 +826,8 @@ class T21EditorMixin:
     def _on_t21_dclick(self, evt):
         """Open the T21 that the game picks on the double-clicked neighbouring tile."""
         evt.Skip()
-        if not (self.is_t21 and self._t21_sim):
+        # A close frees the canvas, and queued events can still arrive. With an asset to place, the click placed it.
+        if self.glCanvas2D is None or not (self.is_t21 and self._t21_sim) or self._plop_asset is not None:
             return
         x, y = evt.GetPosition()
         if self._pane_at_x(x, self.glCanvas2D.GetClientSize()[0]) != "2d":
