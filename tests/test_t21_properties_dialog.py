@@ -318,3 +318,28 @@ def test_copy_t21_writes_the_copy_of_the_chosen_kind(monkeypatch):
         {"is_override": False, "shadowed": False},
         {"is_override": False, "shadowed": False},
     ]
+
+
+def test_the_tile_picker_forgets_a_tile_that_a_filter_hides():
+    import wx
+
+    from sc4pimx.T21ManagerDlg import NetworkTilePickerDlg
+
+    global _APP
+    _APP = wx.App.Get() or wx.App(False)
+    tiles = [SimpleNamespace(tile_id=tid, kind=kind, has_sc4path=False, t21_count=0, source_file="a.dat")
+             for tid, kind in ((0x4B00, "fsh"), (0x5000, "s3d"))]
+    resolver = SimpleNamespace(list_browseable_tiles=lambda: tiles,
+                               get_tile_thumbnail_pil=lambda *a, **kw: None)
+    dlg = NetworkTilePickerDlg(None, SimpleNamespace(GetNetworkTileResolver=lambda: resolver), 0x4B00)
+    try:
+        def show_kind(index):
+            dlg.kind_choice.SetSelection(index)
+            dlg.kind_choice.ProcessEvent(wx.CommandEvent(wx.wxEVT_CHOICE, dlg.kind_choice.GetId()))
+
+        show_kind(1)  # flat tiles: 0x4B00 stays
+        assert dlg.selected_tile_id == 0x4B00 and dlg.FindWindow(wx.ID_OK).IsEnabled()
+        show_kind(2)  # models: 0x4B00 is hidden
+        assert dlg.selected_tile_id is None and not dlg.FindWindow(wx.ID_OK).IsEnabled()
+    finally:
+        dlg.Destroy()

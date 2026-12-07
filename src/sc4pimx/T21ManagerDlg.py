@@ -698,10 +698,10 @@ class NetworkTilePickerDlg(wx.Dialog):
         root.Add(dialog_button_sizer(self, wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         self.SetSizer(root)
-        self._apply_filters(initial_tile_id)
+        self._apply_filters()
         UITheme.apply_app_icon(self)
 
-    def _apply_filters(self, initial_tile_id: Optional[int] = None) -> None:
+    def _apply_filters(self) -> None:
         query = self.search_ctrl.GetValue().strip().lower()
         kind_idx = self.kind_choice.GetSelection()
         need_path = self.path_cb.IsChecked()
@@ -725,8 +725,17 @@ class NetworkTilePickerDlg(wx.Dialog):
                     continue
             filtered.append(item)
 
-        self.grid.set_items(filtered, initial_tile_id=initial_tile_id)
+        self.grid.set_items(filtered, initial_tile_id=self.selected_tile_id)
+        if self.selected_tile_id not in {item.tile_id for item in filtered}:
+            # OK must not return a tile that the user cannot see.
+            self.selected_tile_id = None
+        self._sync_ok()
         self.status_lbl.SetLabel(LEXT21PickerCount % (len(filtered), len(self._all_tiles)))
+
+    def _sync_ok(self) -> None:
+        ok = self.FindWindow(wx.ID_OK)
+        if ok is not None:
+            ok.Enable(self.selected_tile_id is not None)
 
     def _names(self):
         """Tile ID -> names of the puzzle pieces that lay it. Read on the first search."""
@@ -737,6 +746,7 @@ class NetworkTilePickerDlg(wx.Dialog):
 
     def _on_tile_selected(self, item) -> None:
         self.selected_tile_id = item.tile_id
+        self._sync_ok()
         names = ", ".join(self._names().get(item.tile_id, ())[:3]) or "-"
         self.status_lbl.SetLabel(LEXT21PickerSelected % (
             item.tile_id, names, item.kind.upper(), item.variations, item.t21_count, os.path.basename(item.source_file)
