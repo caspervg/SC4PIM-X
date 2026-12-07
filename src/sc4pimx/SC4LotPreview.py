@@ -5068,6 +5068,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         self.lotSizeYOffset = lot_y * 8
         self._apply_preview_night_mode()
         self._update_temporal_controls()
+        # PreCache drops the texture list, so free the network tile textures first.
+        self._release_t21_gl_textures()
         self.PreCache()
         self._t21_display(exemplar, virtualDAT)
         if self.is_t21:

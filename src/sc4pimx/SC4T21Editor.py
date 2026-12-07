@@ -148,6 +148,8 @@ class T21EditorMixin:
         # View rotation of each pane that the user chose, against the city
         self._t21_user_view_rot = {"2d": 0, "3d": 0}
         self._t21_path_memo = None
+        self._t21_odds_label = ""
+        self._t21_odds_tip = ""
 
     def _t21_display(self, exemplar, virtualDAT):
         """Set up the T21 state, the T21 toolbar and the side panel for the exemplar that Display shows."""
@@ -361,7 +363,8 @@ class T21EditorMixin:
         self._request_draw()
 
     def _load_t21_backdrop(self):
-        """Resolve network tile FSH/S3D/SC4Path and sibling T21s for the current T21."""
+        """Resolve network tile FSH/S3D/SC4Path and sibling T21s for the current T21.
+        The GL textures stay: their key has the tile and the variation, so only a new texture loads."""
         if not self.is_t21 or self._t21_cfg is None or not hasattr(self, "virtualDAT"):
             return
         resolver = self.virtualDAT.GetNetworkTileResolver()
@@ -369,13 +372,25 @@ class T21EditorMixin:
         asset = resolver.resolve(tid)
         self._t21_tile_asset = asset
 
-        self._release_t21_gl_textures()
-        if asset.fsh_entries:
-            self._t21_tex_key = self._t21_fsh_key(tid, self._t21_variation)
+        self._t21_tex_key = self._t21_fsh_key(tid, self._t21_variation) if asset.fsh_entries else None
         self._t21_s3d_viewer = self._t21_tile_viewer(tid)
 
         self._t21_sim_rebuild()
+        self._t21_update_odds()
         self._sync_t21_bar()
+
+    def _t21_update_odds(self):
+        """Set the label of the Picked button. The odds do not depend on the rotation or the flip, so the editor
+        finds them only when the T21, the tile or the other T21s change."""
+        cfg = self._t21_cfg
+        problems = t21_problems(cfg)
+        if problems:
+            self._t21_odds_label = LEXT21BarProblems % len(problems)
+        else:
+            tgi = tuple(self.exemplar.entry.tgi)
+            peers = [d for d in self.virtualDAT.FindT21sByTileId(self._t21_tid()) if d.tgi != tgi]
+            self._t21_odds_label = LEXT21BarConflicts % pick_odds(peers + [cfg])[-1]
+        self._t21_odds_tip = "\n".join(problem_text(p) for p in problems)
 
     def _t21_tid(self):
         """The tile ID under preview: the one picked in the toolbar, else the first tile ID of the T21."""
@@ -622,14 +637,8 @@ class T21EditorMixin:
         self._t21_var_choice.SetSelection(variations.index(shown) if shown in variations else wx.NOT_FOUND)
         self._t21_paths_cb.SetValue(bool(self._t21_show_paths))
         self._t21_sidewalks_cb.SetValue(bool(self._t21_show_sidewalks))
-        problems = t21_problems(cfg)
-        if problems:
-            self._t21_conflicts_btn.SetLabel(LEXT21BarProblems % len(problems))
-        else:
-            tgi = tuple(self.exemplar.entry.tgi)
-            peers = [d for d in self.virtualDAT.FindT21sByTileId(tid) if d.tgi != tgi]
-            self._t21_conflicts_btn.SetLabel(LEXT21BarConflicts % pick_odds(peers + [cfg])[-1])
-        self._t21_conflicts_btn.SetToolTip("\n".join(problem_text(p) for p in problems))
+        self._t21_conflicts_btn.SetLabel(self._t21_odds_label)
+        self._t21_conflicts_btn.SetToolTip(self._t21_odds_tip)
         self._t21_complement_btn.Show(
             any(invert_pattern(cfg.pattern, cfg.pattern_size)) and hasattr(self._own_page(), "copy_t21")
         )
@@ -898,6 +907,7 @@ class T21EditorMixin:
             dlg.Destroy()
         if self.is_t21:
             self._t21_sim_rebuild()
+            self._t21_update_odds()
             self._sync_t21_bar()
             self._request_draw()
 

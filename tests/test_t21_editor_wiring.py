@@ -325,3 +325,34 @@ def test_a_flip_that_the_piece_cannot_show_changes_to_a_single_tile():
     LotEditorWin._on_t21_flip_toggle(ed, None)
 
     assert ed._t21_tile_flip and ed._t21_sim_layout == "single"
+
+
+def test_a_pattern_or_variation_change_loads_only_new_tile_textures(monkeypatch):
+    from sc4pimx import SC4T21Editor as LP
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    monkeypatch.setattr(LP, "zoom_images", lambda texture: [texture])
+    loads = []
+
+    def load_texture(tid, variation):
+        loads.append((tid, variation))
+        return SimpleNamespace(is_overlay=False)
+
+    resolver = SimpleNamespace(resolve=lambda tid: SimpleNamespace(fsh_entries=[1]), load_texture=load_texture)
+    ed = SimpleNamespace(is_t21=True, _t21_cfg=object(), _t21_tex_keys=set(), textures={}, _t21_variation=0,
+                         virtualDAT=SimpleNamespace(GetNetworkTileResolver=lambda: resolver),
+                         glCanvas2D=SimpleNamespace(SetCurrent=lambda: None), Img2OGL=lambda im, alpha: 1,
+                         _t21_tid=lambda: 0x4B00, _t21_tile_viewer=lambda tid: None)
+    for name in ("_t21_sim_rebuild", "_t21_update_odds", "_sync_t21_bar"):
+        setattr(ed, name, lambda: None)
+    ed._t21_fsh_key = LotEditorWin._t21_fsh_key.__get__(ed)
+
+    LotEditorWin._load_t21_backdrop(ed)
+    LotEditorWin._load_t21_backdrop(ed)
+    ed._t21_variation = 1
+    LotEditorWin._load_t21_backdrop(ed)
+    ed._t21_variation = 0
+    LotEditorWin._load_t21_backdrop(ed)
+
+    assert loads == [(0x4B00, 0), (0x4B00, 1)]
+    assert ed._t21_tex_key == ("t21_fsh", 0x4B00, 0)
