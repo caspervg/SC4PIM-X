@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from sc4pimx import SC4T21Sim as S
 from sc4pimx.SC4T21Data import T21Config, t21_view_rotation
 
@@ -13,12 +15,17 @@ class FakeDesc(T21Config):
 class FakeDat:
     def __init__(self, descs):
         self.t21TileIndex = {}
+        self.entries = {}
         for d in descs:
+            self.entries[d.tgi] = SimpleNamespace(tgi=d.tgi)
             for t in d.tile_ids:
                 self.t21TileIndex.setdefault(t, []).append(d)
 
     def FindT21sByTileId(self, tile_id):
         return list(self.t21TileIndex.get(tile_id, ()))
+
+    def getEntry(self, t, g, i):
+        return self.entries.get((t, g, i))
 
 
 def test_frames():
@@ -39,17 +46,35 @@ def test_resolve_picks_and_reasons():
     every = dict(tile_ids=(tile,), zones=(5,), wealths=(2,))
     odd = FakeDesc(1, pattern=(0x0A, 0x0A, 0x0A, 0x0A), **every)  # columns 1 and 3
     plain = FakeDesc(2, **every)
-    world = S.build_world("run", tile, 0, False, (5, 2), (5, 2))
-    res = world.resolve(FakeDat([odd, plain]))
+    dat = FakeDat([odd, plain])
+    world = S.build_world("run", tile, 0, False, (5, 2), (5, 2))  # along z, at world x = 0
+    res = world.resolve(dat)
     assert res[(0, 0)].zone == 5 and res[(0, 0)].wealth == 2
-    assert res[(0, 0)].candidates == [plain]
+    assert res[(0, 0)].candidates == [plain] and res[(0, 0)].pick is plain
     world.origin = (1, 0)
-    assert len(world.resolve(FakeDat([odd, plain]))[(0, 0)].candidates) == 2
+    assert world.resolve(dat)[(0, 0)].candidates == [odd, plain]
+    # The pick is random, but the same for the same seed.
+    picks = set()
+    for seed in range(20):
+        world.seed = seed
+        pick = world.resolve(dat)[(0, 0)].pick
+        assert world.resolve(dat)[(0, 0)].pick is pick
+        picks.add(pick)
+    assert picks == {odd, plain}
 
-    live = T21Config(tile_ids=(tile,), zones=(5,), wealths=(3,))
-    res = world.resolve(FakeDat([odd, plain]), live=(plain.tgi, live))
-    assert res[(0, 0)].candidates == [odd]
-    assert live.why_not_at(1, 0, 5, 2, 0, False) == [("wealth", 2)]
+    # The edited copy of plain is on column 0 only, so at world x = 1 the game can pick only odd.
+    edited = T21Config(tile_ids=(tile,), pattern=(0x01, 0x01, 0x01, 0x01), zones=(5,), wealths=(2,))
+    assert world.resolve(dat, live=(dat.entries[plain.tgi], edited))[(0, 0)].candidates == [odd]
+    world.origin = (0, 0)
+    assert world.resolve(dat, live=(dat.entries[plain.tgi], edited))[(0, 0)].candidates == [edited]
+    # A shadowed copy with the same TGI does not replace the copy that the game loads.
+    shadowed = SimpleNamespace(tgi=plain.tgi)
+    assert world.resolve(dat, live=(shadowed, edited))[(0, 0)].candidates == [plain]
+
+    assert edited.why_not_at(1, 0, 5, 2, 0, False) == [("pattern", (1, 0))]
+    assert edited.why_not_at(0, 0, 4, 1, 0, False) == [("zone", 4), ("wealth", 1)]
+    rules = T21Config(tile_ids=(tile,), zones=(5,), wealths=(2,), rotations=0b0101, flips=2, max_slope=10.0)
+    assert rules.why_not_at(0, 0, 5, 2, 1, True, 12.0) == [("rotation", 1), ("flip", True), ("slope", 12.0)]
 
     assert S.build_world("piece", tile, 0, False, (0, 0), (0, 0), ()) is None
     assert S.variation_for(5, 2) == 5 and S.variation_for(0, 0) == 0

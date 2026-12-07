@@ -151,7 +151,10 @@ class SimWorld:
         return zone, network_wealth(lots(EDGES), lots(DIAGONALS))
 
     def resolve(self, virtual_dat, live=None) -> Dict[Cell, CellResult]:
-        """*live*: (tgi, T21Config) of the T21 being edited, used instead of its indexed copy."""
+        """*live*: (entry, T21Config) of the T21 being edited, used instead of its indexed copy.
+        A shadowed entry replaces nothing, because the game does not load it."""
+        if live is not None and virtual_dat.getEntry(*live[0].tgi) is not live[0]:
+            live = None
         zw = {c: self._cell_zone_wealth(*c) for c in self.network}
         # Avenues take the most common zone and wealth of their whole connected run.
         seen = set()
@@ -182,7 +185,7 @@ class SimWorld:
                 args = (ox + x, oz + z, zone, wealth, cell.rotation, cell.flipped)
                 cands = cell_candidates(virtual_dat, cell.tile_id, *args)
                 if live is not None:
-                    cands = [d for d in cands if d.tgi != live[0]]
+                    cands = [d for d in cands if d.tgi != tuple(live[0].tgi)]
                     if cell.tile_id in live[1].tile_ids and live[1].applies_at(*args):
                         cands.append(live[1])
             pick = random.Random(hash((self.seed, x, z))).choice(cands) if cands else None

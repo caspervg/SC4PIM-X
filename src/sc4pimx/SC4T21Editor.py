@@ -473,7 +473,7 @@ class T21EditorMixin:
             self._t21_sync_camera()
         world.origin = tuple(self._t21_sim_origin)
         world.seed = self._t21_sim_seed
-        res = world.resolve(self.virtualDAT, live=(tuple(self.exemplar.entry.tgi), cfg))
+        res = world.resolve(self.virtualDAT, live=(self.exemplar.entry, cfg))
         here = res[(0, 0)]
         self._t21_under_key = self._t21_under_key_for(here, centre)
         if here.variation != self._t21_variation:
