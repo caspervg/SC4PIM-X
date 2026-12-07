@@ -808,7 +808,7 @@ def _remove_descriptors_for_tgis(virtual_dat, tgis):
     for category in virtual_dat.categories.values():
         category.descriptors[:] = [
             desc for desc in category.descriptors
-            if (desc.tgi if isinstance(desc, T21Desc) else desc.exemplar.entry.tgi) not in tgis
+            if desc.tgi not in tgis
         ]
 
 
@@ -2857,11 +2857,10 @@ class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthM
             if key == 'status':
                 return status_label(data) if isinstance(data, T21Desc) else ''
             if key == 'tgi':
-                tgi = data.tgi if isinstance(data, T21Desc) else data.exemplar.entry.tgi
+                tgi = data.tgi
                 return '%08X-%08X-%08X' % (tgi[0], tgi[1], tgi[2])
             if key == 'date':
-                entry = data.entry if isinstance(data, T21Desc) else data.exemplar.entry
-                return time.ctime(entry.dateUpdated)
+                return time.ctime(data.entry.dateUpdated)
         except Exception:
             return ''
         return ''
@@ -2890,13 +2889,12 @@ class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthM
         def sort_key(data):
             if key == 'tgi':
                 try:
-                    return tuple(data.tgi if isinstance(data, T21Desc) else data.exemplar.entry.tgi)
+                    return data.tgi
                 except Exception:
                     return ()
             if key == 'date':
                 try:
-                    entry = data.entry if isinstance(data, T21Desc) else data.exemplar.entry
-                    return entry.dateUpdated
+                    return data.entry.dateUpdated
                 except Exception:
                     return 0
             if key in ('props', 'size') and isinstance(data, T21Desc):
@@ -7602,8 +7600,8 @@ class MainFrame(wx.Frame):
         cat.descriptors.sort(
             key=functools.cmp_to_key(
                 lambda d1, d2: basic_cmp(
-                    (d2.entry if isinstance(d2, T21Desc) else d2.exemplar.entry).dateUpdated,
-                    (d1.entry if isinstance(d1, T21Desc) else d1.exemplar.entry).dateUpdated,
+                    d2.entry.dateUpdated,
+                    d1.entry.dateUpdated,
                 )
             )
         )

@@ -129,7 +129,19 @@ class Family:
         self.tree.SetPyData(item, propDesc)
 
 
-class FloraDesc():
+class ExemplarDesc:
+    """A list row for one exemplar. T21Desc has the same entry and tgi attributes, so the list needs no type test."""
+
+    @property
+    def entry(self):
+        return self.exemplar.entry
+
+    @property
+    def tgi(self):
+        return tuple(self.exemplar.entry.tgi)
+
+
+class FloraDesc(ExemplarDesc):
 
     def __init__(self, entry):
         self.exemplar = entry.exemplar
@@ -155,7 +167,7 @@ class ATCProxy():
         return
 
 
-class FoundationDesc():
+class FoundationDesc(ExemplarDesc):
 
     def __init__(self, entry):
         self.exemplar = entry.exemplar
@@ -194,7 +206,7 @@ def GetCategories(root, desc):
         False, [])
 
 
-class BuildingDesc():
+class BuildingDesc(ExemplarDesc):
 
     def __init__(self, entry):
         self.exemplar = entry.exemplar
@@ -689,7 +701,7 @@ def IsFromCategory(cat, exemplar):
     return CheckAgainstFilter(cat, exemplar) and IsFromCategory(cat.parent, exemplar)
 
 
-class LotDesc():
+class LotDesc(ExemplarDesc):
 
     def __init__(self, entry):
         self.exemplar = entry.exemplar
@@ -708,7 +720,7 @@ def PrintCat(cat, spaces=0):
         PrintCat(child, spaces + 1)
 
 
-class PropDesc(object):
+class PropDesc(ExemplarDesc):
 
     def __init__(self, entry):
         self.exemplar = entry.exemplar

@@ -84,3 +84,18 @@ def test_search_text_has_the_column_texts():
     for key in ('rot', 'flip', 'zones', 'wealth', 'size'):
         assert t21_column_text(desc, key) in summary
     assert summary == '02 Flipped R-L Ag None 2x2'
+
+
+def test_every_descriptor_kind_has_entry_and_tgi():
+    from sc4pimx.SC4Data import LotDesc
+
+    entry = SimpleNamespace(tgi=(0x6534284A, 0xA8FBD372, 0x10), dateUpdated=0, fileName='a.dat')
+    entry.exemplar = SimpleNamespace(entry=entry, GetProp=lambda _p: ['Lot'])
+    lot = LotDesc(entry)
+    assert lot.entry is entry and lot.tgi == entry.tgi
+    t21 = _desc()
+    t21.entry = SimpleNamespace(tgi=[0x6534284A, 0x89AC5643, 0x20], dateUpdated=0)
+    lc = SimpleNamespace()
+    texts = [VirtualListCtrl._column_value(lc, d, 'tgi') for d in (lot, t21)]
+    assert texts == ['6534284A-A8FBD372-00000010', '6534284A-89AC5643-00000020']
+    assert all(VirtualListCtrl._column_value(lc, d, 'date') for d in (lot, t21))
