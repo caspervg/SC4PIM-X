@@ -18,10 +18,10 @@ from typing import Dict, List, Optional, Tuple
 from PIL import Image, ImageDraw
 
 from . import QFS, FSHConverter
-from .SC4Constants import EXEMPLAR_TYPE, FSH_TYPE, NETWORK_FSH_GROUP
+from .SC4Constants import EXEMPLAR_TYPE, FSH_TYPE, NETWORK_FSH_GROUP, RKT4
 from .SC4Constants import NETWORK_S3D_GROUP as NETWORK_S3D_GROUP
 from .SC4Constants import S3D_TYPE as S3D_TYPE
-from .SC4Data import RKT4, first_rkt
+from .SC4DataFunctions import first_rkt
 from .SC4DatTools import SC4Entry, SC4Exemplar, snapshot_entry_content
 from .SC4PathReader import SC4PATH_GIDS, SC4PATH_TYPE, SC4PathParseError, parse_sc4path
 

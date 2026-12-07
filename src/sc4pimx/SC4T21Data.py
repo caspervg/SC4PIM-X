@@ -1,7 +1,7 @@
 """Type 21 (T21) Network Lot data model, pattern/conflict engine, and builders.
 
-Pure Python + DBPF structs (zero wx/OpenGL dependency) so all engine math,
-conflict detection, and exemplar cloning/swapping can be unit-tested headlessly.
+No UI code and no OpenGL, so the tests run the engine, the conflict checks and the builders without a window.
+SC4DatTools imports wx, so this module needs wx installed.
 """
 
 from __future__ import annotations

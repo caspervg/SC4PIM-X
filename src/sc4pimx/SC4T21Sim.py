@@ -10,6 +10,7 @@ import random
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from .SC4DataFunctions import texture_coords_for_flag
 from .SC4NetworkRules import AVENUE, BASE_STRAIGHT, NET_INDEX, PlacedCell
 from .SC4T21Data import WEALTH_NAMES, ZONE_NAMES, cell_candidates, network_wealth, network_zone, pattern_cell_active
 
@@ -88,8 +89,6 @@ _QUAD = ((0, 16), (0, 0), (16, 0), (16, 16))
 
 def cell_texture_flag(view_rot: int, flipped: bool, to_rot: int) -> int:
     """DrawQuad flag for a tile shown in its own view frame with flag 0 / mirror, redrawn in to_rot."""
-    from .SC4LotPreview import texture_coords_for_flag
-
     own = texture_coords_for_flag(0x80000000 if flipped else 0)
     uv_at = {tuple(round(v) for v in view_to_view(x, z, view_rot, 0, 0, to_rot)): uv for (x, z), uv in zip(_QUAD, own)}
     want = [uv_at[c] for c in _QUAD]

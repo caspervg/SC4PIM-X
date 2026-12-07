@@ -20,7 +20,7 @@ from .LotTextures import PREVIEW_ZOOM, clear_lot_texture_cache, lot_texture_is_o
 from .paths import asset_path, image_db_path
 from .S3DReader import S3D
 from .SC4Constants import RKT0, RKT1, RKT2, RKT3, RKT4, RKT5, S3D_TYPE
-from .SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST, ToTile
+from .SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST, ToTile, first_rkt, rkt4_records
 from .SC4DatTools import *
 from .textutil import encode_sc4_text, parse_sc4_xml
 from .translation import *
@@ -726,19 +726,6 @@ ZOOM_MASK_PROP = 0x0ABFC024
 ATC_TYPE = 698733036
 # our per-zoom mesh order -> the game's RKT1 view slot (IID + slot * 0x10)
 _VIEW_SLOTS = (0, 3, 2, 1)
-# values after the RKT type in an RKT4 record, as the game reads them
-_RKT4_PAYLOAD = {RKT0: 3, RKT1: 3, RKT2: 30, RKT3: 5}
-
-
-def first_rkt(exemplar):
-    """(property, values) of the model property the game uses: the first of RKT0..RKT5 present."""
-    for prop in (RKT0, RKT1, RKT2, RKT3, RKT4, RKT5):
-        data = exemplar.GetProp(prop)
-        if data:
-            return prop, tuple(data)
-    return None
-
-
 def model_viewer(exemplar, virtualDAT, mainFrame=None, tgi=None):
     """ResourceViewer for an exemplar's model, with its zoom mask and full-geometry flag, or None."""
     rkt = first_rkt(exemplar)
@@ -822,18 +809,12 @@ class ResourceViewer():
             # inner RKT, and the game draws the records whose state equals the occupant's state.
             groups = {}
             flat = []
-            i = 0
-            while i + 5 <= len(rktData):
-                state, x, y, z, inner = rktData[i:i + 5]
-                size = _RKT4_PAYLOAD.get(inner)
-                if size is None or i + 5 + size > len(rktData):
-                    break
-                model = _rkt_model(inner, rktData[i + 5:i + 5 + size], virtualDAT)
-                i += 5 + size
+            for state, offset, inner, data in rkt4_records(rktData):
+                model = _rkt_model(inner, data, virtualDAT)
                 if model is not None:
                     flat.append(model)
                     # offsets are (X, Y, Z) with Y vertical, as the renderer's translate expects
-                    groups.setdefault(state, []).append((model, (x, y, z)))
+                    groups.setdefault(state, []).append((model, offset))
             self.viewingData = flat
             self.stateModels = [groups.get(state, []) for state in range(max(groups) + 1)] if groups else []
         elif rkType == RKT5:

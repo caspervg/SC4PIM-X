@@ -114,6 +114,7 @@ from .SC4DataFunctions import (
     ToUnsigned,
     model_is_prelit,
     night_state_for,
+    texture_coords_for_flag,
 )
 from .SC4LETools import *
 from .SC4LightingProfiles import lighting_profile, lighting_profiles
@@ -353,20 +354,6 @@ def gl_texture_name(value):
 
 def delete_gl_texture(value):
     glDeleteTextures([gl_texture_name(value)])
-
-
-def texture_coords_for_flag(flag):
-    coords = [(0, 1), (0, 0), (1, 0), (1, 1)]
-    rotation = flag & 15
-    if rotation == 0:
-        coords = [coords[2], coords[3], coords[0], coords[1]]
-    elif rotation == 1:
-        coords = [coords[1], coords[2], coords[3], coords[0]]
-    elif rotation == 3:
-        coords = [coords[3], coords[0], coords[1], coords[2]]
-    if flag & 2147483648 == 2147483648:
-        coords = [(1 - u, v) for u, v in coords]
-    return coords
 
 
 def _atc_anchor_depth(mvp, x, y, z):

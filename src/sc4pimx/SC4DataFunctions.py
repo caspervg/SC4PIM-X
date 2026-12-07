@@ -2,6 +2,7 @@ import functools
 import logging
 import struct
 
+from .SC4Constants import RKT0, RKT1, RKT2, RKT3, RKT4, RKT5
 from .translation import categoryLocalized
 from .util import DictWrapper, basic_cmp
 
@@ -189,6 +190,46 @@ def ToCoord(val):
     except Exception:
         logger.exception("Failed to convert value to coordinate: %r (%s)", val, type(val).__name__)
         raise
+
+
+def texture_coords_for_flag(flag):
+    coords = [(0, 1), (0, 0), (1, 0), (1, 1)]
+    rotation = flag & 15
+    if rotation == 0:
+        coords = [coords[2], coords[3], coords[0], coords[1]]
+    elif rotation == 1:
+        coords = [coords[1], coords[2], coords[3], coords[0]]
+    elif rotation == 3:
+        coords = [coords[3], coords[0], coords[1], coords[2]]
+    if flag & 2147483648 == 2147483648:
+        coords = [(1 - u, v) for u, v in coords]
+    return coords
+
+
+# values after the RKT type in an RKT4 record, as the game reads them
+RKT4_PAYLOAD = {RKT0: 3, RKT1: 3, RKT2: 30, RKT3: 5}
+
+
+def first_rkt(exemplar):
+    """(property, values) of the model property the game uses: the first of RKT0..RKT5 present."""
+    for prop in (RKT0, RKT1, RKT2, RKT3, RKT4, RKT5):
+        data = exemplar.GetProp(prop)
+        if data:
+            return prop, tuple(data)
+    return None
+
+
+def rkt4_records(values):
+    """Yield (state, (x, y, z), inner RKT, inner values) per record of an RKT4 value.
+    Stops at an unknown inner RKT or a short record, as the game does."""
+    i = 0
+    while i + 5 <= len(values):
+        state, x, y, z, inner = values[i:i + 5]
+        size = RKT4_PAYLOAD.get(inner)
+        if size is None or i + 5 + size > len(values):
+            return
+        yield state, (x, y, z), inner, tuple(values[i + 5:i + 5 + size])
+        i += 5 + size
 
 
 def getText(nodelist):

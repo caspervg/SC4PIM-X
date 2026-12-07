@@ -113,3 +113,22 @@ def test_under_texture_follows_the_game_table():
     # A rail tile without road gets dirt next to any zone, and nothing next to no zone.
     assert under_texture_for(6, 3, rail_only=True) == 0x08400000
     assert under_texture_for(0, 0, rail_only=True) == 0
+
+
+def test_t21_engine_does_not_load_the_lot_editor_or_opengl():
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import sc4pimx
+
+    code = (
+        "import sys\n"
+        "from sc4pimx import NetworkTileResolver, SC4T21Sim\n"
+        "SC4T21Sim.cell_texture_flag(1, True, 2)\n"
+        "print(sorted(m for m in ('OpenGL', 'sc4pimx.SC4Data', 'sc4pimx.SC4LotPreview') if m in sys.modules))\n"
+    )
+    env = dict(os.environ, PYTHONPATH=str(Path(sc4pimx.__file__).parents[1]))
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
+    assert out.stdout.strip() == "[]"
