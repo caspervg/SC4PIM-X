@@ -129,3 +129,30 @@ def test_t21_properties_rename_their_own_tab_not_the_selected_tab(monkeypatch):
 
     assert titles == {2: "New"}
     assert dirty == [True]
+
+
+def test_save_keeps_the_entries_of_the_file_that_a_later_file_overrides(tmp_path):
+    import struct
+
+    from conftest import make_vdat
+
+    from sc4pimx.SC4DatTools import DatFile, SC4Entry, WriteADat
+
+    path = str(tmp_path / "lot.dat")
+    tgis = [(0x1234, 1, 1), (0x6534284A, 2, 2)]
+    written = []
+    for i, tgi in enumerate(tgis):
+        body = b"body %d" % i
+        entry = SC4Entry(struct.pack("<IIIII", *tgi, 0, len(body)), i, path)
+        entry.content = entry.rawContent = body
+        written.append(entry)
+    WriteADat(path, written, None, False)
+    kept, overridden = DatFile(path, None, False).entries
+    vdat = make_vdat(read_properties=False)
+    vdat.allEntries = [kept]
+    vdat.shadowed_entries = {overridden.tgi: [overridden]}
+    page = SimpleNamespace(virtual_dat=vdat, _maxis_folder=lambda: None)
+
+    assert NoteBookPanel.InternalSave(page, path)
+
+    assert [e.tgi for e in DatFile(path, None, False).entries] == tgis

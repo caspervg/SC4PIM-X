@@ -3109,7 +3109,7 @@ class NoteBookPanel(wx.Panel):
         self.exemplar = descriptor.exemplar
         self.virtual_dat = virtual_dat
         self.lotEditorWin = None
-        # A shadowed T21 is read-only: a save of its file keeps only the entries that the game uses.
+        # A shadowed T21 is read-only: the game uses the T21 that replaces it, so edits have no effect.
         self.is_shadowed_copy = bool(getattr(descriptor, 'is_shadowed', False))
         self.RebuildViewer()
         self.bClose = wx.Button(self, -1, propertyPageClose)
@@ -3717,7 +3717,8 @@ class NoteBookPanel(wx.Panel):
             dlg.ShowModal()
             dlg.Destroy()
             return False
-        entries = self.virtual_dat.GetAllEntriesFromFile(fileName)
+        # Also the entries that a later file overrides: they stay in this file.
+        entries = self.virtual_dat.LoadedEntriesOfFile(fileName)
         nbrOfLots = 0
         lotName = ''
         lotID = 0
