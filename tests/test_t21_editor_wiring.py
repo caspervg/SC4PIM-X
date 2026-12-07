@@ -281,3 +281,47 @@ def test_change_tile_sets_the_layout_and_the_variation_of_the_new_tile(monkeypat
     assert written[0].tile_ids == (0x5D340100, 0x4C00)
     assert ed._t21_tile_id == 0x5D340100 and ed._t21_sim_layout == "piece" and ed._t21_variation == 3
     assert ed._t21_sim_base is None and ed._t21_sim_piece is None
+
+
+def _piece_editor(cells_for_turn):
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    refreshed = []
+    ed = SimpleNamespace(_t21_tile_rot=0, _t21_tile_flip=False, _t21_sim=True, _t21_sim_layout="piece",
+                         _t21_sim_piece=(7, 0), _t21_sim_anchor=None, _t21_sim_base=None, _t21_tid=lambda: 0x4B00,
+                         _t21_piece_cells=lambda rule, turns: cells_for_turn(turns),
+                         _t21_sync_camera=lambda: None, _t21_sim_refresh=lambda: refreshed.append(True),
+                         _sync_t21_bar=lambda: None)
+    ed._t21_piece_turn_for = LotEditorWin._t21_piece_turn_for.__get__(ed)
+    ed._t21_show_tile_state = LotEditorWin._t21_show_tile_state.__get__(ed)
+    return ed, refreshed
+
+
+def test_r1_in_the_puzzle_piece_layout_turns_the_piece():
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4NetworkRules import PlacedCell
+
+    # The piece has the tile at (0, 0) in rotation 0 and at (1, 0) in rotation 2. A turn adds one to each.
+    def cells(turns):
+        return [PlacedCell(0, 0, 0x4B00, turns, False, [], True),
+                PlacedCell(1, 0, 0x4B00, (turns + 2) % 4, False, [], True)]
+
+    ed, refreshed = _piece_editor(cells)
+
+    LotEditorWin._on_t21_rot_select(ed, 3)
+
+    assert (ed._t21_tile_rot, ed._t21_sim_layout) == (3, "piece")
+    assert ed._t21_sim_piece == (7, 1) and ed._t21_sim_anchor == ((7, 1), (1, 0))
+    assert refreshed
+
+
+def test_a_flip_that_the_piece_cannot_show_changes_to_a_single_tile():
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4NetworkRules import PlacedCell
+
+    ed, _refreshed = _piece_editor(lambda turns: [PlacedCell(0, 0, 0x4B00, turns, False, [], True)])
+    ed._t21_flip_cb = SimpleNamespace(IsChecked=lambda: True)
+
+    LotEditorWin._on_t21_flip_toggle(ed, None)
+
+    assert ed._t21_tile_flip and ed._t21_sim_layout == "single"

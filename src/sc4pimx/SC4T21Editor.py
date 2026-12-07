@@ -662,22 +662,40 @@ class T21EditorMixin:
         self.t21Panel.Layout()
 
     def _on_t21_rot_select(self, rot):
-        self._t21_sim_base = None
-        self._t21_tile_rot = int(rot) % 4
-        self._t21_sync_camera()
-        self._t21_sim_rebuild()
-        self._sync_t21_bar()
-        self._update_lot_context()
-        self._request_draw()
+        self._t21_show_tile_state(int(rot) % 4, self._t21_tile_flip)
 
     def _on_t21_flip_toggle(self, evt):
+        self._t21_show_tile_state(self._t21_tile_rot, self._t21_flip_cb.IsChecked())
+
+    def _t21_show_tile_state(self, rot, flip):
+        """Preview the tile in rotation *rot* and flip *flip*. A puzzle piece turns to put the tile in that state.
+        When no turn of the piece does, the layout changes to a single tile."""
+        if (rot, bool(flip)) == (self._t21_tile_rot, self._t21_tile_flip):
+            self._sync_t21_bar()  # a toggle button changed its own state
+            return
         self._t21_sim_base = None
-        self._t21_tile_flip = self._t21_flip_cb.IsChecked()
+        self._t21_tile_rot, self._t21_tile_flip = rot, bool(flip)
+        if self._t21_sim and self._t21_sim_layout == "piece":
+            placed = self._t21_piece_turn_for(rot, bool(flip))
+            if placed is None:
+                self._t21_sim_layout = "single"
+            else:
+                self._t21_sim_piece, self._t21_sim_anchor = placed
         self._t21_sync_camera()
-        self._t21_sim_rebuild()
-        self._sync_t21_bar()
-        self._update_lot_context()
-        self._request_draw()
+        self._t21_sim_refresh()
+
+    def _t21_piece_turn_for(self, rot, flip):
+        """(piece, anchor) of a turn of the piece on view that has a cell of the tile in *rot* and *flip*, or None."""
+        if self._t21_sim_piece is None:
+            return None
+        rule_id, turns = self._t21_sim_piece
+        tid = self._t21_tid()
+        for t in range(4):
+            piece = (rule_id, (turns + t) % 4)
+            for c in self._t21_piece_cells(*piece) or ():
+                if c.tile_id == tid and (c.rotation, c.flipped) == (rot, flip):
+                    return piece, (piece, (c.x, c.z))
+        return None
 
     def _on_t21_var_change(self, evt):
         variations = self._t21_variations()
