@@ -63,6 +63,32 @@ from .translation import *  # noqa: F401,F403
 
 logger = logging.getLogger(__name__)
 
+# Layout of the T21 toolbar and side panel, in pixels.
+BUTTON_HEIGHT = 24
+ROT_BUTTON_SIZE = (32, 24)
+ORIGIN_SPIN_WIDTH = 52
+SMALL_GAP = 2
+GAP = 4
+PANEL_GAP = 6
+GROUP_GAP = 14
+# Pattern sizes are 1 to 4, so every pattern repeats within 12 cells.
+PATTERN_REPEAT = 12
+
+# Colours (RGBA) of the 2D view.
+ZONE_ALPHA = 0.35
+# Under a ground texture with transparent parts, so that it is not drawn on black.
+TILE_BACKING = (0.45, 0.50, 0.42, 1.0)
+NEIGHBOUR_TINT = (0.92, 0.96, 1.0, 0.9)
+NO_TEXTURE_CENTRE = (0.28, 0.30, 0.34, 1.0)
+NO_TEXTURE_NEIGHBOUR = (0.20, 0.22, 0.25, 0.6)
+# Tile borders. Blue: this T21 lands here. Green: another T21 does. Gray: no T21.
+BORDER_THIS_T21 = (0.20, 0.78, 1.0, 0.95)
+BORDER_OTHER_T21 = (0.25, 0.85, 0.45, 0.65)
+BORDER_NO_T21 = (0.45, 0.48, 0.52, 0.45)
+# Lot objects of the neighbouring tiles.
+OBJECT_THIS_T21 = (0.25, 0.65, 1.0, 0.22)
+OBJECT_OTHER_T21 = (0.95, 0.65, 0.15, 0.25)
+
 
 class T21EditorMixin:
     """T21 methods and state of LotEditorWin."""
@@ -144,54 +170,54 @@ class T21EditorMixin:
         sizer = wx.BoxSizer(wx.HORIZONTAL)
         ctr = wx.ALIGN_CENTER_VERTICAL | wx.RIGHT
 
-        sizer.Add(wx.StaticText(bar, label=LEXT21BarTile), 0, ctr | wx.LEFT, 4)
+        sizer.Add(wx.StaticText(bar, label=LEXT21BarTile), 0, ctr | wx.LEFT, GAP)
         self._t21_tile_choice = wx.Choice(bar)
         self._t21_tile_choice.SetToolTip(LEXT21BarTileTip)
         self._t21_tile_choice.Bind(wx.EVT_CHOICE, self._on_t21_tile_select)
-        sizer.Add(self._t21_tile_choice, 0, ctr, 4)
-        self._t21_pick_btn = wx.Button(bar, label=LEXT21BarPick, size=(-1, 24))
+        sizer.Add(self._t21_tile_choice, 0, ctr, GAP)
+        self._t21_pick_btn = wx.Button(bar, label=LEXT21BarPick, size=(-1, BUTTON_HEIGHT))
         self._t21_pick_btn.SetToolTip(LEXT21BarPickTip)
         self._t21_pick_btn.Bind(wx.EVT_BUTTON, self._on_t21_pick_tile)
-        sizer.Add(self._t21_pick_btn, 0, ctr, 14)
+        sizer.Add(self._t21_pick_btn, 0, ctr, GROUP_GAP)
 
-        sizer.Add(wx.StaticText(bar, label=LEXT21BarRot), 0, ctr, 4)
+        sizer.Add(wx.StaticText(bar, label=LEXT21BarRot), 0, ctr, GAP)
         self._t21_rot_btns = []
         for r in range(4):
-            btn = wx.ToggleButton(bar, label="R%d" % r, size=(32, 24))
+            btn = wx.ToggleButton(bar, label="R%d" % r, size=ROT_BUTTON_SIZE)
             btn.Bind(wx.EVT_TOGGLEBUTTON, lambda evt, rot=r: self._on_t21_rot_select(rot))
             self._t21_rot_btns.append(btn)
-            sizer.Add(btn, 0, ctr, 2)
+            sizer.Add(btn, 0, ctr, SMALL_GAP)
         font = self._t21_rot_btns[0].GetFont()
         self._t21_rot_fonts = (font, font.Strikethrough())
         self._t21_flip_cb = wx.CheckBox(bar, label=LEXT21BarFlip)
         self._t21_flip_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_flip_toggle)
-        sizer.Add(self._t21_flip_cb, 0, ctr | wx.LEFT, 14)
+        sizer.Add(self._t21_flip_cb, 0, ctr | wx.LEFT, GROUP_GAP)
 
-        sizer.Add(wx.StaticText(bar, label=LEXT21BarVar), 0, ctr, 4)
+        sizer.Add(wx.StaticText(bar, label=LEXT21BarVar), 0, ctr, GAP)
         self._t21_var_choice = wx.Choice(bar)
         self._t21_var_choice.Bind(wx.EVT_CHOICE, self._on_t21_var_change)
-        sizer.Add(self._t21_var_choice, 0, ctr, 14)
+        sizer.Add(self._t21_var_choice, 0, ctr, GROUP_GAP)
 
         self._t21_paths_cb = wx.CheckBox(bar, label=LEXT21BarPaths)
         self._t21_paths_cb.SetValue(True)
         self._t21_paths_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_overlay_toggle)
-        sizer.Add(self._t21_paths_cb, 0, ctr, 14)
+        sizer.Add(self._t21_paths_cb, 0, ctr, GROUP_GAP)
         self._t21_sidewalks_cb = wx.CheckBox(bar, label=LEXT21BarSidewalks)
         self._t21_sidewalks_cb.SetValue(True)
         self._t21_sidewalks_cb.SetToolTip(LEXT21BarSidewalksTip)
         self._t21_sidewalks_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_overlay_toggle)
-        sizer.Add(self._t21_sidewalks_cb, 0, ctr, 14)
+        sizer.Add(self._t21_sidewalks_cb, 0, ctr, GROUP_GAP)
 
-        self._t21_props_btn = wx.Button(bar, label=LEXT21BarProps, size=(-1, 24))
+        self._t21_props_btn = wx.Button(bar, label=LEXT21BarProps, size=(-1, BUTTON_HEIGHT))
         self._t21_props_btn.Bind(wx.EVT_BUTTON, self.OnLotProperties)
-        sizer.Add(self._t21_props_btn, 0, ctr, 4)
-        self._t21_conflicts_btn = wx.Button(bar, label=LEXT21BarConflicts % 0, size=(-1, 24))
+        sizer.Add(self._t21_props_btn, 0, ctr, GAP)
+        self._t21_conflicts_btn = wx.Button(bar, label=LEXT21BarConflicts % 0, size=(-1, BUTTON_HEIGHT))
         self._t21_conflicts_btn.Bind(wx.EVT_BUTTON, self._on_t21_conflicts_click)
-        sizer.Add(self._t21_conflicts_btn, 0, ctr, 4)
-        self._t21_complement_btn = wx.Button(bar, label=LEXT21BarComplement, size=(-1, 24))
+        sizer.Add(self._t21_conflicts_btn, 0, ctr, GAP)
+        self._t21_complement_btn = wx.Button(bar, label=LEXT21BarComplement, size=(-1, BUTTON_HEIGHT))
         self._t21_complement_btn.SetToolTip(LEXT21BarComplementTip)
         self._t21_complement_btn.Bind(wx.EVT_BUTTON, self._on_t21_complement)
-        sizer.Add(self._t21_complement_btn, 0, ctr, 4)
+        sizer.Add(self._t21_complement_btn, 0, ctr, GAP)
 
         bar.SetSizer(sizer)
         return bar
@@ -208,9 +234,9 @@ class T21EditorMixin:
         self._t21_sim_cb = wx.CheckBox(sb, label=LEXT21BarSimulate)
         self._t21_sim_cb.SetToolTip(LEXT21SimulateTip)
         self._t21_sim_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_sim_change)
-        box.Add(self._t21_sim_cb, 0, wx.ALL, 4)
+        box.Add(self._t21_sim_cb, 0, wx.ALL, GAP)
 
-        grid = wx.FlexGridSizer(0, 2, 4, 6)
+        grid = wx.FlexGridSizer(0, 2, GAP, PANEL_GAP)
         grid.AddGrowableCol(1, 1)
         self._t21_sim_ctrls = []
 
@@ -230,9 +256,10 @@ class T21EditorMixin:
         self._t21_piece_choice.SetToolTip(LEXT21SimPieceTip)
         row(LEXT21SimPiece, self._t21_piece_choice)
         piece_btns = wx.BoxSizer(wx.HORIZONTAL)
-        turn_btn = track(wx.Button(sb, label=LEXT21SimTurn, size=(-1, 24)), wx.EVT_BUTTON, self._on_t21_sim_turn)
-        piece_btns.Add(turn_btn, 0, wx.RIGHT, 4)
-        self._t21_ring_btn = track(wx.Button(sb, label=LEXT21SimRing, size=(-1, 24)), wx.EVT_BUTTON,
+        turn_btn = track(wx.Button(sb, label=LEXT21SimTurn, size=(-1, BUTTON_HEIGHT)), wx.EVT_BUTTON,
+                         self._on_t21_sim_turn)
+        piece_btns.Add(turn_btn, 0, wx.RIGHT, GAP)
+        self._t21_ring_btn = track(wx.Button(sb, label=LEXT21SimRing, size=(-1, BUTTON_HEIGHT)), wx.EVT_BUTTON,
                                    self._on_t21_sim_ring)
         self._t21_ring_btn.SetToolTip(LEXT21SimRingTip)
         piece_btns.Add(self._t21_ring_btn, 0)
@@ -245,7 +272,7 @@ class T21EditorMixin:
                        self._on_t21_sim_change)
             wc = track(wx.Choice(sb, choices=[wealth_label(w) for w in ALL_WEALTHS]), wx.EVT_CHOICE,
                        self._on_t21_sim_change)
-            zw.Add(zc, 1, wx.RIGHT, 2)
+            zw.Add(zc, 1, wx.RIGHT, SMALL_GAP)
             zw.Add(wc, 0)
             row(label, zw)
             self._t21_side_ctrls.append((zc, wc))
@@ -253,19 +280,20 @@ class T21EditorMixin:
         origin = wx.BoxSizer(wx.HORIZONTAL)
         self._t21_origin_spins = []
         for _ in range(2):
-            sp = track(wx.SpinCtrl(sb, min=0, max=11, initial=0, size=(52, -1)), wx.EVT_SPINCTRL,
-                       self._on_t21_sim_change)
+            sp = track(wx.SpinCtrl(sb, min=0, max=PATTERN_REPEAT - 1, initial=0, size=(ORIGIN_SPIN_WIDTH, -1)),
+                       wx.EVT_SPINCTRL, self._on_t21_sim_change)
             sp.SetToolTip(LEXT21SimOriginTip)
-            origin.Add(sp, 0, wx.RIGHT, 2)
+            origin.Add(sp, 0, wx.RIGHT, SMALL_GAP)
             self._t21_origin_spins.append(sp)
-        reroll = track(wx.Button(sb, label=LEXT21SimReroll, size=(-1, 24)), wx.EVT_BUTTON, self._on_t21_sim_reroll)
+        reroll = track(wx.Button(sb, label=LEXT21SimReroll, size=(-1, BUTTON_HEIGHT)), wx.EVT_BUTTON,
+                       self._on_t21_sim_reroll)
         reroll.SetToolTip(LEXT21SimRerollTip)
-        origin.Add(reroll, 0, wx.LEFT, 4)
+        origin.Add(reroll, 0, wx.LEFT, GAP)
         row(LEXT21SimOrigin, origin)
-        box.Add(grid, 0, wx.EXPAND | wx.ALL, 4)
+        box.Add(grid, 0, wx.EXPAND | wx.ALL, GAP)
         self._t21_sim_lbl = wx.StaticText(sb, label="", style=wx.ST_ELLIPSIZE_END)
-        box.Add(self._t21_sim_lbl, 0, wx.EXPAND | wx.ALL, 4)
-        col.Add(box, 0, wx.EXPAND | wx.BOTTOM, 6)
+        box.Add(self._t21_sim_lbl, 0, wx.EXPAND | wx.ALL, GAP)
+        col.Add(box, 0, wx.EXPAND | wx.BOTTOM, PANEL_GAP)
 
         pat_box = wx.StaticBoxSizer(wx.VERTICAL, panel, LEXT21GroupPattern)
         sb = pat_box.GetStaticBox()
@@ -778,8 +806,7 @@ class T21EditorMixin:
         self._t21_sim_piece = other._t21_sim_piece
         self._t21_sim_sides = list(other._t21_sim_sides)
         self._t21_sim_seed = other._t21_sim_seed
-        # Pattern sizes are 1 to 4, so every pattern repeats within 12 cells.
-        self._t21_sim_origin = [(o + d) % 12 for o, d in zip(other._t21_sim_origin, (cell.dx, cell.dz))]
+        self._t21_sim_origin = [(o + d) % PATTERN_REPEAT for o, d in zip(other._t21_sim_origin, (cell.dx, cell.dz))]
         anchor = other._t21_sim_anchor
         base = other._t21_sim_base or (
             other._t21_tid(), other._t21_tile_rot, other._t21_tile_flip,
@@ -854,23 +881,22 @@ class T21EditorMixin:
         for tx, tz, colour in self._t21_sim_zones:
             ox = tx * 16 - self.lotSizeXOffset
             oy = tz * 16 - self.lotSizeYOffset
-            primitives.quad(((ox, oy + 16, 0), (ox, oy, 0), (ox + 16, oy, 0), (ox + 16, oy + 16, 0)), mvp, color=(*colour, 0.35))
+            primitives.quad(((ox, oy + 16, 0), (ox, oy, 0), (ox + 16, oy, 0), (ox + 16, oy + 16, 0)), mvp,
+                            color=(*colour, ZONE_ALPHA))
         for c in self._t21_draw_cells():
             ox = c.tx * 16 - self.lotSizeXOffset
             oy = c.tz * 16 - self.lotSizeYOffset
             pts = ((ox, oy + 16, 0), (ox, oy, 0), (ox + 16, oy, 0), (ox + 16, oy + 16, 0))
             if c.key is not None:
-                # Neutral backing so semi-transparent ground FSH is readable (not black)
-                primitives.quad(pts, mvp, color=(0.45, 0.50, 0.42, 1.0))
+                primitives.quad(pts, mvp, color=TILE_BACKING)
                 if self._t21_show_sidewalks and c.under is not None:
                     self.DrawQuad(c.tx, c.tz, c.flag, c.under, False)
                 self.DrawQuad(c.tx, c.tz, c.flag, c.key, True, False,
-                              tint=(1.0, 1.0, 1.0, 1.0) if c.centre else (0.92, 0.96, 1.0, 0.9))
+                              tint=(1.0, 1.0, 1.0, 1.0) if c.centre else NEIGHBOUR_TINT)
             else:
-                primitives.quad(pts, mvp, color=(0.28, 0.30, 0.34, 1.0) if c.centre else (0.20, 0.22, 0.25, 0.6))
-            # Blue: this T21 lands here. Green: another T21 does. Gray: no T21.
-            border = (0.20, 0.78, 1.0, 0.95) if c.centre or getattr(c, "live", False) else (
-                (0.25, 0.85, 0.45, 0.65) if c.has_pick else (0.45, 0.48, 0.52, 0.45)
+                primitives.quad(pts, mvp, color=NO_TEXTURE_CENTRE if c.centre else NO_TEXTURE_NEIGHBOUR)
+            border = BORDER_THIS_T21 if c.centre or getattr(c, "live", False) else (
+                BORDER_OTHER_T21 if c.has_pick else BORDER_NO_T21
             )
             primitives.lines(((ox, oy, 0), (ox + 16, oy, 0), (ox + 16, oy + 16, 0), (ox, oy + 16, 0)), mvp,
                              color=border, loop=True)
@@ -885,7 +911,7 @@ class T21EditorMixin:
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         for c in self._t21_sim_cells:
-            colour = (0.25, 0.65, 1.0, 0.22) if c.live else (0.95, 0.65, 0.15, 0.25)
+            colour = OBJECT_THIS_T21 if c.live else OBJECT_OTHER_T21
             for rec, _viewer in self._t21_sim_objects(c):
                 x0, y0, x1, y1 = self._t21_sim_place(c, rec)[4]
                 x0, x1 = x0 - self.lotSizeXOffset, x1 - self.lotSizeXOffset
