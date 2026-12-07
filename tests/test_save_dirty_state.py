@@ -48,3 +48,34 @@ def test_lot_editor_refresh_marks_the_parent_tab_dirty():
     editor.UpdatePIM()
 
     assert calls == ["freeze", "delete", "fill", "thaw", "dirty"]
+
+
+class _Editor:
+    def __init__(self, parent, *_args, **_kwargs):
+        self.descPage = parent
+
+    def Display(self, exemplar, _vdat):
+        self.exemplar = exemplar
+
+    def Show(self):
+        pass
+
+    _own_page = LotEditorWin._own_page
+    OnSaveLot = LotEditorWin.OnSaveLot
+
+
+def test_the_editor_of_a_new_lot_saves_the_tab_of_the_new_lot(monkeypatch):
+    from sc4pimx import SC4PIMApp as App
+
+    monkeypatch.setattr(App, "LotEditorWin", _Editor)
+    saved = []
+    desc = SimpleNamespace(name="New lot", exemplar=object())
+    new_page = SimpleNamespace(exemplar=desc.exemplar, OnSaveTab=saved.append, lotEditorWin=None,
+                               _close_editor=lambda: None)
+    nb = SimpleNamespace(AddNewDesc=lambda *a: new_page)
+
+    editor = App.SC4NoteBook.open_lot_editor(nb, desc, None)
+    editor.OnSaveLot(None)
+
+    assert saved == [None]
+    assert new_page.lotEditorWin is editor

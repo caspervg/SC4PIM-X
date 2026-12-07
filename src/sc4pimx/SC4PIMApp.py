@@ -4556,11 +4556,7 @@ class NoteBookPanel(wx.Panel):
             WriteADat(entry.fileName, entries, None, True)
             self.virtual_dat.addEntries(entries, None, False, False)
             self.parent.parent.tree.Recategorize(lotDescriptor, False)
-            self.parent.AddNewDesc(lotDescriptor, self.virtual_dat, False)
-            frame = LotEditorWin(self, -1, 'LotPreview ' + lotDescriptor.name, size=(800,
-                                                                                     800))
-            frame.Display(entry.exemplar, self.virtual_dat)
-            frame.Show()
+            self.parent.open_lot_editor(lotDescriptor, self.virtual_dat)
         dlg1.Destroy()
         return
 
@@ -4906,11 +4902,7 @@ class NoteBookPanel(wx.Panel):
             WriteADat(entry.fileName, entries, None, True)
             self.virtual_dat.addEntries(entries, None, False, False)
             self.parent.parent.tree.Recategorize(descriptor, False)
-            self.parent.AddNewDesc(descriptor, self.virtual_dat, False)
-            frame = LotEditorWin(self, -1, 'LotPreview ' + descriptor.name, size=(800,
-                                                                                  800))
-            frame.Display(entry.exemplar, self.virtual_dat)
-            frame.Show()
+            self.parent.open_lot_editor(descriptor, self.virtual_dat)
         dlg.Destroy()
         return
 
@@ -5455,12 +5447,7 @@ class NoteBookPanel(wx.Panel):
                 # de-duplication can select the stale objects again.
                 self.parent.RefreshOpenDescriptor(new_building_descriptor, self.virtual_dat)
                 self.parent.RefreshOpenDescriptor(new_lot_descriptor, self.virtual_dat)
-            self.parent.AddNewDesc(new_lot_descriptor, self.virtual_dat, False)
-            frame = LotEditorWin(
-                self, -1, 'LotPreview ' + new_lot_descriptor.name, size=(800, 800)
-            )
-            frame.Display(lot_entry.exemplar, self.virtual_dat)
-            frame.Show()
+            self.parent.open_lot_editor(new_lot_descriptor, self.virtual_dat)
             logger.info(
                 'Converted lot "%s" with building "%s" to %s (%s), wrote %s',
                 lot_descriptor.name, building_descriptor.name,
@@ -5991,6 +5978,16 @@ class SC4NoteBook(wx.Notebook):
         frame = LotEditorWin(page, -1, LEXT21EditorTitle + ' - ' + page.descriptor.name, size=T21_EDITOR_SIZE)
         frame.descPage = page
         frame.Display(page.exemplar, page.virtual_dat)
+        frame.Show()
+        page.lotEditorWin = frame
+        return frame
+
+    def open_lot_editor(self, descriptor, virtualDAT):
+        """Show *descriptor* in a tab and open a Lot Editor that saves to that tab. Returns the editor."""
+        page = self.AddNewDesc(descriptor, virtualDAT, False)
+        page._close_editor()
+        frame = LotEditorWin(page, -1, 'LotPreview ' + descriptor.name, size=(800, 800))
+        frame.Display(page.exemplar, virtualDAT)
         frame.Show()
         page.lotEditorWin = frame
         return frame
