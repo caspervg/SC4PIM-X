@@ -25,6 +25,7 @@ from .SC4DataFunctions import (
     model_is_prelit,
     night_state_for,
     readCategoryDef,
+    rkt4_records,
 )
 
 try:
@@ -2738,6 +2739,12 @@ class MyTreeCtrl(wx.TreeCtrl):
                 del entry.exemplar
                 del exemplar
         return
+
+
+def model_state_choices(rkt4):
+    """One 'Model #n' choice per state of an RKT4 value. Its records have different lengths."""
+    states = [state for state, _offset, _inner, _values in rkt4_records(rkt4 or ())]
+    return [('Model #%d' % z, z) for z in range(max(states) + 1)] if states else []
 
 
 _LIST_WIDTH_SETTINGS = {'name': 'ColName', 'tgi': 'ColTGI', 'file': 'ColFile'}
@@ -5910,15 +5917,7 @@ class SC4NoteBook(wx.Notebook):
             self.parent.viewer.refresh(False)
         descriptor = self.descriptors[newPage]
         exemplar = descriptor.exemplar
-        rkt4 = exemplar.GetProp(662775844)
-        if rkt4 is not None:
-            choices = []
-            for z in range(len(rkt4) // 8):
-                choices.append(('Model #%d' % z, z))
-
-            self.parent.SetModelStateChoices(choices, exemplar=exemplar)
-        else:
-            self.parent.SetModelStateChoices([], exemplar=exemplar)
+        self.parent.SetModelStateChoices(model_state_choices(exemplar.GetProp(662775844)), exemplar=exemplar)
         try:
             self.GetPage(newPage).RebuildViewer()
             view = self.GetPage(newPage).view
@@ -7829,15 +7828,7 @@ class MainFrame(wx.Frame):
 
     def FillPropList(self, descriptor, bAdd):
         exemplar = descriptor.exemplar
-        rkt4 = exemplar.GetProp(662775844)
-        if rkt4 is not None:
-            choices = []
-            for z in range(len(rkt4) // 8):
-                choices.append(('Model #%d' % z, z))
-
-            self.SetModelStateChoices(choices, exemplar=exemplar)
-        else:
-            self.SetModelStateChoices([], exemplar=exemplar)
+        self.SetModelStateChoices(model_state_choices(exemplar.GetProp(662775844)), exemplar=exemplar)
         self.nb.AddNewDesc(descriptor, self.virtualDAT, bAdd)
         return
 
