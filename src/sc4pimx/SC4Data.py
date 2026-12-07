@@ -738,6 +738,8 @@ ZOOM_MASK_PROP = 0x0ABFC024
 ATC_TYPE = 698733036
 # our per-zoom mesh order -> the game's RKT1 view slot (IID + slot * 0x10)
 _VIEW_SLOTS = (0, 3, 2, 1)
+# The resource viewer looks for at most this many RKT5 states.
+RKT5_MAX_STATES = 16
 def model_viewer(exemplar, virtualDAT, mainFrame=None, tgi=None):
     """ResourceViewer for an exemplar's model, with its zoom mask and full-geometry flag, or None."""
     rkt = first_rkt(exemplar)
@@ -806,11 +808,9 @@ class ResourceViewer():
         self.rkType = rkType
         self.rktData = rktData
         self.viewingData = []
-        # For RKT4 only: viewingData holds one representative model per state
-        # (so len(viewingData) == number of states), while stateModels groups
-        # every model belonging to each state as (model, rawOffsetXYZ). A single
-        # state can contain several models -- e.g. a Maxis lamppost's night
-        # state is the pole plus its light cone(s). None for other RK types.
+        # For RKT4 only: viewingData holds the model of each record, and stateModels maps each occupant state
+        # to its (model, raw XYZ offset) pairs. A state can have several models, for example the pole and the
+        # light cone of a Maxis lamppost at night. None for the other RK types.
         self.stateModels = None
         # BuildingModelRotation (0xE83A081D): the model turns in the world instead of facing the camera
         self.full_geometry = False
@@ -828,10 +828,10 @@ class ResourceViewer():
                     # offsets are (X, Y, Z) with Y vertical, as the renderer's translate expects
                     groups.setdefault(state, []).append((model, offset))
             self.viewingData = flat
-            self.stateModels = [groups.get(state, []) for state in range(max(groups) + 1)] if groups else []
-        elif rkType == RKT5:
+            self.stateModels = groups
+        elif rkType == RKT5 and len(rktData) >= 3:
             # RKT1 whose IID moves 0x10000 per occupant state
-            for state in range(16):
+            for state in range(RKT5_MAX_STATES):
                 model = _rkt_model(RKT1, rktData[:2] + ((rktData[2] + state * 0x10000) & 0xFFFFFFFF,), virtualDAT)
                 if model is None:
                     break
@@ -844,10 +844,9 @@ class ResourceViewer():
 
     @property
     def stateCount(self):
-        # Number of distinct model states (not records). For RKT4 this is the
-        # grouped state count; otherwise the flat viewingData length.
+        # Highest model state + 1. A state below it can have no models.
         if self.stateModels is not None:
-            return len(self.stateModels)
+            return max(self.stateModels) + 1 if self.stateModels else 0
         return len(self.viewingData)
 
     def PreLoad(self, virtualDAT, s3DTexturesHolder):
