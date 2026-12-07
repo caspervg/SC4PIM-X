@@ -9,17 +9,17 @@ import wx
 
 from .dat_cache import DatFileCache, serialize_entries
 from .paths import data_file_path, image_db_dir, image_db_path, sc4path_thumb_dir, sc4path_thumb_path
+from .SC4Constants import EXEMPLAR_TYPE, LTEXT_TYPE, T21_CATEGORY_ID
 from .SC4DataFunctions import (
-    DuplicateProp,
-    FinalizeCategory,
     LOT_CONFIG_PROPERTY_FIRST,
     LOT_CONFIG_PROPERTY_LAST,
+    DuplicateProp,
+    FinalizeCategory,
     ReadStageVsDensity,
     ReadZoning,
     readCategoryDef,
     readPropertyDef,
 )
-from .SC4Constants import EXEMPLAR_TYPE, LTEXT_TYPE, T21_CATEGORY_ID
 from .SC4DatTools import BuildSortedFilesList, DatFile, SC4Exemplar, hex2str
 from .SC4NetworkRules import RUL_TYPE, load_network_rules, load_tile_piece_names
 from .SC4PathReader import list_sc4path_entries
