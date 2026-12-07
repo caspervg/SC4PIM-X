@@ -17,7 +17,8 @@ from typing import Dict, List, Optional, Tuple
 
 from PIL import Image, ImageDraw
 
-from . import QFS, FSHConverter
+from . import QFS
+from .LotTextures import ZOOM_LEVELS, LotTexture, decode_zoom, load_texture, zoom_image
 from .SC4Constants import EXEMPLAR_TYPE, FSH_TYPE, NETWORK_FSH_GROUP, RKT4
 from .SC4Constants import NETWORK_S3D_GROUP as NETWORK_S3D_GROUP
 from .SC4Constants import S3D_TYPE as S3D_TYPE
@@ -331,17 +332,8 @@ class NetworkTileResolver:
     def decode_fsh_pil(self, entry, size: Optional[int] = None) -> Optional[Image.Image]:
         """Decode an FSH entry to a PIL RGBA Image."""
         try:
-            content = snapshot_entry_content(entry)
-            if content is None:
-                return None
-            _layers, has_alpha, img_bytes, alpha_bytes, img_size = FSHConverter.decodeFSH(content)
-            rgb = Image.frombytes("RGB", img_size, img_bytes)
-            if has_alpha and alpha_bytes:
-                a = Image.frombytes("L", img_size, alpha_bytes)
-                img = rgb.convert("RGBA")
-                img.putalpha(a)
-            else:
-                img = rgb.convert("RGBA")
+            zoom = decode_zoom(entry)
+            img = zoom_image(zoom, zoom.has_alpha).convert("RGBA")
             if size is not None and img.size != (size, size):
                 img = img.resize((size, size), Image.Resampling.LANCZOS)
             return img
@@ -394,35 +386,13 @@ class NetworkTileResolver:
             draw.text((6, size - 16), f"{tile_id & 0xFFFF:04X}", fill=(200, 200, 210, 255))
         return img
 
-    def load_fsh_zoom_layers(self, tile_id: int, variation: int = 0):
-        """Return 5-element list of (size, img_bytes, alpha_bytes, has_alpha) for zooms 0..4, or None."""
-        asset = self.resolve(tile_id)
-        if not asset.fsh_entries:
+    def load_texture(self, tile_id: int, variation: int = 0) -> Optional[LotTexture]:
+        """The five zoom levels of the FSH of *tile_id*, or None. A zoom level that *variation* lacks
+        comes from variation 0."""
+        entries = self.resolve(tile_id).fsh_entries
+        if not entries:
             return None
-        decoded = {}
-        for zoom in range(5):
-            entry = asset.fsh_entries.get((variation, zoom)) or asset.fsh_entries.get((0, zoom))
-            if entry is None:
-                continue
-            try:
-                content = snapshot_entry_content(entry)
-                if content is None:
-                    continue
-                _layers, has_alpha, img_bytes, alpha_bytes, img_size = FSHConverter.decodeFSH(content)
-                decoded[zoom] = (img_size, img_bytes, alpha_bytes, has_alpha)
-            except Exception:
-                continue
-        if not decoded:
-            return None
-        result = []
-        for zoom in range(5):
-            if zoom in decoded:
-                result.append(decoded[zoom])
-            else:
-                lower = [z for z in decoded if z < zoom]
-                stand_in = max(lower) if lower else min(decoded)
-                result.append(decoded[stand_in])
-        return result
+        return load_texture([entries.get((variation, zoom)) or entries.get((0, zoom)) for zoom in range(ZOOM_LEVELS)])
 
     def list_browseable_tiles(self) -> List[BrowseableNetworkTile]:
         """Collapse zoom (+0..+4) and variation (+var*0x10) entries into canonical base tiles."""

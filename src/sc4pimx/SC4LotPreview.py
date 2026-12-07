@@ -63,7 +63,7 @@ from PIL import Image
 from . import FSHConverter, SC4IconMakerDlg, SC4Matrix, UITheme, treeDnD
 from .ATCReader import ATC
 from .config import load_lot_editor, save_lot_editor
-from .LotTextures import PREVIEW_ZOOM, load_lot_texture
+from .LotTextures import PREVIEW_ZOOM, load_lot_texture, zoom_images
 from .NetworkTileResolver import RAIL_TILE_EXEMPLAR_GROUP
 from .paths import background_path
 from .S3DShaders import (
@@ -4674,14 +4674,7 @@ class LotEditorWin(wx.Frame):
                 ", ".join(str(z + 1) for z in texture.substitutes),
                 ", ".join(str(z + 1) for z in texture.substitutes.values()),
             )
-        # Base/overlay is decided once for the whole texture, so every zoom
-        # level gets the same channel layout.
-        textures = []
-        for zoom in texture.zooms:
-            im = Image.frombytes("RGB", zoom.size, zoom.img)
-            if texture.is_overlay:
-                im.putalpha(Image.frombytes("L", zoom.size, zoom.alpha))
-            textures.append(self.Img2OGL(im, texture.is_overlay))
+        textures = [self.Img2OGL(im, texture.is_overlay) for im in zoom_images(texture)]
         if texture.is_overlay:
             self.lotOverTextures.append(texID + PREVIEW_ZOOM)
         else:
@@ -5283,23 +5276,13 @@ class LotEditorWin(wx.Frame):
         if key not in self._t21_tex_keys:
             self._t21_tex_keys.add(key)
             try:
-                layers = self.virtualDAT.GetNetworkTileResolver().load_fsh_zoom_layers(tid, variation=variation)
+                texture = self.virtualDAT.GetNetworkTileResolver().load_texture(tid, variation=variation)
             except Exception:
                 logger.debug("No FSH for network tile 0x%08X", tid, exc_info=True)
-                layers = None
-            if layers:
+                texture = None
+            if texture is not None:
                 self.glCanvas2D.SetCurrent()
-                use_srgb = getattr(self.glCanvas2D, "srgb", False)
-                gl_texs = []
-                for img_size, img_bytes, alpha_bytes, has_alpha in layers:
-                    if has_alpha and alpha_bytes:
-                        rgb = Image.frombytes("RGB", img_size, img_bytes).convert("RGBA")
-                        rgb.putalpha(Image.frombytes("L", img_size, alpha_bytes))
-                        tex = create_texture_2d(img_size[0], img_size[1], rgb.tobytes(), channels=4, srgb=use_srgb)
-                    else:
-                        tex = create_texture_2d(img_size[0], img_size[1], img_bytes, channels=3, srgb=use_srgb)
-                    gl_texs.append(tex)
-                self.textures[key] = [gl_texs, True]
+                self.textures[key] = [[self.Img2OGL(im, texture.is_overlay) for im in zoom_images(texture)], True]
         return key if key in self.textures else None
 
     def RefreshT21State(self):

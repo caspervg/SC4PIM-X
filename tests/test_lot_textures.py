@@ -155,3 +155,24 @@ def test_object_that_fails_to_cache_is_not_added_to_the_lot(monkeypatch):
         LotEditorWin.PlaceConstraint(editor, 0, 0, 5)
 
     assert added == []
+
+
+def test_network_tile_decides_alpha_once_for_every_zoom(decoded):
+    from sc4pimx.NetworkTileResolver import NetworkTileAsset, NetworkTileResolver
+
+    contents = {0: OPAQUE, 1: ALPHA, 2: ALPHA, 3: ALPHA, 4: ALPHA}
+    asset = NetworkTileAsset(tile_id=0x5000, kind="fsh",
+                             fsh_entries={(0, z): FakeEntry(0x5000 + z, c) for z, c in contents.items()})
+    resolver = SimpleNamespace(resolve=lambda tid: asset)
+    resolver.load_texture = lambda tid, variation=0: NetworkTileResolver.load_texture(resolver, tid, variation)
+    editor = SimpleNamespace(
+        virtualDAT=SimpleNamespace(GetNetworkTileResolver=lambda: resolver),
+        glCanvas2D=SimpleNamespace(SetCurrent=lambda: None),
+        Img2OGL=lambda im, alpha: (im.mode, alpha),
+        textures={},
+        _t21_tex_keys=set(),
+    )
+
+    key = LotEditorWin._t21_fsh_key(editor, 0x5000, 0)
+
+    assert editor.textures[key] == [[("RGBA", True)] * 5, True]
