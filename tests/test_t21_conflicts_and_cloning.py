@@ -5,7 +5,7 @@ from conftest import add_cohort, lot_object_row, make_exemplar_entry, make_vdat
 
 from sc4pimx import SC4T21Data as T
 from sc4pimx.SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST
-from sc4pimx.SC4DatTools import DatFile
+from sc4pimx.SC4DatTools import DatFile, SC4Exemplar
 from sc4pimx.SC4T21Data import (
     EXEMPLAR_TYPE_ID,
     EXEMPLAR_TYPE_T21,
@@ -97,6 +97,18 @@ def test_odds_follow_every_rule_dimension_and_the_pattern_lcm():
     assert pick_odds([a, b_comp_wealth]) == [1, 1]
     assert pick_odds([a_flat, b_comp_slope]) == [1, 1]
     assert pick_odds([a, b_overlap]) == [2, 2]
+    _, rot01 = _make_t21(vdat, 0x1008, rotations=0b0011, zones=(1,), wealths=(1,))
+    _, rot23 = _make_t21(vdat, 0x1009, rotations=0b1100, zones=(1,), wealths=(1,))
+    _, rot12 = _make_t21(vdat, 0x100A, rotations=0b0110, zones=(1,), wealths=(1,))
+    assert pick_odds([rot01, rot23]) == [1, 1]
+    assert pick_odds([rot01, rot23, rot12]) == [2, 2, 2]
+    # Slope 0 to 20 and slope 10 to 30 share 10 to 20.
+    _, low = _make_t21(vdat, 0x100B, zones=(1,), wealths=(1,), min_slope=0.0, max_slope=20.0)
+    _, high = _make_t21(vdat, 0x100C, zones=(1,), wealths=(1,), min_slope=10.0, max_slope=30.0)
+    _, steep = _make_t21(vdat, 0x100D, zones=(1,), wealths=(1,), min_slope=25.0, max_slope=40.0)
+    assert pick_odds([low, high]) == [2, 2]
+    assert pick_odds([low, steep]) == [1, 1]
+    assert pick_odds([low, high, steep]) == [2, 2, 2]
 
     # 3x3 vs 4x4: cell (3, 0) is on in both (3 % 3 == 0, bit 3 of a 4x4 row).
     _, p3 = _make_t21(vdat, 0x2001, pattern=(0x01, 0x00, 0x00, 0x00), pattern_size=3)
@@ -110,6 +122,15 @@ def test_odds_follow_every_rule_dimension_and_the_pattern_lcm():
     rep = analyze_tile_conflicts([a, b_overlap], tile_id=0x4B00)
     assert rep.problem_count == 0
     assert rep.odds == {a: 2, b_overlap: 2}
+
+
+def _read_dat(path, vdat):
+    """{tgi: {property ID: values}} of the exemplars in the file *path*, read from disk."""
+    out = {}
+    for entry in DatFile(path, None, True).entries:
+        entry.read_file(None, True, True)
+        out[tuple(entry.tgi)] = {p.id: p.values for p in SC4Exemplar(entry, vdat).props}
+    return out
 
 
 def test_clone_override_variant_complement_and_cancellation(tmp_path):
@@ -126,28 +147,33 @@ def test_clone_override_variant_complement_and_cancellation(tmp_path):
     )
     write_t21_entries_to_dat(src_path, [src_entry], vdat)
     vdat.addEntries([src_entry], None, False, False)
+    src_tgi = tuple(src_entry.tgi)
+    source = _read_dat(src_path, vdat)[src_tgi]
 
-    # 1. Override preserves exact TGI and 0x00000021
+    # 1. Override: a copy with the same TGI and 0x00000021 in its own file
     ov_path = str(tmp_path / "zzz_override.dat")
-    ov_entry, ov_ex = build_override_t21(src_entry, vdat, ov_path)
-    assert tuple(ov_entry.tgi) == tuple(src_entry.tgi)
-    assert ov_ex.GetProp(PROP_EXEMPLAR_ID) == [0x5EC4B100]
-    assert len(DatFile(ov_path, None, True).entries) == 1
+    ov_entry, _ov_ex = build_override_t21(src_entry, vdat, ov_path)
+    assert ov_entry is not src_entry
+    assert _read_dat(ov_path, vdat) == {src_tgi: source}
 
     # Refuses overriding onto same path
     with pytest.raises(ValueError):
         build_override_t21(src_entry, vdat, src_path)
 
-    # 2. Variant allocates new IID and syncs 0x00000021, preserving sibling when appended
-    var_entry, var_ex = build_variant_t21(src_entry, vdat, ov_path, new_iid=0x5EC4B101, append_existing=True)
-    assert var_entry.tgi[2] == 0x5EC4B101
-    assert var_ex.GetProp(PROP_EXEMPLAR_ID) == [0x5EC4B101]
+    # 2. Variant: a new IID and 0x00000021, added to the file next to the override
+    var_tgi = (EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x5EC4B101)
+    build_variant_t21(src_entry, vdat, ov_path, new_iid=0x5EC4B101, append_existing=True)
+    on_disk = _read_dat(ov_path, vdat)
+    assert set(on_disk) == {src_tgi, var_tgi}
+    assert on_disk[src_tgi] == source
+    assert on_disk[var_tgi][PROP_EXEMPLAR_ID] == [0x5EC4B101]
+    assert on_disk[var_tgi][PROP_NETWORK_TILE_ID] == [0x5C500000]
 
-    # 3. Complementary pattern inverts active bits
+    # 3. Complement: the inverted pattern
     comp_path = str(tmp_path / "comp.dat")
-    comp_entry, comp_ex = build_complementary_t21(src_entry, vdat, comp_path, new_iid=0x5EC4B102)
-    assert comp_entry.tgi[2] == 0x5EC4B102
-    assert parse_t21_config(comp_ex).pattern == (0x0E, 0x0D, 0x0B, 0x07)
+    build_complementary_t21(src_entry, vdat, comp_path, new_iid=0x5EC4B102)
+    comp = _read_dat(comp_path, vdat)[(EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x5EC4B102)]
+    assert comp[PROP_PATTERN] == [0x0E, 0x0D, 0x0B, 0x07]
 
     # A full pattern has no other cells: no empty T21 is written
     full_entry, _ = _make_t21(vdat, 0x5EC4B103, file_name=src_path)
@@ -156,17 +182,33 @@ def test_clone_override_variant_complement_and_cancellation(tmp_path):
         build_complementary_t21(full_entry, vdat, str(full_path), new_iid=0x5EC4B104)
     assert not full_path.exists()
 
-    # 4. Cancellation T21 keeps the exact TGI and only type, name and ID, as Jondor's Cancellation Entry:
-    # without a tile ID the game does not load it, so it leaves the random pick.
+    # 4. Remove: the same TGI with only type, name and ID, as Jondor's Cancellation Entry.
+    # Without a tile ID the game does not load it, so it leaves the random pick.
     cancel_path = str(tmp_path / "zzz_cancel.dat")
-    can_entry, can_ex = build_cancellation_t21(src_entry, vdat, cancel_path)
-    assert tuple(can_entry.tgi) == tuple(src_entry.tgi)
-    assert {p.id for p in can_ex.props} == {PROP_EXEMPLAR_TYPE, PROP_EXEMPLAR_NAME, 0x00000021}
-    assert can_ex.GetProp(PROP_EXEMPLAR_NAME)[0].startswith("[Removed] ")
+    can_entry, _can_ex = build_cancellation_t21(src_entry, vdat, cancel_path)
+    removed = _read_dat(cancel_path, vdat)
+    assert list(removed) == [src_tgi]
+    assert removed[src_tgi] == {PROP_EXEMPLAR_TYPE: [EXEMPLAR_TYPE_T21], PROP_EXEMPLAR_NAME: ["[Removed] RHW-6C-Barrier"],
+                                PROP_EXEMPLAR_ID: [0x5EC4B100]}
     removal = T21Desc(can_entry, vdat, release_exemplar=False)
     assert t21_problems(removal) == []
     vdat.RegisterT21Descriptor(removal)
     assert 0 not in vdat.t21TileIndex
+
+    # The source stays as it was, in its own file.
+    assert src_entry.fileName == src_path
+    assert _read_dat(src_path, vdat) == {src_tgi: source}
+
+
+def test_override_and_remove_copies_get_the_exemplar_id_of_their_tgi(tmp_path):
+    vdat = make_vdat()
+    src_path = str(tmp_path / "src.dat")
+    tgi = (EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x5EC4B500)
+    entry, _ = make_exemplar_entry(vdat, tgi, [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_EXEMPLAR_ID, [0x1234]),
+                                               (PROP_NETWORK_TILE_ID, [0x4B00])], file_name=src_path)
+    for build, name in ((build_override_t21, "zzz_o.dat"), (build_cancellation_t21, "zzz_r.dat")):
+        build(entry, vdat, str(tmp_path / name))
+        assert _read_dat(str(tmp_path / name), vdat)[tgi][PROP_EXEMPLAR_ID] == [0x5EC4B500]
 
 
 def test_append_existing_preserves_unloaded_and_shadowed_disk_entries(tmp_path):
@@ -248,6 +290,8 @@ def test_problems_flag_t21s_that_never_appear_or_crash():
     _, masked = _make_t21(vdat, 0xA003, rotations=0, zones=(1,), wealths=(1,))
     _, empty = _make_t21(vdat, 0xA004, pattern=(0, 0, 0, 0), zones=(1,), wealths=(1,))
     _, size0 = _make_t21(vdat, 0xA005, pattern_size=0, zones=(1,), wealths=(1,))
+    _, no_slope = _make_t21(vdat, 0xA006, zones=(1,), wealths=(1,), min_slope=20.0, max_slope=10.0)
+    assert t21_problems(no_slope) == [T.PROBLEM_EMPTY_SLOPE]
     assert size0.pattern_size == 0
     assert parse_t21_config(size0.exemplar).pattern_size == 0
     assert t21_problems(ok) == []
