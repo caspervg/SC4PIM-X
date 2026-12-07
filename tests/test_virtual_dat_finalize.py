@@ -252,3 +252,56 @@ def test_finalize_incremental_yields_between_shadowed_t21s(monkeypatch):
 
     assert len(vdat.t21ShadowedDescriptors) == 3
     assert len(yields) == 4  # one for each shadowed T21, and the last one
+
+
+def _unsaved_edit_after_a_t21_write(tmp_path):
+    """A loaded T21 with an unsaved edit, and a T21 write that moves it in its file. Returns it and name()."""
+    from conftest import make_exemplar_entry, make_vdat
+
+    from sc4pimx.SC4DatTools import CreateAProp, DatFile, SC4Exemplar
+    from sc4pimx.SC4T21Data import (
+        EXEMPLAR_TYPE_ID,
+        EXEMPLAR_TYPE_T21,
+        PROP_EXEMPLAR_NAME,
+        PROP_EXEMPLAR_TYPE,
+        T21_GROUP_ID,
+        write_t21_entries_to_dat,
+    )
+
+    vdat = make_vdat()
+    path = str(tmp_path / "pack.dat")
+
+    def t21(iid, name):
+        props = [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_EXEMPLAR_NAME, [name])]
+        return make_exemplar_entry(vdat, (EXEMPLAR_TYPE_ID, T21_GROUP_ID, iid), props, file_name=path)[0]
+
+    write_t21_entries_to_dat(path, [t21(0x9001, "A"), t21(0x9002, "B")], None)
+    vdat.addEntries(DatFile(path, None, True).entries, None, False, False)
+    entry = vdat.getEntry(EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x9002)
+    edited = SC4Exemplar(entry, vdat)
+    edited.AddTextProp(CreateAProp(vdat.properties[PROP_EXEMPLAR_NAME], ["B2"]))
+    edited.Maj()
+    # The longer first entry moves the second one in the file.
+    write_t21_entries_to_dat(path, [t21(0x9001, "A" * 400)], vdat, append_existing=True)
+    return entry, lambda e: SC4Exemplar(e, vdat).GetProp(PROP_EXEMPLAR_NAME)
+
+
+def test_an_unsaved_edit_keeps_its_content_after_a_t21_write(tmp_path):
+    from sc4pimx.SC4DatTools import DatFile, write_entries_atomic
+
+    entry, name = _unsaved_edit_after_a_t21_write(tmp_path)
+
+    assert name(entry) == ["B2"]
+    saved = str(tmp_path / "saved.dat")
+    write_entries_atomic(saved, [entry])
+    assert [name(e) for e in DatFile(saved, None, True).entries] == [["B2"]]
+
+
+def test_an_unsaved_edit_points_at_its_new_place_after_a_t21_write(tmp_path):
+    entry, name = _unsaved_edit_after_a_t21_write(tmp_path)
+
+    # Without its edit, the entry reads the saved copy from its file.
+    entry.rawContent = entry.content = None
+    entry.read_file(None, True, True)
+
+    assert name(entry) == ["B"]

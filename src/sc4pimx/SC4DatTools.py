@@ -1168,6 +1168,8 @@ def WriteADat(fileName, allEntries, dlg, bRecompress):
         if dlg:
             dlg.g2.SetValue(i)
         wx.Yield()
+        # A loaded entry with an unsaved edit can have the size of its copy on disk.
+        entry.filesize = len(entry.rawContent)
         entry.fileLocation = pos
         entry.initialFileLocation = entry.fileLocation
         newbuffer = entry.buffer[0:12] + struct.pack('<II', entry.fileLocation, entry.filesize) + entry.buffer[12 + 8:]

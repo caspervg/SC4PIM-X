@@ -947,14 +947,16 @@ def write_t21_entries_to_dat(
 def _move_loaded_entries(loaded: Sequence[SC4Entry], written: Sequence[SC4Entry]) -> None:
     """Point the loaded entries of a rewritten file at the new place of their TGI.
     The writer used its own copies, so the loaded entries still had the old offsets.
-    An entry with an unsaved edit keeps its content."""
+    An entry with an unsaved edit keeps its content, which the next save writes."""
     by_tgi = {tuple(e.tgi): e for e in written}
     for entry in loaded:
         new = by_tgi.get(tuple(entry.tgi))
-        if new is None or new is entry or (getattr(entry, "dirty", False) and entry.rawContent is not None):
+        if new is None or new is entry:
             continue
         entry.fileLocation = entry.initialFileLocation = new.initialFileLocation
         entry.filesize = new.filesize
+        if getattr(entry, "dirty", False) and entry.rawContent is not None:
+            continue
         entry.buffer = new.buffer
         entry.rawContent = None
         entry.content = None
