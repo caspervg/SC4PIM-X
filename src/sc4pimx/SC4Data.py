@@ -538,13 +538,6 @@ class ImageListLoaderTexture(object):
     def IsRunning(self):
         return self.running
 
-    def Reset(self):
-        self.Stop()
-        while self.IsRunning():
-            time.sleep(0.01)
-
-        self.Start()
-
     @staticmethod
     def _CmpTGI(tgi1, tgi2):
         if tgi1[0] == tgi2[0]:
@@ -584,11 +577,24 @@ class ImageListLoaderTexture(object):
     def _Drain(self):
         """Add queued textures on the GUI thread, a short slice at a time."""
         pending = self._pending
+        # Read before pending: the worker sets it after its last append.
+        decoded_all = self._decoded_all
+        if not self.keepGoing:
+            pending.clear()
+            decoded_all = True
         deadline = time.perf_counter() + self.DRAIN_SLICE_SECONDS
         while pending and time.perf_counter() < deadline:
-            self._AddTextureImage(*pending.popleft())
+            item = pending.popleft()
+            try:
+                self._AddTextureImage(*item)
+            except Exception:
+                texEntry = item[3]
+                logger.warning('Lot Editor texture %s-%s-%s from %s is not in the texture lists. '
+                               'Check or replace that file.',
+                               hex2str(texEntry.tgi[0]), hex2str(texEntry.tgi[1]), hex2str(texEntry.tgi[2]),
+                               texEntry.fileName, exc_info=True)
             self.added += 1
-        if pending or not self._decoded_all:
+        if pending or not decoded_all:
             if self.on_progress is not None:
                 self.on_progress(self.added, self.total)
             wx.CallLater(15, self._Drain)
