@@ -33,6 +33,7 @@ from .SC4T21Data import (
     t21_problems,
 )
 from .SC4T21Labels import flip_label, problem_text, wealth_label, zone_label
+from .T21ManagerDlg import ERROR_TEXT
 from .TablerIcons import dialog_button_sizer
 from .translation import *  # noqa: F401,F403
 
@@ -256,7 +257,7 @@ class T21PropertiesDialog(sc.SizedDialog):
         self.pattern_panel = PatternPanel(sb, self.cfg.pattern, self.cfg.pattern_size)
         if self.cfg.pattern_size == 0:
             warn = wx.StaticText(self.pattern_panel, label=LEXT21SizeZeroWarning)
-            warn.SetForegroundColour(wx.Colour(220, 65, 65))
+            warn.SetForegroundColour(wx.Colour(*ERROR_TEXT))
             warn.Wrap(220)
             # Below the size choice.
             self.pattern_panel.GetSizer().Insert(1, warn, 0, wx.ALL, 4)

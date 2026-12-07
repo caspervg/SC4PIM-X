@@ -36,6 +36,20 @@ logger = logging.getLogger(__name__)
 TILE_FILTER_ALL, TILE_FILTER_ERRORS, TILE_FILTER_SHARED = range(3)
 _NOTHING = object()
 
+# Colours. The pattern cells and the tile cards are dark in the light and the dark theme.
+ERROR_TEXT = (220, 65, 65)
+WHITE = (255, 255, 255)
+CELL_NO_T21 = (110, 115, 125)
+CELL_ONE_T21 = (46, 158, 96)
+CELL_MORE_T21S = (52, 108, 176)
+CELL_BORDER = (35, 38, 44)
+CARD = (46, 50, 58)
+CARD_SELECTED = (52, 108, 176)
+CARD_BORDER = (74, 78, 88)
+CARD_BORDER_SELECTED = (110, 165, 235)
+CARD_SUBTEXT = (190, 200, 215)
+THUMB_PLACEHOLDER = (62, 66, 74)
+
 
 @dataclass
 class TileRow:
@@ -119,19 +133,19 @@ class _PatternPanel(wx.Panel):
             for x in range(n):
                 descs = self._grid[z][x]
                 count = len(descs)
-                fill = (110, 115, 125) if count == 0 else (46, 158, 96) if count == 1 else (52, 108, 176)
+                fill = CELL_NO_T21 if count == 0 else CELL_ONE_T21 if count == 1 else CELL_MORE_T21S
                 dc.SetBrush(wx.Brush(wx.Colour(*fill)))
-                dc.SetPen(wx.Pen(wx.Colour(35, 38, 44), 1))
+                dc.SetPen(wx.Pen(wx.Colour(*CELL_BORDER), 1))
                 x0, y0 = 2 + x * size, 2 + z * size
                 dc.DrawRectangle(x0, y0, size - 1, size - 1)
                 if self._marked is not None and self._marked in descs and size >= 10:
                     dc.SetBrush(wx.TRANSPARENT_BRUSH)
-                    dc.SetPen(wx.Pen(wx.Colour(255, 255, 255), 2))
+                    dc.SetPen(wx.Pen(wx.Colour(*WHITE), 2))
                     dc.DrawRectangle(x0 + 3, y0 + 3, size - 7, size - 7)
                 if size >= 16:
                     txt = str(count)
                     tw, th = dc.GetTextExtent(txt)
-                    dc.SetTextForeground(wx.Colour(255, 255, 255))
+                    dc.SetTextForeground(wx.Colour(*WHITE))
                     dc.DrawText(txt, x0 + (size - tw) // 2, y0 + (size - th) // 2)
 
     def _on_motion(self, evt) -> None:
@@ -299,7 +313,7 @@ class ConflictInspectorDlg(wx.Dialog):
             self.t21_list.SetItem(i, 3, ", ".join(problem_text(p) for p in self._problems.get(desc, ())))
             self.t21_list.SetItem(i, 4, os.path.basename(desc.fileName))
             if desc in self._problems:
-                self.t21_list.SetItemTextColour(i, wx.Colour(220, 65, 65))
+                self.t21_list.SetItemTextColour(i, wx.Colour(*ERROR_TEXT))
         if self._descs:
             self.t21_list.Select(0)
         self._refresh_pattern()
@@ -624,21 +638,19 @@ class _LazyTileGrid(wx.VScrolledWindow):
                 h = self.TILE_H - 8
 
                 is_sel = idx == self._selected_idx
-                bg = wx.Colour(52, 108, 176) if is_sel else wx.Colour(46, 50, 58)
-                fg = wx.Colour(255, 255, 255)
-                dc.SetBrush(wx.Brush(bg))
-                dc.SetPen(wx.Pen(wx.Colour(110, 165, 235) if is_sel else wx.Colour(74, 78, 88), 1))
+                dc.SetBrush(wx.Brush(wx.Colour(*(CARD_SELECTED if is_sel else CARD))))
+                dc.SetPen(wx.Pen(wx.Colour(*(CARD_BORDER_SELECTED if is_sel else CARD_BORDER)), 1))
                 dc.DrawRoundedRectangle(x, y, w, h, 4)
 
                 bmp = self._bitmaps.get(item.tile_id)
                 if bmp is not None:
                     dc.DrawBitmap(bmp, x + (w - 64) // 2, y + 6, True)
                 else:
-                    dc.SetBrush(wx.Brush(wx.Colour(62, 66, 74)))
+                    dc.SetBrush(wx.Brush(wx.Colour(*THUMB_PLACEHOLDER)))
                     dc.DrawRectangle(x + (w - 64) // 2, y + 6, 64, 64)
                     self._request_thumb(item.tile_id)
 
-                dc.SetTextForeground(fg)
+                dc.SetTextForeground(wx.Colour(*WHITE))
                 lbl = f"0x{item.tile_id:08X}"
                 dc.DrawText(lbl, x + 6, y + 73)
                 sub = f"{item.kind.upper()}"
@@ -646,7 +658,7 @@ class _LazyTileGrid(wx.VScrolledWindow):
                     sub += " • Path"
                 if item.t21_count:
                     sub += f" • {item.t21_count}"
-                dc.SetTextForeground(wx.Colour(190, 200, 215))
+                dc.SetTextForeground(wx.Colour(*CARD_SUBTEXT))
                 dc.DrawText(sub, x + 6, y + 86)
 
             y_offset += self.TILE_H
