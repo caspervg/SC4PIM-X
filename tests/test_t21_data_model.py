@@ -25,6 +25,7 @@ from sc4pimx.SC4T21Data import (
     PROP_ROTATIONS,
     PROP_WEALTH,
     PROP_ZONES,
+    STATUS_PLUGIN,
     T21_CATEGORY_ID,
     T21_GROUP_ID,
     T21Config,
@@ -232,7 +233,7 @@ def test_t21_desc_compact_extraction_and_release():
     assert desc.name == "Test Streetlight"
     assert desc.tile_ids == (0x00004B00,)
     assert desc.pattern == (0x0A, 0x05, 0x0A, 0x05)
-    assert desc.status_badge() == "Plugin"
+    assert desc.status == STATUS_PLUGIN
     # T21Desc must expose .cats (matching LotDesc/PropDesc/SC4Data.Categorize)
     desc.cats.append(T21_CATEGORY_ID)
     assert desc.cats == [T21_CATEGORY_ID]
@@ -324,3 +325,16 @@ def test_desc_holds_the_parsed_rules():
     desc = T21Desc(entry, vdat)
     assert isinstance(desc, T21Config)
     assert all(getattr(desc, f.name) == getattr(cfg, f.name) for f in fields(T21Config) if f.name != "name")
+
+
+def test_problem_and_status_codes_have_texts():
+    from sc4pimx import SC4T21Data as T
+    from sc4pimx import translation
+    from sc4pimx.SC4T21Labels import problem_text, status_label
+
+    codes = [v for k, v in vars(T).items() if k.startswith("PROBLEM_")]
+    assert problem_text(T.PROBLEM_SIZE_ZERO) == translation.LEXT21SimSizeZero
+    assert all(problem_text(c) for c in codes)
+    desc = T21Desc.__new__(T21Desc)
+    desc.is_base_game, desc.is_shadowed, desc.is_override = True, True, False
+    assert status_label(desc) == translation.LEXT21BadgeBaseOverridden

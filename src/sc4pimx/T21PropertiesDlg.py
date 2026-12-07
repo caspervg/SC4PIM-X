@@ -27,7 +27,7 @@ from .SC4T21Data import (
     set_pattern_cell,
     t21_problems,
 )
-from .SC4T21Labels import flip_label, wealth_label, zone_label
+from .SC4T21Labels import flip_label, problem_text, wealth_label, zone_label
 from .TablerIcons import dialog_button_sizer
 from .translation import *  # noqa: F401,F403
 
@@ -457,7 +457,7 @@ class T21PropertiesDialog(sc.SizedDialog):
             return
         problems = t21_problems(self.get_config())
         if problems:
-            msg = LEXT21NeverAppearsMsg % "\n".join("- " + p for p in problems)
+            msg = LEXT21NeverAppearsMsg % "\n".join("- " + problem_text(p) for p in problems)
             if wx.MessageBox(msg, self.GetTitle(), wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
                 return
         evt.Skip()

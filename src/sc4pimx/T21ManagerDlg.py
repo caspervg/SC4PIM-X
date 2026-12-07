@@ -14,6 +14,7 @@ from . import UITheme
 from .SC4LETools import BitmapFromPIL
 from .SC4NetworkRules import tile_piece_names
 from .SC4T21Data import T21Desc, analyze_tile_conflicts, pattern_claims
+from .SC4T21Labels import problem_text, status_label
 from .TablerIcons import dialog_button_sizer
 from .translation import *  # noqa: F401,F403
 
@@ -265,8 +266,8 @@ class ConflictInspectorDlg(wx.Dialog):
             i = self.t21_list.InsertItem(self.t21_list.GetItemCount(), desc.name)
             n = self._odds.get(desc)
             self.t21_list.SetItem(i, 1, LEXT21OneOf % n if n else LEXT21Never)
-            self.t21_list.SetItem(i, 2, desc.status_badge())
-            self.t21_list.SetItem(i, 3, ", ".join(self._problems.get(desc, ())))
+            self.t21_list.SetItem(i, 2, status_label(desc))
+            self.t21_list.SetItem(i, 3, ", ".join(problem_text(p) for p in self._problems.get(desc, ())))
             self.t21_list.SetItem(i, 4, os.path.basename(desc.fileName))
             if desc in self._problems:
                 self.t21_list.SetItemTextColour(i, wx.Colour(220, 65, 65))

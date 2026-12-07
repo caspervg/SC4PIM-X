@@ -3,6 +3,7 @@
 import pytest
 from conftest import add_cohort, lot_object_row, make_exemplar_entry, make_vdat
 
+from sc4pimx import SC4T21Data as T
 from sc4pimx.SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST
 from sc4pimx.SC4DatTools import DatFile
 from sc4pimx.SC4T21Data import (
@@ -221,7 +222,7 @@ def test_shadowed_t21_is_reported_as_replaced():
     old.is_shadowed = True
     rep = analyze_tile_conflicts([winner], tile_id=0x4B00, shadowed_list=[old])
     assert rep.odds == {winner: 1}
-    assert rep.problems == {old: ["a file that loads later has the same TGI"]}
+    assert rep.problems == {old: [T.PROBLEM_SHADOWED]}
 
 
 def test_pick_odds_counts_the_most_t21s_sharing_a_cell():
@@ -247,10 +248,10 @@ def test_problems_flag_t21s_that_never_appear_or_crash():
     assert size0.pattern_size == 0
     assert parse_t21_config(size0.exemplar).pattern_size == 0
     assert t21_problems(ok) == []
-    assert t21_problems(no_zone) == ["zone list is empty"]
-    assert t21_problems(masked) == ["no rotation is permitted"]
-    assert t21_problems(empty) == ["pattern is empty"]
-    assert t21_problems(size0) == ["pattern size 0 causes the game to crash"]
+    assert t21_problems(no_zone) == [T.PROBLEM_NO_ZONES]
+    assert t21_problems(masked) == [T.PROBLEM_NO_ROTATIONS]
+    assert t21_problems(empty) == [T.PROBLEM_EMPTY_PATTERN]
+    assert t21_problems(size0) == [T.PROBLEM_SIZE_ZERO]
     rep = analyze_tile_conflicts([ok, no_zone, masked, empty, size0], tile_id=0x4B00)
     assert rep.problem_count == 4
     assert rep.odds[ok] == 1 and rep.odds[size0] == 0

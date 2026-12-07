@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from sc4pimx.SC4T21Data import FLIP_ANY, ZONE_GROUPS, ZONES, t21_problems
+from sc4pimx.SC4T21Data import FLIP_ANY, PROBLEM_NO_WEALTHS, PROBLEM_NO_ZONES, ZONE_GROUPS, ZONES, t21_problems
 from sc4pimx import translation
 from sc4pimx.T21PropertiesDlg import T21PropertiesDialog
 
@@ -31,8 +31,8 @@ def _fake_dialog(zones=(), wealths=()):
 def test_cleared_zones_and_wealths_stay_empty():
     cfg = T21PropertiesDialog.get_config(_fake_dialog())
     assert cfg.zones == () and cfg.wealths == ()
-    assert "zone list is empty" in t21_problems(cfg)
-    assert "wealth list is empty" in t21_problems(cfg)
+    assert PROBLEM_NO_ZONES in t21_problems(cfg)
+    assert PROBLEM_NO_WEALTHS in t21_problems(cfg)
 
 
 def test_checked_zones_and_wealths_are_written():

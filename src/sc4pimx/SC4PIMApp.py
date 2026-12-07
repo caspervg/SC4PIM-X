@@ -75,7 +75,7 @@ from .SC4T21Data import (
 from .SC4T21Labels import RULE_KEYS as T21_RULE_KEYS
 from .SC4T21Labels import rule_text as t21_rule_text
 from .SC4T21Labels import rules_summary as t21_rules_summary
-from .SC4T21Labels import wealth_label, zone_code
+from .SC4T21Labels import status_label, wealth_label, zone_code
 from .settings import *
 from .TablerIcons import dialog_button, dialog_button_sizer, icon_bitmap, icon_button, set_button_icon
 from .textutil import decode_sc4_string_prop, decode_sc4_text, decode_unicode_escape, encode_sc4_text
@@ -2855,7 +2855,7 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
             for pid in data.prop_iids:
                 parts.append('0x%08X' % pid)
             parts.append(t21_rules_summary(data))
-            parts.append(data.status_badge())
+            parts.append(status_label(data))
         file_name = getattr(data, 'fileName', '') or ''
         if file_name:
             parts.append(file_name)
@@ -2894,7 +2894,7 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
             if key in _T21_RULE_COLUMNS:
                 return _t21_column_text(data, key) if isinstance(data, T21Desc) else ''
             if key == 'status':
-                return data.status_badge() if isinstance(data, T21Desc) else ''
+                return status_label(data) if isinstance(data, T21Desc) else ''
             if key == 'tgi':
                 tgi = data.tgi if isinstance(data, T21Desc) else data.exemplar.entry.tgi
                 return '%08X-%08X-%08X' % (tgi[0], tgi[1], tgi[2])

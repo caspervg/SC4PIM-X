@@ -458,6 +458,13 @@ def _extract_prop_iids_and_count(exemplar) -> Tuple[Tuple[int, ...], int]:
     return tuple(sorted(iids)), count
 
 
+STATUS_BASE_OVERRIDDEN = "base_overridden"
+STATUS_BASE = "base"
+STATUS_SHADOWED = "shadowed"
+STATUS_OVERRIDE = "override"
+STATUS_PLUGIN = "plugin"
+
+
 class T21Desc(T21Config):
     """Lightweight descriptor for a Type 21 (Network Lot) exemplar.
 
@@ -565,18 +572,18 @@ class T21Desc(T21Config):
             cfg.name = ""
         return cfg
 
-    def status_badge(self) -> str:
-        from . import translation as tr
-
+    @property
+    def status(self) -> str:
+        """STATUS_* code: where the T21 comes from, and if another file replaces it."""
         if self.is_base_game and self.is_shadowed:
-            return tr.LEXT21BadgeBaseOverridden
+            return STATUS_BASE_OVERRIDDEN
         if self.is_base_game:
-            return tr.LEXT21BadgeBase
+            return STATUS_BASE
         if self.is_shadowed:
-            return tr.LEXT21BadgeShadowed
+            return STATUS_SHADOWED
         if self.is_override:
-            return tr.LEXT21BadgeOverride
-        return tr.LEXT21BadgePlugin
+            return STATUS_OVERRIDE
+        return STATUS_PLUGIN
 
 
 # Game's network-cell zone/wealth reduction (GetZoneTypeForNetwork / GetWealthForNetwork).
@@ -644,26 +651,36 @@ class TileConflictReport:
         return max(self.odds.values(), default=0)
 
 
+# Codes of t21_problems. SC4T21Labels.problem_text gives the text.
+PROBLEM_SIZE_ZERO = "size_zero"
+PROBLEM_SHADOWED = "shadowed"
+PROBLEM_NO_ZONES = "no_zones"
+PROBLEM_NO_WEALTHS = "no_wealths"
+PROBLEM_NO_ROTATIONS = "no_rotations"
+PROBLEM_EMPTY_PATTERN = "empty_pattern"
+PROBLEM_EMPTY_SLOPE = "empty_slope"
+
+
 def t21_problems(d) -> List[str]:
-    """Why a T21 never appears in game, or crashes it. Empty when it is fine."""
+    """Why a T21 never appears in game, or crashes it, as PROBLEM_* codes. Empty when it is fine."""
     if not any(d.tile_ids):
         return []  # a removal: the game does not load a T21 without a tile ID
     out = []
     if d.pattern_size == 0:
-        out.append("pattern size 0 causes the game to crash")
+        out.append(PROBLEM_SIZE_ZERO)
     if getattr(d, "is_shadowed", False):
-        out.append("a file that loads later has the same TGI")
+        out.append(PROBLEM_SHADOWED)
     if not d.zones:
-        out.append("zone list is empty")
+        out.append(PROBLEM_NO_ZONES)
     if not d.wealths:
-        out.append("wealth list is empty")
+        out.append(PROBLEM_NO_WEALTHS)
     if not allowed_rotations(d.rotations):
-        out.append("no rotation is permitted")
+        out.append(PROBLEM_NO_ROTATIONS)
     n = normalize_pattern_size(d.pattern_size)
     if not any(pattern_cell_active(d.pattern, n, x, z) for x in range(n) for z in range(n)):
-        out.append("pattern is empty")
+        out.append(PROBLEM_EMPTY_PATTERN)
     if d.min_slope > d.max_slope:
-        out.append("slope range is empty")
+        out.append(PROBLEM_EMPTY_SLOPE)
     return out
 
 

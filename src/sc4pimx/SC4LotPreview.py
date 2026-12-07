@@ -159,7 +159,7 @@ from .SC4T21Data import (
     t21_problems,
     t21_view_rotation,
 )
-from .SC4T21Labels import flip_label, rotations_text, wealth_label, why_not_text, zone_code
+from .SC4T21Labels import flip_label, problem_text, rotations_text, wealth_label, why_not_text, zone_code
 from .SC4T21Sim import (
     LAYOUTS,
     RAIL,
@@ -2329,7 +2329,7 @@ class LotEditorWin(wx.Frame):
             return LEXInspectorPrompt
         if getattr(self, "is_t21", False) and self._t21_cfg is not None:
             cfg = self._t21_cfg
-            warnings = [LEXT21SummaryError % p for p in t21_problems(cfg)]
+            warnings = [LEXT21SummaryError % problem_text(p) for p in t21_problems(cfg)]
             for p_rec in getattr(self, "props", ()):
                 p_desc = self.virtualDAT.FindPropFromID(p_rec[12]) if hasattr(self, "virtualDAT") else None
                 if p_desc is None:
@@ -5474,7 +5474,7 @@ class LotEditorWin(wx.Frame):
             reasons = why_not(cfg, ox, oz, here.zone, here.wealth, self._t21_tile_rot, self._t21_tile_flip)
             verdict = LEXT21SimNotHere % "; ".join([why_not_text(r) for r in reasons] or ["-"])
         placed = sum(1 for r in res.values() if r.pick is cfg)
-        self._t21_sim_text = "%s %s, var %d \u00b7 %s \u00b7 %s" % (
+        self._t21_sim_text = LEXT21SimSummary % (
             zone_code(here.zone), wealth_label(here.wealth), here.variation,
             verdict, LEXT21SimPlaced % (placed, len(res)),
         )
@@ -5562,7 +5562,7 @@ class LotEditorWin(wx.Frame):
             tgi = tuple(self.exemplar.entry.tgi)
             peers = [d for d in self.virtualDAT.FindT21sByTileId(tid) if d.tgi != tgi]
             self._t21_conflicts_btn.SetLabel(LEXT21BarConflicts % pick_odds(peers + [cfg])[-1])
-        self._t21_conflicts_btn.SetToolTip("\n".join(problems))
+        self._t21_conflicts_btn.SetToolTip("\n".join(problem_text(p) for p in problems))
         self._t21_complement_btn.Show(
             any(invert_pattern(cfg.pattern, cfg.pattern_size)) and hasattr(getattr(self, "descPage", None), "copy_t21")
         )

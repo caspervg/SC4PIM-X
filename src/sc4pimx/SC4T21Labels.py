@@ -4,11 +4,29 @@ from __future__ import annotations
 
 from typing import Sequence, Tuple
 
+from . import SC4T21Data as T
 from . import translation as tr
 from .SC4T21Data import ALL_WEALTHS, ALL_ZONES, FLIP_VALUES, allowed_rotations
 
 # The rule columns of the T21 list, in the order of the summary.
 RULE_KEYS = ("rot", "flip", "zones", "wealth", "size")
+
+_PROBLEM_KEYS = {
+    T.PROBLEM_SIZE_ZERO: "LEXT21SimSizeZero",
+    T.PROBLEM_SHADOWED: "LEXT21ProblemShadowed",
+    T.PROBLEM_NO_ZONES: "LEXT21ProblemNoZones",
+    T.PROBLEM_NO_WEALTHS: "LEXT21ProblemNoWealths",
+    T.PROBLEM_NO_ROTATIONS: "LEXT21ProblemNoRotations",
+    T.PROBLEM_EMPTY_PATTERN: "LEXT21ProblemEmptyPattern",
+    T.PROBLEM_EMPTY_SLOPE: "LEXT21ProblemEmptySlope",
+}
+_STATUS_KEYS = {
+    T.STATUS_BASE_OVERRIDDEN: "LEXT21BadgeBaseOverridden",
+    T.STATUS_BASE: "LEXT21BadgeBase",
+    T.STATUS_SHADOWED: "LEXT21BadgeShadowed",
+    T.STATUS_OVERRIDE: "LEXT21BadgeOverride",
+    T.STATUS_PLUGIN: "LEXT21BadgePlugin",
+}
 
 
 def _item(labels: Sequence[str], index: int) -> str:
@@ -62,6 +80,16 @@ def rule_text(cfg, key: str) -> str:
 def rules_summary(cfg) -> str:
     """The rule columns in one line, so the search finds the text that the columns show."""
     return " ".join(rule_text(cfg, k) for k in RULE_KEYS)
+
+
+def problem_text(code: str) -> str:
+    """Text of a PROBLEM_* code from SC4T21Data.t21_problems."""
+    return getattr(tr, _PROBLEM_KEYS[code])
+
+
+def status_label(desc) -> str:
+    """Badge of a T21Desc: Base, Plugin, Override and so on."""
+    return getattr(tr, _STATUS_KEYS[desc.status])
 
 
 def why_not_text(reason: Tuple[str, object]) -> str:
