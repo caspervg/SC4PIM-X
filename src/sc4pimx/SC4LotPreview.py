@@ -412,7 +412,7 @@ class LEDropTarget(wx.PyDropTarget):
         self.frame.SetMatForUnproj()
         px, py, pz = self.frame.UnProject(x, y)
         lot_x, lot_y = self.frame._exemplar_lot_size()
-        if getattr(self.frame, "is_t21", False):
+        if self.frame.is_t21:
             # Extended editing apron (+/- 1.5 tiles) for overhanging T21 props
             if -24.0 <= px <= 24.0 and -24.0 <= py <= 24.0:
                 return d
@@ -783,6 +783,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         self.panel = 3
         self.highlighted = []
         self._contextNonce = None
+        self._init_t21_state()
         self._build_workbench(panel)
         self.posy = 0
         self.posx = 0
@@ -1105,7 +1106,6 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         command_bar.SetSizer(command_outer)
         root.Add(command_bar, 0, wx.EXPAND)
 
-        self._init_t21_state()
         self.t21Bar = self._build_t21_bar(panel)
         self.t21Bar.Hide()
         root.Add(self.t21Bar, 0, wx.EXPAND)
@@ -1752,7 +1752,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
 
     def _exemplar_lot_size(self):
         """Return (lot_x, lot_y) in tiles; T21 exemplars are implicitly 1x1."""
-        if getattr(self, "is_t21", False):
+        if self.is_t21:
             return (1, 1)
         if hasattr(self, "exemplar"):
             sz = self.exemplar.GetProp(2297284496)
@@ -1764,7 +1764,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         if not hasattr(self, "exemplar"):
             self.lotContextLabel.SetLabel(LEXNoLotLoaded)
             return
-        if getattr(self, "is_t21", False) and self._t21_cfg is not None:
+        if self.is_t21 and self._t21_cfg is not None:
             name = t21_display_name(self.exemplar, self.exemplar.entry)
             tid = self._t21_tid()
             self.lotContextLabel.SetLabel(LEXT21ContextLabel % (
@@ -2265,7 +2265,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         """Inspector text shown when nothing is selected: a lot overview."""
         if not hasattr(self, "exemplar"):
             return LEXInspectorPrompt
-        if getattr(self, "is_t21", False) and self._t21_cfg is not None:
+        if self.is_t21 and self._t21_cfg is not None:
             cfg = self._t21_cfg
             warnings = [LEXT21SummaryError % problem_text(p) for p in t21_problems(cfg)]
             for p_rec in getattr(self, "props", ()):
@@ -3261,7 +3261,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
     def _rotate_pane(self, pane, delta):
         attr = "rotation2D" if pane == "2d" else "rotation3D"
         setattr(self, attr, (getattr(self, attr) + delta) % 4)
-        if getattr(self, "is_t21", False) and pane == "2d":
+        if self.is_t21 and pane == "2d":
             self._t21_user_view_rot = (self._t21_user_view_rot + delta) % 4
         self.glCanvas2D.Refresh(False)
 
@@ -3718,7 +3718,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         # Shift+B toggles the 3D city context; handled before the numeric
         # keymap so it isn't confused with plain 'b' (building mode).
         if event.ShiftDown() and not event.ControlDown() and event.GetKeyCode() in (ord("B"), ord("b")):
-            if getattr(self, "is_t21", False):
+            if self.is_t21:
                 return True
             self.OnToggleCityContext(event)
             return True
@@ -3798,7 +3798,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             25: self.OnRedo,
             99: self.OnFitView,
         }
-        if getattr(self, "is_t21", False) and key in (98, 116, 118, 101, 119, 108, 109):
+        if self.is_t21 and key in (98, 116, 118, 101, 119, 108, 109):
             return True
         if key in func2call.keys():
             func2call[key](event)
@@ -3880,7 +3880,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
 
     def OnLotProperties(self, event=None):
         """Size, road access, foundation and elevation tolerance for this lot (or T21 properties)."""
-        if getattr(self, "is_t21", False):
+        if self.is_t21:
             from .T21PropertiesDlg import T21PropertiesDialog
 
             read_only = self._t21_is_read_only()
@@ -3940,7 +3940,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 continue
             if key == LAYER_CITY_CONTEXT:
                 continue
-            if getattr(self, "is_t21", False) and key in (
+            if self.is_t21 and key in (
                 LAYER_BUILDING, LAYER_BASE, LAYER_OVERLAY, LAYER_WATER, LAYER_LAND, LAYER_TRANSIT
             ):
                 continue
@@ -4751,7 +4751,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
 
         if self.LETools:
             self.LETools.ReBuildLot()
-        if not getattr(self, "is_t21", False):
+        if not self.is_t21:
             self._rebuild_city_context()
         self.RefreshAssetBrowser()
         return
@@ -5730,7 +5730,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         bUnderMouse = False
         self.highlighted = []
         self.quadHighs = []
-        if getattr(self, "is_t21", False):
+        if self.is_t21:
             self._t21_draw_backdrop_2d()
         if self.modeDisplay & MODE_BASETEX_ONLY and self._is_layer_visible("2d", LAYER_BASE):
             if self.modeEdit == MODE_EDIT_BASETEX:
@@ -5903,7 +5903,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             selected_ids = set(self.selected)
             markers = []
             labels = []
-            t21_flip = getattr(self, "is_t21", False) and self._t21_tile_flip
+            t21_flip = self.is_t21 and self._t21_tile_flip
             for prop, propViewer in zip(self.props, self.propViewers):
                 rv = flip_lot_object_values(prop) if t21_flip else prop
                 minx = ToCoord(rv[6])
@@ -5937,7 +5937,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             selected_ids = set(self.selected)
             markers = []
             labels = []
-            t21_flip = getattr(self, "is_t21", False) and self._t21_tile_flip
+            t21_flip = self.is_t21 and self._t21_tile_flip
             for prop in self.floras:
                 rv = flip_lot_object_values(prop) if t21_flip else prop
                 minx = ToCoord(rv[6])
@@ -6005,7 +6005,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         if not x or not y:
             return
         margin = 6.0
-        if getattr(self, "is_t21", False):
+        if self.is_t21:
             # In T21 exemplar space, NW sits at (lx=16, lz=16) so North is +y and West is +x
             cardinal_pts = (
                 (LEXFacingNorth, -1.0, y + margin),
@@ -6584,7 +6584,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         half_y = lotSizeYOver * 0.5
         zero_offset = (0, 0, 0)
 
-        t21_flip = getattr(self, "is_t21", False) and self._t21_tile_flip
+        t21_flip = self.is_t21 and self._t21_tile_flip
 
         def cast(record, viewer):
             rv = flip_lot_object_values(record) if t21_flip else record
@@ -6803,14 +6803,14 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         }
         try:
             # Draw T21 FSH ground backdrop BEFORE shadows so shadows darken the road
-            if getattr(self, "is_t21", False):
+            if self.is_t21:
                 self._t21_draw_fsh_backdrop_3d()
             # Cast shadows onto the ground before the models so the models occlude
             # their own shadows. Optional, driven by the 3D "Shadows" layer toggle.
             if self._is_layer_visible("3d", LAYER_SHADOWS):
                 self._draw_shadow_pass(rot2D, rotation, rotMapping, assetZoom, viewZoom, lotSizeXOver, lotSizeYOver)
             model_batches = {}
-            if getattr(self, "is_t21", False):
+            if self.is_t21:
                 self._t21_draw_s3d_backdrop_3d(rot2D, rotation, rotMapping, assetZoom, viewZoom, model_batches)
             if self._is_layer_visible("3d", LAYER_BUILDING):
                 try:
@@ -6837,7 +6837,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             transparent_atcs = []
 
             def defer_atc(record, viewer):
-                rv = flip_lot_object_values(record) if getattr(self, "is_t21", False) and self._t21_tile_flip else record
+                rv = flip_lot_object_values(record) if self.is_t21 and self._t21_tile_flip else record
                 x = ToCoord(rv[3]) - half_x
                 y = ToCoord(rv[4])
                 z = ToCoord(rv[5]) - half_y
@@ -6856,7 +6856,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     if what.__class__ == ATC:
                         defer_atc(prop, tempViewer)
                     else:
-                        rv = flip_lot_object_values(prop) if getattr(self, "is_t21", False) and self._t21_tile_flip else prop
+                        rv = flip_lot_object_values(prop) if self.is_t21 and self._t21_tile_flip else prop
                         offsetX = ToCoord(rv[3]) - half_x
                         origin_y = ToCoord(rv[4])
                         offsetZ = ToCoord(rv[5]) - half_y
@@ -6885,7 +6885,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     if what.__class__ == ATC:
                         defer_atc(prop, tempViewer)
                     else:
-                        rv = flip_lot_object_values(prop) if getattr(self, "is_t21", False) and self._t21_tile_flip else prop
+                        rv = flip_lot_object_values(prop) if self.is_t21 and self._t21_tile_flip else prop
                         offsetX = ToCoord(rv[3]) - half_x
                         origin_y = ToCoord(rv[4])
                         offsetZ = ToCoord(rv[5]) - half_y
@@ -6901,7 +6901,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                             anchor=(offsetX, origin_y, offsetZ),
                         )
 
-            if getattr(self, "is_t21", False):
+            if self.is_t21:
                 self._t21_submit_sim_props_3d(
                     rot2D, rotation, rotMapping, assetZoom, viewZoom, half_x, half_y, zero_offset, model_batches
                 )
@@ -6919,7 +6919,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         finally:
             self._frame_sc4model_cache = None
 
-        if getattr(self, "is_t21", False):
+        if self.is_t21:
             glClear(GL_DEPTH_BUFFER_BIT)
             self._t21_draw_paths_3d()
         elif self.modeDisplay & MODE_TE_ONLY and self._is_layer_visible("3d", LAYER_SC4PATHS):
@@ -7122,7 +7122,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         return [xCenter, 0, yCenter, xMin, yMin, xMax, yMax]
 
     def MoveByAmount(self, dx, dy, dz):
-        if getattr(self, "is_t21", False) and self._t21_tile_flip:
+        if self.is_t21 and self._t21_tile_flip:
             dx = -dx
         lotSizeXOver, lotSizeYOver = self._exemplar_lot_size()
         bbox = []
@@ -7156,7 +7156,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     oldValues = values[:]
                     if dz != 0:
                         new_y = ToCoord(values[4]) + dz * 0.1
-                        if not getattr(self, "is_t21", False) and new_y < 0.0:
+                        if not self.is_t21 and new_y < 0.0:
                             new_y = 0.0
                         values[4] = ToUnsigned(int(round(new_y * 65536)))
                     values[3] = ToUnsigned(int((ToCoord(values[3]) + dx) * 65536))
@@ -7193,7 +7193,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                             v[9] = ToUnsigned(q[3] * 65536)
                             self.building[:-1] = v[:]
                     elif values[0] == 1 or values[0] == 4:
-                        if not getattr(self, "is_t21", False):
+                        if not self.is_t21:
                             if ToTile(values[3]) < 0:
                                 values[:] = oldValues
                                 q[:] = oldq

@@ -308,7 +308,7 @@ class T21EditorMixin:
 
     def RefreshT21State(self):
         """Re-parse T21 config and reload backdrop/siblings after external property edits."""
-        if not getattr(self, "is_t21", False) or not hasattr(self, "exemplar"):
+        if not self.is_t21 or not hasattr(self, "exemplar"):
             return
         self._t21_cfg = parse_t21_config(self.exemplar)
         self._load_t21_backdrop()
