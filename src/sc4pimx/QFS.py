@@ -50,8 +50,10 @@ def decode(buffer: bytes) -> bytes | None:
 
 
 def decode_head(buffer: bytes, nbytes: int) -> bytes | None:
-    """The first *nbytes* of a QFS stream, without decoding the rest."""
+    """The first *nbytes* of a QFS stream (fewer when the stream is shorter), without decoding the rest."""
 
+    if nbytes < 0:
+        return None
     try:
         return _decode(buffer, nbytes)
     except Exception:
@@ -79,7 +81,7 @@ def _decode(buffer: bytes, stop: int | None = None) -> bytes | None:
     # factors.  Index through ``bytes`` (faster element access in CPython than a
     # ``memoryview``), inline the back-copy, and keep the hot names local so the
     # loop stays tight -- this runs on the load path across thousands of entries.
-    data = bytes(buffer)
+    data = buffer if isinstance(buffer, bytes) else bytes(buffer)
     n = len(data)
     if n < 5 or (((data[0] & 0xFE) << 8) | data[1]) != _MAGIC:
         return None
@@ -89,7 +91,8 @@ def _decode(buffer: bytes, stop: int | None = None) -> bytes | None:
     if p > n:
         return None
 
-    out = bytearray(size)
+    # A head decode allocates only its head. A packet that writes past the end makes out longer.
+    out = bytearray(size if stop is None else min(size, stop))
     out_pos = 0
 
     while True:
@@ -106,7 +109,9 @@ def _decode(buffer: bytes, stop: int | None = None) -> bytes | None:
             if num_literal:
                 out[out_pos : out_pos + num_literal] = data[p : p + num_literal]
                 out_pos += num_literal
-            return bytes(out) if out_pos == size else None
+            if out_pos != size:
+                return None
+            return bytes(out) if stop is None else bytes(out[:stop])
 
         if c0 <= 0x7F:
             if p >= n:

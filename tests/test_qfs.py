@@ -98,8 +98,23 @@ def test_decode_head_returns_the_first_bytes():
     payload = b"SHPI" + bytes(rng.randrange(4) for _ in range(5000)) + b"Z" * 3000
     encoded = QFS._encode(payload)
 
-    for nbytes in (1, 24, 40, 4999, len(payload)):
+    for nbytes in (0, 1, 24, 40, 4999, len(payload), len(payload) + 10):
         assert QFS.decode_head(encoded, nbytes) == payload[:nbytes]
+    assert QFS.decode_head(encoded, -1) is None
+
+
+def test_decode_head_stops_inside_the_final_literals():
+    # The stop command of a 3-byte stream carries all 3 bytes.
+    assert QFS.decode_head(QFS._encode(b"abc"), 1) == b"a"
+
+
+def test_decode_head_stops_before_a_corrupt_tail():
+    payload = bytes(range(256)) * 4
+    encoded = QFS._encode(payload)
+    # Without its stop command the stream is invalid, so only an early stop decodes it.
+    truncated = encoded[:len(encoded) // 2]
+    assert QFS.decode(truncated) is None
+    assert QFS.decode_head(truncated, 32) == payload[:32]
 
 
 def test_seeded_random_round_trips():
