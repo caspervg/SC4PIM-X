@@ -8925,11 +8925,6 @@ Optional list of vertex altitude values corresponding to each cell in the lot fo
 Distance above ground or sea for microphone position
 </HELP>
   </PROPERTY>
-  <PROPERTY Name="kPropertyID_NetworkPlacementPatternSize" ID="0xca81b8d4" Type="Uint8" Count="1" Default="0x04" ShowAsHex="N">
-    <HELP>
-Grid dimension N (1-4) for kPropertyID_NetworkPlacementPattern (default 4; e.g. 3 for diagonal/3x3 patterns).
-</HELP>
-  </PROPERTY>
   <PROPERTY Name="ScrollingDeceleration" ID="0xca383ca2" Type="Float32" Default="1" ShowAsHex="Y">
     <HELP>
 Percent amount to decelerate scrolling speed per GZPaint tick.
@@ -9087,6 +9082,11 @@ Simulator MONTH (1-12) and DAY (1-31) to start this prop's date interval
   <PROPERTY Name="Trip Length to Minutes Display Multiplier" ID="0xca76013b" Type="Float32" Default="0.5" ShowAsHex="Y">
     <HELP>
 Multiply the trip length map values (0-255, 255 = Max Commute Time) by this value to get a time in minutes for display purposes
+</HELP>
+  </PROPERTY>
+  <PROPERTY Name="kPropertyID_NetworkPlacementPatternSize" ID="0xca81b8d4" Type="Uint8" Count="1" Default="0x04" ShowAsHex="N">
+    <HELP>
+Grid dimension N (1-4) for kPropertyID_NetworkPlacementPattern (default 4; e.g. 3 for diagonal/3x3 patterns).
 </HELP>
   </PROPERTY>
 <PROPERTY Name="Go To Zoom Level" ID="0xca821b8c" Type="Uint8" Default="0x00" ShowAsHex="Y">
