@@ -5974,6 +5974,11 @@ class SC4NoteBook(wx.Notebook):
                 return i
         return None
 
+    def rename_tab(self, page, name):
+        """Show *name* on the tab of *page* and in the item list."""
+        self.SetPageText(self.FindPage(page), name)
+        self.parent.listItems.Refresh()
+
     def open_t21_editor(self, descriptor, virtualDAT):
         """Show *descriptor* in a tab and open the T21 Editor of that tab. Returns the editor."""
         page = self.GetCurrentPage()

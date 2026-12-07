@@ -391,7 +391,7 @@ class T21EditorMixin:
         return key if key in self.textures else None
 
     def RefreshT21State(self):
-        """Re-parse T21 config and reload backdrop/siblings after external property edits."""
+        """Read the T21 again and show it, after an edit in this editor or elsewhere."""
         if not self.is_t21 or not hasattr(self, "exemplar"):
             return
         self._t21_cfg = parse_t21_config(self.exemplar)
@@ -863,11 +863,8 @@ class T21EditorMixin:
         self._t21_config_changed()
 
     def _t21_config_changed(self):
-        self._t21_cfg = parse_t21_config(self.exemplar)
-        self._load_t21_backdrop()
-        self._update_lot_context()
-        self.UpdateSelectionInspector()
-        self._request_draw()
+        """Show the T21 after this editor changed it, also in its tab, the item list and the T21 index."""
+        self.RefreshT21State()
         page = self._own_page()
         desc = getattr(page, "descriptor", None)
         if desc is None:
@@ -875,12 +872,7 @@ class T21EditorMixin:
         desc.name = t21_display_name(self.exemplar, self.exemplar.entry)
         if hasattr(self.virtualDAT, "RefreshT21Descriptor"):
             self.virtualDAT.RefreshT21Descriptor(desc, self.exemplar)
-        try:
-            nb = page.parent
-            nb.SetPageText(nb.FindPage(page), desc.name)
-            nb.parent.listItems.Refresh()
-        except Exception:
-            logger.debug("T21 tab title refresh failed", exc_info=True)
+        page.parent.rename_tab(page, desc.name)
         self.UpdatePIM()
 
     def _on_t21_dclick(self, evt):

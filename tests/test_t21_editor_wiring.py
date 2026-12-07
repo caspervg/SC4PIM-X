@@ -104,12 +104,14 @@ def _t21_editor(monkeypatch, page_exemplar):
     page = SimpleNamespace(parent=nb, descriptor=SimpleNamespace(name="Old"),
                            exemplar=exemplar if page_exemplar is None else page_exemplar)
     nb.FindPage = lambda p: 3 if p is page else -1
-    ed = SimpleNamespace(exemplar=exemplar, descPage=page,
+    nb.rename_tab = lambda p, name: SC4NoteBook.rename_tab(nb, p, name)
+    ed = SimpleNamespace(exemplar=exemplar, descPage=page, is_t21=True,
                          virtualDAT=SimpleNamespace(RefreshT21Descriptor=lambda d, ex: refreshed.append(d)))
     for name in ("_load_t21_backdrop", "_update_lot_context", "UpdateSelectionInspector", "_request_draw",
                  "UpdatePIM"):
         setattr(ed, name, lambda: None)
     ed._own_page = lambda: LotEditorWin._own_page(ed)
+    ed.RefreshT21State = lambda: LotEditorWin.RefreshT21State(ed)
     LotEditorWin._t21_config_changed(ed)
     return page, titles, refreshed
 
