@@ -149,3 +149,31 @@ def test_the_tile_list_and_resolve_agree_on_the_kind():
 
     assert kinds == {TILE: "s3d", 0x5D550000: "fsh", 0x5D560000: "missing"}
     assert kinds == {tid: resolver.resolve(tid).kind for tid in kinds}
+
+
+def test_the_t21_counts_of_the_tile_list_follow_every_t21_change():
+    from sc4pimx.SC4DatTools import CreateAProp
+    from sc4pimx.SC4T21Data import EXEMPLAR_TYPE_T21, PROP_NETWORK_TILE_ID, T21_GROUP_ID
+
+    other = 0x5D550000
+    vdat = make_vdat()
+    _fsh_tile(vdat, TILE)
+    _fsh_tile(vdat, other)
+    resolver = vdat.GetNetworkTileResolver()
+
+    def counts():
+        return {t.tile_id: t.t21_count for t in resolver.list_browseable_tiles()}
+
+    assert counts() == {TILE: 0, other: 0}
+    entry, ex = make_exemplar_entry(vdat, (EXEMPLAR_TYPE, T21_GROUP_ID, 0x1001),
+                                    [(PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_NETWORK_TILE_ID, [TILE])])
+    vdat.addEntries([entry], None, False, False)
+    desc = vdat.AddT21Entry(entry, release_exemplar=False)
+    assert counts() == {TILE: 1, other: 0}
+
+    ex.AddTextProp(CreateAProp(vdat.properties[PROP_NETWORK_TILE_ID], [other]))
+    vdat.RefreshT21Descriptor(desc, ex)
+    assert counts() == {TILE: 0, other: 1}
+
+    vdat.UnregisterT21Descriptor(desc)
+    assert counts() == {TILE: 0, other: 0}
