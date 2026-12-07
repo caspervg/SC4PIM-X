@@ -11,14 +11,22 @@ from sc4pimx.NetworkTileResolver import (
     NETWORK_TILE_EXEMPLAR_GROUP,
     NetworkTileResolver,
 )
-from sc4pimx.SC4DataFunctions import ToCoord, ToUnsigned
+from sc4pimx.SC4DataFunctions import ToCoord
 from sc4pimx.SC4DatTools import SC4Entry
-from sc4pimx.SC4LotPreview import LotObjectExceedsBounds
+from sc4pimx.SC4LotPreview import LotEditorWin, LotObjectExceedsBounds
 from sc4pimx.SC4T21Data import (
     EXEMPLAR_TYPE_ID,
     is_protected_archive,
     write_t21_entries_to_dat,
 )
+
+
+def fsh_head(width):
+    """The start of an FSH file with one square bitmap of *width* pixels."""
+    shpi = b"SHPI" + struct.pack("<II", 40, 1) + b"G264"  # file size, one entry, directory ID
+    directory = b"bmp " + struct.pack("<I", 24)  # entry name, offset of its bitmap header
+    bitmap = struct.pack("<I", 0x60) + struct.pack("<HH", width, width)  # code 0x60 (DXT1), width, height
+    return shpi + directory + bitmap
 
 
 def test_lot_object_exceeds_bounds_relaxed_for_t21():
@@ -28,16 +36,18 @@ def test_lot_object_exceeds_bounds_relaxed_for_t21():
     assert LotObjectExceedsBounds(overhang_prop, 1, 1, is_t21=True) is False
 
 
-def test_negative_y_fixed_point_packs_cleanly():
-    # Verify negative Y (sunken highway / embankment) round-trips without struct.error
-    raw_y = ToUnsigned(int(round(-4.25 * 65536)))
-    packed = struct.pack("<I", raw_y)
-    unpacked = struct.unpack("<I", packed)[0]
-    assert abs(ToCoord(unpacked) - (-4.25)) < 1e-4
+def test_the_editor_writes_a_negative_or_high_y_that_packs_cleanly():
+    # A T21 prop can sit below the tile (sunken highway, embankment) or high above it (viaduct).
+    ed = _FlippedT21Editor(lot_object_row(0x1234, 4.0, 6.0, object_id=1))
+    ed._t21_tile_flip = False
 
-    # Verify elevated viaduct Y (> 16m, e.g. 30.5m)
-    high_y = ToUnsigned(int(round(30.5 * 65536)))
-    assert abs(ToCoord(struct.unpack("<I", struct.pack("<I", high_y))[0]) - 30.5) < 1e-4
+    ed.MoveByAmount(0.0, 0.0, -42.5)  # the height keys move 0.1 m a step
+    low = ed.row()[4]
+    LotEditorWin.ApplyInspectorEdit(ed, 4.0, 6.0, 30.5)
+    high = ed.row()[4]
+
+    for raw, y in ((low, -4.25), (high, 30.5)):
+        assert ToCoord(struct.unpack("<I", struct.pack("<I", raw))[0]) == pytest.approx(y, abs=1e-4)
 
 
 def test_protected_archive_guard(tmp_path):
@@ -94,12 +104,9 @@ def test_t21_read_only_state_uses_the_install_folder(tmp_path):
     maxis_dir = tmp_path / "SimCity 4"
     vdat = SimpleNamespace(maxis_folder=str(maxis_dir))
 
-    frame = SimpleNamespace(maxisFolder=str(maxis_dir))
-    page = SimpleNamespace(parent=SimpleNamespace(parent=frame))
-
     def read_only(path):
         entry = SimpleNamespace(fileName=str(path), bStandard=False)
-        editor = SimpleNamespace(exemplar=SimpleNamespace(entry=entry), virtualDAT=vdat, descPage=page)
+        editor = SimpleNamespace(exemplar=SimpleNamespace(entry=entry), virtualDAT=vdat)
         editor._own_page = lambda: None
         return LotEditorWin._t21_is_read_only(editor)
 
@@ -176,14 +183,18 @@ def test_network_tile_resolver_s3d_zoom_offsets_and_thread_safety():
 
 def test_model_tile_has_no_wealth_variations():
     # Wide_Tram_in_Road.dat: 0x5C572D10 and 0x5C572D20 are two tiles with models, 0x10 apart.
+    from conftest import make_exemplar_entry
+
+    from sc4pimx.NetworkTileResolver import NETWORK_S3D_GROUP, S3D_TYPE
     from sc4pimx.SC4Data import RKT3
 
-    vdat = make_vdat(read_properties=False)
+    vdat = make_vdat()
     entries = [SC4Entry(struct.pack("IIIII", FSH_TYPE, NETWORK_FSH_GROUP, base + zoom, 0, 0), 0, "tram.dat")
                for base in (0x5C572D10, 0x5C572D20) for zoom in range(5)]
-    vdat.addEntries(entries, None, False, False)
+    tile, _ex = make_exemplar_entry(vdat, (EXEMPLAR_TYPE_ID, NETWORK_TILE_EXEMPLAR_GROUP, 0x5C572D10),
+                                    [(RKT3, [S3D_TYPE, NETWORK_S3D_GROUP, 0x5C572D10])], file_name="tram.dat")
+    vdat.addEntries(entries + [tile], None, False, False)
     resolver = NetworkTileResolver(vdat)
-    resolver._resolve_tile_exemplar_s3d = lambda tid: (None, (RKT3, (0x5AD0E817, 0xBADB57F1, tid)))
 
     asset = resolver.resolve(0x5C572D10)
     assert asset.kind == "s3d"
@@ -204,8 +215,7 @@ def test_tile_picker_lists_only_tiles():
     for entry in entries:
         if entry.tgi[2] in width:
             w = width[entry.tgi[2]]
-            entry.content = entry.rawContent = b"SHPI" + struct.pack("<I", 40) + b"\x01\x00\x00\x00G264" + \
-                b"bmp " + struct.pack("<I", 24) + b"\x60\x00\x00\x00" + struct.pack("<HH", w, w)
+            entry.content = entry.rawContent = fsh_head(w)
     entries += [SC4Entry(struct.pack("IIIII", EXEMPLAR_TYPE_ID, NETWORK_TILE_EXEMPLAR_GROUP, i, 0, 0), 0, "a.dat")
                 for i in (0x5C572D10, 0x5C572D20)]
     vdat.addEntries(entries, None, False, False)
@@ -239,9 +249,7 @@ def test_rhw_tile_exemplar_in_dirt_road_group_is_found():
     vdat = make_vdat(read_properties=False)
     entry = SC4Entry(struct.pack("IIIII", EXEMPLAR_TYPE_ID, 0x6BE08658, 0x57631310, 0, 0), 0, "nam.dat")
     vdat.addEntries([entry], None, False, False)
-    resolver = NetworkTileResolver(vdat)
-    resolver._ensure_index()
-    assert resolver._tile_exemplars[0x57631310] is entry
+    assert NetworkTileResolver(vdat).resolve(0x57631310).tile_exemplar_entry is entry
 
 
 def test_rkt4_warning_looks_for_the_rkt4xm_model():
@@ -297,8 +305,7 @@ def test_fsh_widths_decodes_only_the_head_of_a_compressed_entry(tmp_path):
     from sc4pimx import QFS
     from sc4pimx.NetworkTileResolver import _fsh_widths
 
-    body = b"SHPI" + struct.pack("<I", 40) + b"\x01\x00\x00\x00G264" + b"bmp " + struct.pack("<I", 24) + \
-        b"\x60\x00\x00\x00" + struct.pack("<HH", 64, 64) + bytes(4096)
+    body = fsh_head(64) + bytes(4096)
     stream = QFS.encode(body)
     raw = struct.pack("<I", len(stream) + 4) + stream
     path = tmp_path / "tiles.dat"
