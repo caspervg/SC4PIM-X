@@ -1,45 +1,57 @@
-"""T21 Properties dialog: what get_config() writes, without a wx.App."""
+"""T21 Properties, Copy T21, T21s per Tile and the network tile picker."""
 
 import dataclasses
 from types import SimpleNamespace
 
 from sc4pimx import translation
-from sc4pimx.SC4T21Data import FLIP_ANY, PROBLEM_NO_WEALTHS, PROBLEM_NO_ZONES, ZONE_GROUPS, ZONES, t21_problems
+from sc4pimx.SC4T21Data import FLIP_FLIPPED_ONLY, PROBLEM_NO_WEALTHS, PROBLEM_NO_ZONES, ZONE_GROUPS, ZONES, t21_problems
 from sc4pimx.T21PropertiesDlg import T21PropertiesDialog
 
 
-def _ctrl(value):
-    return SimpleNamespace(GetValue=lambda: value, IsChecked=lambda: value, GetSelection=lambda: value)
+def _properties_dialog(tmp_path, zones=(), wealths=()):
+    """T21 Properties of a T21 for tile 0x4B00, with only *zones* and *wealths* checked."""
+    import wx
+
+    global _APP
+    _APP = wx.App.Get() or wx.App(False)
+    vdat, source, _nb, _opened = _t21_vdat(tmp_path)
+    dlg = T21PropertiesDialog(None, source.entry.exemplar, vdat)
+    for z, cb in dlg.zone_checks.items():
+        cb.SetValue(z in zones)
+    for w, cb in dlg.wealth_checks.items():
+        cb.SetValue(w in wealths)
+    return dlg
 
 
-def _fake_dialog(zones=(), wealths=()):
-    zone_set, wealth_set = set(zones), set(wealths)
-    return SimpleNamespace(
-        name_ctrl=_ctrl("Lamps"),
-        _tile_ids=(0x5004B00, 0x5004C00),
-        rot_checks=[_ctrl(True)] * 4,
-        flip_radios={FLIP_ANY: _ctrl(True)},
-        zone_checks={z: _ctrl(z in zone_set) for z in range(16)},
-        wealth_checks={w: _ctrl(w in wealth_set) for w in range(4)},
-        slope_cb=_ctrl(False),
-        pattern_panel=SimpleNamespace(grid_size=4, pattern=(0x0F,) * 4),
-        min_slope_ctrl=_ctrl(0.0),
-        max_slope_ctrl=_ctrl(64.0),
-        cfg=SimpleNamespace(has_pattern_size_prop=False),
-    )
-
-
-def test_cleared_zones_and_wealths_stay_empty():
-    cfg = T21PropertiesDialog.get_config(_fake_dialog())
+def test_cleared_zones_and_wealths_stay_empty(tmp_path):
+    dlg = _properties_dialog(tmp_path)
+    try:
+        cfg = dlg.get_config()
+    finally:
+        dlg.Destroy()
     assert cfg.zones == () and cfg.wealths == ()
     assert PROBLEM_NO_ZONES in t21_problems(cfg)
     assert PROBLEM_NO_WEALTHS in t21_problems(cfg)
 
 
-def test_checked_zones_and_wealths_are_written():
-    cfg = T21PropertiesDialog.get_config(_fake_dialog(zones=(0, 1), wealths=(2,)))
+def test_checked_rules_are_written(tmp_path):
+    import wx
+
+    dlg = _properties_dialog(tmp_path, zones=(0, 1), wealths=(2,))
+    try:
+        for idx, cb in enumerate(dlg.rot_checks):
+            cb.SetValue(idx in (0, 2))
+        dlg.flip_radios[FLIP_FLIPPED_ONLY].SetValue(True)
+        dlg.pattern_panel.size_choice.SetSelection(1)
+        dlg.pattern_panel.size_choice.ProcessEvent(
+            wx.CommandEvent(wx.wxEVT_CHOICE, dlg.pattern_panel.size_choice.GetId()))
+        cfg = dlg.get_config()
+    finally:
+        dlg.Destroy()
     assert cfg.zones == (0, 1) and cfg.wealths == (2,)
-    assert cfg.tile_ids == (0x5004B00, 0x5004C00)
+    assert cfg.rotations == 0b0101 and cfg.flips == FLIP_FLIPPED_ONLY
+    assert cfg.pattern_size == 2 and cfg.has_pattern_size_prop
+    assert cfg.tile_ids == (0x4B00,)
     assert cfg.slope_kind == "none"
     assert t21_problems(cfg) == []
 
