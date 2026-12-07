@@ -15,7 +15,7 @@ def _desc(**fields):
     for field in dataclasses.fields(T21Config):
         setattr(desc, field.name, field.default)
     base = dict(name='T21', tile_ids=(0x5004B00,), rotations=0x0F, flips=0, zones=tuple(range(16)), wealths=(0, 1, 2, 3),
-                pattern_size=4, prop_count=2)
+                pattern_size=4, prop_count=2, prop_iids=(), is_base_game=False, is_override=False, is_shadowed=False)
     base.update(fields)
     for name, value in base.items():
         setattr(desc, name, value)
@@ -222,3 +222,22 @@ def test_each_t21_scope_shows_its_t21s():
         )
     }
     assert not scopes[LEXT21ScopePlugins](SimpleNamespace(is_base_game=False))
+
+
+def test_search_builds_the_text_of_a_t21_once_until_a_refresh(frame, monkeypatch):
+    from sc4pimx import SC4PIMApp
+
+    calls = []
+    real = SC4PIMApp.t21_rules_summary
+    monkeypatch.setattr(SC4PIMApp, "t21_rules_summary", lambda d: calls.append(d) or real(d))
+    lamps = _desc(name='Lamps')
+    frame.FillItemsList(_t21_category(lamps, _desc(name='Trees')))
+    lc = frame.listItems
+    lc.SetFilter('l')
+    lc.SetFilter('la')
+    assert lc.list_datas == [lamps] and len(calls) == 2
+
+    lamps.name = 'Benches'
+    lc.Refresh()
+    lc.SetFilter('bench')
+    assert lc.list_datas == [lamps]

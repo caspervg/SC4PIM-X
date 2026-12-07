@@ -2770,6 +2770,8 @@ class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthM
         self.column_filters = {}
         self.column_labels = []
         self.on_filter_change = None
+        # T21Desc -> its search text. Each keystroke searches about 15,000 NAM T21s. SetData and Refresh clear it.
+        self._t21_haystacks = {}
         # Active column layout; FillItemsList* sets the appropriate keys.
         self.columns = ['name', 'file']
         # False for the T21 list: each fill is one more full redraw.
@@ -2841,6 +2843,7 @@ class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthM
     def SetData(self, datas):
         """Replace the backing list and re-apply the current filter."""
         self.all_datas = datas if datas is not None else []
+        self._t21_haystacks.clear()
         self._refilter()
 
     def SetFilter(self, text):
@@ -2850,6 +2853,14 @@ class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthM
 
     def _haystack(self, data):
         """Lower-cased searchable text for a row: its name and any IDs."""
+        if isinstance(data, T21Desc):
+            text = self._t21_haystacks.get(data)
+            if text is None:
+                text = self._t21_haystacks[data] = self._make_haystack(data)
+            return text
+        return self._make_haystack(data)
+
+    def _make_haystack(self, data):
         parts = []
         name = self._column_value(data, 'name')
         if name:
@@ -2913,6 +2924,8 @@ class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthM
         return ''
 
     def Refresh(self, **kwargs):
+        # The callers changed a row, for example its T21 rules.
+        self._t21_haystacks.clear()
         if len(self.list_datas) != self.GetItemCount():
             self.SetItemCount(len(self.list_datas))
         wx.ListCtrl.Refresh(self)
