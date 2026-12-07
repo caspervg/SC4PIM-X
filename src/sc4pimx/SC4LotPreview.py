@@ -3289,8 +3289,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
     def _rotate_pane(self, pane, delta):
         attr = "rotation2D" if pane == "2d" else "rotation3D"
         setattr(self, attr, (getattr(self, attr) + delta) % 4)
-        if self.is_t21 and pane == "2d":
-            self._t21_user_view_rot = (self._t21_user_view_rot + delta) % 4
+        if self.is_t21:
+            self._t21_user_view_rot[pane] = (self._t21_user_view_rot[pane] + delta) % 4
         self.glCanvas2D.Refresh(False)
 
     def OnRotateViewRight(self, event):
@@ -6038,7 +6038,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         if not x or not y:
             return
         # A T21 tile shows turned against the city, so turn the labels back to the city frame.
-        turns = (self.rotation2D - self._t21_user_view_rot) % 4 if self.is_t21 else 0
+        turns = (self.rotation2D - self._t21_user_view_rot["2d"]) % 4 if self.is_t21 else 0
         cardinal_pts = cardinal_label_points(x, y, 6.0, turns)
         for label, lx, ly in cardinal_pts:
             self._draw_text(

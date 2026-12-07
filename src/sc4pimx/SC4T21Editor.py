@@ -145,7 +145,8 @@ class T21EditorMixin:
         self._t21_sim_text = ""
         self._t21_view = 0
         self._t21_tile_viewers = {}
-        self._t21_user_view_rot = 0
+        # View rotation of each pane that the user chose, against the city
+        self._t21_user_view_rot = {"2d": 0, "3d": 0}
         self._t21_path_memo = None
 
     def _t21_display(self, exemplar, virtualDAT):
@@ -167,7 +168,7 @@ class T21EditorMixin:
         resolver = virtualDAT.GetNetworkTileResolver()
         asset = resolver.resolve(self._t21_tid())
         self._t21_variation = resolver.suggest_variation_for_t21(asset, self._t21_cfg.wealths)
-        self._t21_user_view_rot = 0
+        self._t21_user_view_rot = {"2d": 0, "3d": 0}
         self._t21_sync_camera()
         self._t21_tile_viewers = {}
         self._t21_sim_layout = default_layout(self._t21_tid())
@@ -455,9 +456,9 @@ class T21EditorMixin:
         return None if rule is None else place_rule(rotated(rule, turns), 0, 0, rul1)
 
     def _t21_sync_camera(self):
-        eff = t21_view_rotation(self._t21_user_view_rot, self._t21_tile_rot, self._t21_tile_flip)
-        self.rotation2D = eff
-        self.rotation3D = eff
+        user = self._t21_user_view_rot
+        self.rotation2D = t21_view_rotation(user["2d"], self._t21_tile_rot, self._t21_tile_flip)
+        self.rotation3D = t21_view_rotation(user["3d"], self._t21_tile_rot, self._t21_tile_flip)
 
     def _t21_sim_rebuild(self):
         """Lay out the simulated world and resolve the T21 the game picks on each cell."""

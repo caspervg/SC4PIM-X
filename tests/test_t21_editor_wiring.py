@@ -221,3 +221,19 @@ def test_the_props_of_a_neighbouring_t21_stay_out_of_the_lot_asset_list(monkeypa
     assert [r[0][12] for r in LotEditorWin._t21_desc_props(ed, desc)] == [0x1234]
     LotEditorWin.LoadPropModel(ed, 0x1234)
     assert ed.lotPropDescs == [prop]
+
+
+def test_a_turn_of_the_3d_view_stays_when_the_tile_rotation_changes():
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4T21Data import t21_view_rotation
+
+    ed = SimpleNamespace(is_t21=True, rotation2D=0, rotation3D=0, _t21_user_view_rot={"2d": 0, "3d": 0},
+                         _t21_tile_rot=0, _t21_tile_flip=False, glCanvas2D=SimpleNamespace(Refresh=lambda _e: None))
+    LotEditorWin._t21_sync_camera(ed)
+
+    LotEditorWin._rotate_pane(ed, "3d", 1)
+    ed._t21_tile_rot = 1
+    LotEditorWin._t21_sync_camera(ed)
+
+    assert ed.rotation3D == t21_view_rotation(1, 1, False)
+    assert ed.rotation2D == t21_view_rotation(0, 1, False)
