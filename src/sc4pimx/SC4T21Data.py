@@ -1044,7 +1044,7 @@ def build_variant_t21(
     _sync_exemplar_id_prop(ex, out_iid, virtual_dat)
     props_def = getattr(virtual_dat, "properties", None)
     if name_suffix and props_def and PROP_EXEMPLAR_NAME in props_def:
-        base_name = t21_display_name(ex, src_entry)
+        base_name = t21_display_name(ex, entry)
         ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_NAME], [base_name + name_suffix]))
     ex.Maj()
     write_t21_entries_to_dat(
@@ -1084,7 +1084,7 @@ def build_complementary_t21(
     if cfg.has_pattern_size_prop and PROP_PATTERN_SIZE in props_def:
         ex.AddTextProp(CreateAProp(props_def[PROP_PATTERN_SIZE], [cfg.pattern_size]))
     if PROP_EXEMPLAR_NAME in props_def:
-        base_name = t21_display_name(ex, src_entry)
+        base_name = t21_display_name(ex, entry)
         ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_NAME], [base_name + " (Complement)"]))
 
     ex.Maj()
@@ -1122,7 +1122,7 @@ def build_cancellation_t21(
 
     props_def = getattr(virtual_dat, "properties", None) or {}
     if name_prefix and PROP_EXEMPLAR_NAME in props_def:
-        base_name = t21_display_name(ex, src_entry)
+        base_name = t21_display_name(ex, entry)
         if not base_name.startswith(name_prefix):
             ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_NAME], [name_prefix + base_name]))
 

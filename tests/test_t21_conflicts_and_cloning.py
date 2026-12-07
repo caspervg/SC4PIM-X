@@ -401,3 +401,23 @@ def test_reindex_moves_only_the_local_lot_objects():
                                      [(LOT_CONFIG_PROPERTY_FIRST + 3, own)], cohort_tgi=cohort_tgi)
     ex.ReindexLotConfig(False)
     assert [(p.id, p.values) for p in ex.props if p.id >= LOT_CONFIG_PROPERTY_FIRST] == [(LOT_CONFIG_PROPERTY_FIRST, own)]
+
+
+def test_copies_are_named_after_the_source_or_their_own_id(tmp_path):
+    vdat = make_vdat()
+    src_path = str(tmp_path / "src.dat")
+    unnamed, _ = make_exemplar_entry(vdat, (EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x55556666), [
+        (PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21]), (PROP_NETWORK_TILE_ID, [0x4B00]),
+        (PROP_PATTERN, [0x01, 0x02, 0x04, 0x08])], file_name=src_path)
+    _e, var_ex = build_variant_t21(unnamed, vdat, str(tmp_path / "v.dat"), new_iid=0x2222)
+    _e, comp_ex = build_complementary_t21(unnamed, vdat, str(tmp_path / "c.dat"), new_iid=0x2223)
+    assert var_ex.GetProp(PROP_EXEMPLAR_NAME) == ["T21 0x00002222 (Variant)"]
+    assert comp_ex.GetProp(PROP_EXEMPLAR_NAME) == ["T21 0x00002223 (Complement)"]
+
+    named, _ = _make_t21(vdat, 0x5EC4B400, name="Lamps", pattern=(0x01, 0x02, 0x04, 0x08), file_name=src_path)
+    _e, var_ex = build_variant_t21(named, vdat, str(tmp_path / "v2.dat"), new_iid=0x2224)
+    _e, comp_ex = build_complementary_t21(named, vdat, str(tmp_path / "c2.dat"), new_iid=0x2225)
+    _e, can_ex = build_cancellation_t21(named, vdat, str(tmp_path / "zzz.dat"))
+    assert var_ex.GetProp(PROP_EXEMPLAR_NAME) == ["Lamps (Variant)"]
+    assert comp_ex.GetProp(PROP_EXEMPLAR_NAME) == ["Lamps (Complement)"]
+    assert can_ex.GetProp(PROP_EXEMPLAR_NAME) == ["[Removed] Lamps"]
