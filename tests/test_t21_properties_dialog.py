@@ -113,3 +113,28 @@ def test_copy_dialog_falls_back_to_the_plugins_folder(monkeypatch, tmp_path):
     assert choice == ("new", "p.dat", 7, "T21 0x00004B00")
     assert seen["plugins_dir"] == "P" and seen["src_protected"] is False and seen["destroyed"]
     assert seen["iid_in_use"](5) and not seen["iid_in_use"](6)
+
+
+def test_each_copy_kind_has_its_own_default_file(tmp_path):
+    import os
+
+    from sc4pimx.T21ManagerDlg import (
+        COPY_COMPLEMENT,
+        COPY_NEW,
+        COPY_OVERRIDE,
+        COPY_REMOVE,
+        COPY_VARIANT,
+        copy_default_path,
+    )
+
+    src = str(tmp_path / "mod" / "Lamps.dat")
+    names = {mode: os.path.relpath(copy_default_path(mode, "Lamps", src, False, "P"), tmp_path)
+             for mode in (COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE, COPY_COMPLEMENT)}
+    assert names == {
+        COPY_OVERRIDE: os.path.join("mod", "zzz_Lamps_Override.dat"),
+        COPY_VARIANT: os.path.join("mod", "Lamps_Variant.dat"),
+        COPY_REMOVE: os.path.join("mod", "zzz_Remove_Lamps.dat"),
+        COPY_COMPLEMENT: os.path.join("mod", "Lamps_OtherCells.dat"),
+    }
+    # A base-game source: the copy goes in the Plugins folder.
+    assert copy_default_path(COPY_NEW, "Lamps", src, True, "P") == os.path.join("P", "Lamps.dat")

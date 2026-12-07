@@ -311,9 +311,6 @@ class ConflictInspectorDlg(wx.Dialog):
 def copy_default_path(mode: str, stem: str, src_path: str, src_protected: bool, plugins_dir: str) -> str:
     """Suggested output .dat for a copy: next to the source, or in Plugins for a base-game source."""
     folder = os.path.dirname(src_path) if src_path and not src_protected else plugins_dir
-    if mode in (COPY_VARIANT, COPY_COMPLEMENT) and src_path and not src_protected:
-        if os.path.splitext(src_path)[1].lower() == ".dat":
-            return src_path
     name = {
         COPY_OVERRIDE: f"zzz_{stem}_Override.dat",
         COPY_REMOVE: f"zzz_Remove_{stem}.dat",
