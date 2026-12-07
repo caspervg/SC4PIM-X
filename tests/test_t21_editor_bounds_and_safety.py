@@ -473,3 +473,15 @@ def test_a_double_click_after_close_or_while_placing_opens_nothing():
 
     placing = SimpleNamespace(glCanvas2D=object(), is_t21=True, _t21_sim=True, _plop_asset=object())
     LotEditorWin._on_t21_dclick(placing, evt)
+
+
+def test_a_t21_prop_moves_at_most_one_tile_off_its_tile():
+    from sc4pimx.SC4LotPreview import T21_PROP_REACH
+
+    ed = _FlippedT21Editor(lot_object_row(0x1234, 4.0, 6.0, object_id=1))
+    ed._t21_tile_flip = False
+
+    ed.MoveByAmount(-4.0 - 16.0 * T21_PROP_REACH + 1.0, 0.0, 0)
+    assert ed.x_and_box()[0] == 1.0 - 16.0 * T21_PROP_REACH
+    ed.MoveByAmount(-2.0, 0.0, 0)
+    assert ed.x_and_box()[0] == 1.0 - 16.0 * T21_PROP_REACH
