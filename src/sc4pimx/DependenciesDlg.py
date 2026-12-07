@@ -14,6 +14,7 @@ from wx.lib.agw import ultimatelistctrl as ULC
 
 from . import UITheme, catalog_db, config
 from .DependencyCatalog import CatalogLookupResult, DependencyCatalogClient
+from .SC4BaseGame import BASE_GAME_ARCHIVES, is_base_game_name
 from .SC4Data import *
 from .SC4DatTools import *
 from .SC4PathReader import SC4PATH_MODEL_GID, SC4PATH_TEXTURE_GID, SC4PATH_TYPE
@@ -36,11 +37,11 @@ SOUND_GIDS = (
 )
 IGNORED_SOUND_IIDS = {0x8A8B7DD1, 0x2A8B7DB4}
 
-BUILTIN_GAME_FILES = {"cohorts.dat", "ep1.dat", "merged.dat", "simcitylocale.dat", "sound.dat"}
-
 # Bundled with SC4PIM itself and loaded before anything else, so it shadows
 # nothing the user actually installed and can never be a dependency.
 TOOL_ASSET_FILES = {"cohorts.dat"}
+
+BUILTIN_GAME_FILES = BASE_GAME_ARCHIVES | TOOL_ASSET_FILES
 
 
 _STATUS_SORT_KEY = {"missing": 0, "found": 1, "ignored": 2}
@@ -106,10 +107,7 @@ def is_tool_asset_file(file_name):
 
 
 def is_builtin_game_file(file_name):
-    name = os.path.basename(str(file_name or "")).lower()
-    if name in BUILTIN_GAME_FILES:
-        return True
-    return len(name) == len("simcity_1.dat") and name.startswith("simcity_") and name.endswith(".dat") and name[8] in "12345"
+    return is_base_game_name(file_name) or is_tool_asset_file(file_name)
 
 
 def found_catalog_status(file_name, tgi, catalog_enabled, catalog_base_url, catalog_local=False):

@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+from .SC4BaseGame import is_base_game_entry, is_protected_archive
 from .SC4Constants import EXEMPLAR_TYPE as EXEMPLAR_TYPE_ID
 from .SC4Constants import (
     PROP_EXEMPLAR_ID,
@@ -65,20 +66,6 @@ FLIP_ANY = 0
 FLIP_FLIPPED_ONLY = 1
 FLIP_UNFLIPPED_ONLY = 2
 
-PROTECTED_BASE_ARCHIVES = frozenset({
-    "simcity_1.dat",
-    "simcity_2.dat",
-    "simcity_3.dat",
-    "simcity_4.dat",
-    "simcity_5.dat",
-    "ep1.dat",
-    "sound.dat",
-    "sounds.dat",
-    "intro.dat",
-    "loteditor.dat",
-    "simcitylocale.dat",
-})
-
 # Zone labels (matching new_properties.xml 0x88EDC793 options)
 ZONE_NAMES = {
     0x00: "None",
@@ -105,25 +92,6 @@ WEALTH_NAMES = {
     0x02: "$$",
     0x03: "$$$",
 }
-
-def is_protected_archive(file_path: Optional[str], maxis_folder: Optional[str] = None) -> bool:
-    """True if *file_path* is a read-only Maxis base-game archive."""
-    if not file_path:
-        return False
-    base = os.path.basename(file_path).lower()
-    if base in PROTECTED_BASE_ARCHIVES:
-        return True
-    if maxis_folder:
-        try:
-            abs_file = os.path.abspath(file_path)
-            abs_maxis = os.path.abspath(maxis_folder)
-            if os.path.commonpath([abs_file, abs_maxis]).lower() == abs_maxis.lower():
-                return True
-        except ValueError:
-            # Different drives on Windows
-            pass
-    return False
-
 
 # ---------------------------------------------------------------------------
 # Coordinate & Flip Transform Helpers (Involution)
@@ -489,9 +457,9 @@ class T21Desc:
     ):
         self.entry = entry
         self.virtual_dat = virtual_dat or getattr(entry, "virtual_dat", None)
-        self.is_base_game = bool(getattr(entry, "bStandard", False)) or is_protected_archive(
-            getattr(entry, "fileName", None), maxis_folder
-        )
+        if maxis_folder is None:
+            maxis_folder = getattr(self.virtual_dat, "maxis_folder", None)
+        self.is_base_game = is_base_game_entry(entry, maxis_folder)
         self.is_shadowed = bool(is_shadowed)
         self.is_override = False
         self.cats = []
@@ -925,6 +893,8 @@ def write_t21_entries_to_dat(
     maxis_folder: Optional[str] = None,
 ) -> str:
     """Atomically write *new_entries* to *out_path*, preserving sibling entries if appending."""
+    if maxis_folder is None:
+        maxis_folder = getattr(virtual_dat, "maxis_folder", None)
     if is_protected_archive(out_path, maxis_folder):
         raise PermissionError(f"Refusing to write to protected base-game archive: {out_path}")
 

@@ -49,6 +49,7 @@ from .SC4DataFunctions import (
     LOT_CONFIG_PROPERTY_LAST as _LOT_CONFIG_PROPERTY_LAST,
 )
 from .SC4LotPreview import *
+from .SC4BaseGame import MAXIS_LOAD_ARCHIVES, MAXIS_LOCALE_ARCHIVE, is_base_game_entry, is_protected_archive
 from .SC4Constants import EXEMPLAR_TYPE
 from .SC4Constants import EXEMPLAR_TYPE as _BUILDING_EXEMPLAR_TYPE
 from .SC4Constants import LTEXT_TYPE as _LTEXT_TYPE
@@ -71,7 +72,6 @@ from .SC4T21Data import (
     build_override_t21,
     build_variant_t21,
     format_tile_ids,
-    is_protected_archive,
     t21_display_name,
     t21_problems,
 )
@@ -2676,8 +2676,7 @@ class MyTreeCtrl(wx.TreeCtrl):
                 exemplar = entry.exemplar
             _0x10 = exemplar.GetProp(16)
             if _0x10 is not None and _0x10[0] == EXEMPLAR_TYPE_T21:
-                maxis_dir = getattr(self.parent, 'maxisFolder', None)
-                desc = T21Desc(entry, virtual_dat, maxis_folder=maxis_dir, release_exemplar=True)
+                desc = T21Desc(entry, virtual_dat, release_exemplar=True)
                 virtual_dat.RegisterT21Descriptor(desc)
                 t21_cat = virtual_dat.categories.get(T21_CATEGORY_ID)
                 if t21_cat is not None:
@@ -2707,8 +2706,7 @@ class MyTreeCtrl(wx.TreeCtrl):
             desc = None
             _0x10 = exemplar.GetProp(16)
             if _0x10 is not None and _0x10[0] == EXEMPLAR_TYPE_T21:
-                maxis_dir = getattr(self.parent, 'maxisFolder', None)
-                desc = T21Desc(entry, virtual_dat, maxis_folder=maxis_dir, release_exemplar=True)
+                desc = T21Desc(entry, virtual_dat, release_exemplar=True)
                 virtual_dat.RegisterT21Descriptor(desc)
                 t21_cat = virtual_dat.categories.get(T21_CATEGORY_ID)
                 if t21_cat is not None:
@@ -3884,10 +3882,7 @@ class NoteBookPanel(wx.Panel):
         return
 
     def _maxis_folder(self):
-        try:
-            return getattr(self.parent.parent, 'maxisFolder', None)
-        except Exception:
-            return None
+        return self.virtual_dat.maxis_folder
 
     def InternalSave(self, fileName):
         if is_protected_archive(fileName, self._maxis_folder()):
@@ -5129,7 +5124,7 @@ class NoteBookPanel(wx.Panel):
             return
         from .T21PropertiesDlg import T21PropertiesDialog
 
-        read_only = is_protected_archive(self.exemplar.entry.fileName, self._maxis_folder())
+        read_only = is_base_game_entry(self.exemplar.entry, self._maxis_folder())
         dlg = T21PropertiesDialog(self, self.exemplar, self.virtual_dat, read_only=read_only)
         try:
             if dlg.ShowModal() == wx.ID_OK and not read_only:
@@ -7143,6 +7138,7 @@ class MainFrame(wx.Frame):
         safe_mode = _env_true('SC4PIM_SAFE_MODE')
         if safe_mode:
             logger.debug('Safe mode enabled')
+        self.virtualDAT.maxis_folder = self.maxisFolder or None
         if _env_true('SC4PIM_SKIP_DAT_SCAN'):
             self.pathToScan = []
         try:
@@ -7158,10 +7154,8 @@ class MainFrame(wx.Frame):
         for path, recurse in self.pathToScan:
             if path == self.maxisFolder:
                 logger.debug('Queuing Maxis install data from %s', self.maxisFolder)
-                for name in ('simcity_1.dat', 'simcity_2.dat', 'simcity_3.dat',
-                             'simcity_4.dat', 'simcity_5.dat', 'ep1.dat'):
+                for name in MAXIS_LOAD_ARCHIVES:
                     jobs.append(('file', os.path.join(self.maxisFolder, name), False))
-                jobs.append(('file', os.path.join(self.maxisFolder, 'sound.dat'), False))
                 jobs.append(('file', os.path.join(self.maxisFolder,
                                                   self._maxis_locale_file()), False))
             else:
@@ -7197,7 +7191,7 @@ class MainFrame(wx.Frame):
                  11: 'Czech', 12: 'Hebrew', 13: 'Greek', 14: 'Japanese', 15: 'Korean',
                  16: 'Russian', 17: 'SChinese', 18: 'TChinese', 19: 'UKEnglsh',
                  20: 'Polish', 21: 'Thai', 22: 'Norwgian'}
-        return os.path.join(paths.get(language, 'English'), 'simcitylocale.dat')
+        return os.path.join(paths.get(language, 'English'), MAXIS_LOCALE_ARCHIVE)
 
     def _load_worker(self, dlg, jobs, start, safe_mode):
         """Background thread: expand folders, parse DBPF files, merge entries."""
@@ -7581,7 +7575,7 @@ class MainFrame(wx.Frame):
                 dlg.Destroy()
         # Piece LTEXTs are often hover sentences, so they make poor default names.
         default_name = "T21 0x%08X" % tile_id
-        maxis = getattr(self, 'maxisFolder', None)
+        maxis = vdat.maxis_folder
         dlg = CopyT21Dlg(
             self,
             name=default_name,

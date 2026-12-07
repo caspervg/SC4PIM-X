@@ -90,6 +90,8 @@ class VirtualDat(object):
         self.t21Descriptors = []
         self.t21ShadowedDescriptors = []
         self._networkTileResolver = None
+        # The SimCity 4 install folder, or None when it is unknown. MainFrame sets it before the load.
+        self.maxis_folder = None
         self.cohorts = []
         self.TGIIndex = {}
         self.tree = visual_tree
@@ -650,7 +652,7 @@ class VirtualDat(object):
                         sdesc = T21Desc(
                             old_entry,
                             self,
-                            maxis_folder=maxis_folder,
+                            maxis_folder=maxis_folder or self.maxis_folder,
                             is_shadowed=True,
                             release_exemplar=True,
                         )
@@ -731,8 +733,7 @@ class VirtualDat(object):
                 yield
         self.cohorts = cohorts_list
         if getattr(self, 't21Descriptors', None):
-            maxis_dir = getattr(getattr(self.tree, 'parent', None), 'maxisFolder', None)
-            self.IndexShadowedT21s(maxis_folder=maxis_dir)
+            self.IndexShadowedT21s()
         if self.problem_entries:
             logger.warning('%d entries in %d files could not be read: %s',
                            len(self.problem_entries),

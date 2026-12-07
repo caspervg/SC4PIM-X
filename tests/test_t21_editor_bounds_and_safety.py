@@ -53,11 +53,18 @@ def test_protected_archive_guard(tmp_path):
         "loteditor.dat",
         "SimCityLocale.dat",
     ):
+        # Without the install folder, the name alone decides.
         assert is_protected_archive(str(tmp_path / name)) is True
+        assert is_protected_archive(str(maxis_dir / name), str(maxis_dir)) is True
 
-    # Any custom path inside maxis_dir is also protected
-    nested = maxis_dir / "English" / "CustomLocale.dat"
-    assert is_protected_archive(str(nested), str(maxis_dir)) is True
+    # The locale archive is in a language folder of the install.
+    assert is_protected_archive(str(maxis_dir / "English" / "SimCityLocale.dat"), str(maxis_dir)) is True
+
+    # The app scans <install>/Plugins, so the user must be able to save plugins there.
+    plugins = maxis_dir / "Plugins"
+    assert is_protected_archive(str(plugins / "zzz_my_t21.dat"), str(maxis_dir)) is False
+    assert is_protected_archive(str(plugins / "SimCity_1.dat"), str(maxis_dir)) is False
+    assert is_protected_archive(str(maxis_dir / "English" / "CustomLocale.dat"), str(maxis_dir)) is False
 
     # Normal plugin .dat is editable
     plugin_dat = tmp_path / "Plugins" / "zzz_my_t21.dat"
@@ -66,6 +73,37 @@ def test_protected_archive_guard(tmp_path):
     # write_t21_entries_to_dat refuses protected targets
     with pytest.raises(PermissionError):
         write_t21_entries_to_dat(str(maxis_dir / "SimCity_1.dat"), [], maxis_folder=str(maxis_dir))
+
+
+def test_one_base_game_list_serves_the_scan_the_guard_and_the_dependencies():
+    from sc4pimx.DependenciesDlg import is_builtin_game_file
+    from sc4pimx.SC4BaseGame import BASE_GAME_ARCHIVES, MAXIS_LOAD_ARCHIVES, MAXIS_LOCALE_ARCHIVE
+
+    assert set(MAXIS_LOAD_ARCHIVES) | {MAXIS_LOCALE_ARCHIVE} <= BASE_GAME_ARCHIVES
+    for name in BASE_GAME_ARCHIVES:
+        assert is_protected_archive(name)
+        assert is_builtin_game_file(name)
+    assert is_builtin_game_file("cohorts.dat") and not is_protected_archive("cohorts.dat")
+
+
+def test_t21_read_only_state_uses_the_install_folder(tmp_path):
+    from types import SimpleNamespace
+
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    maxis_dir = tmp_path / "SimCity 4"
+    vdat = SimpleNamespace(maxis_folder=str(maxis_dir))
+
+    frame = SimpleNamespace(maxisFolder=str(maxis_dir))
+    page = SimpleNamespace(parent=SimpleNamespace(parent=frame))
+
+    def read_only(path):
+        entry = SimpleNamespace(fileName=str(path), bStandard=False)
+        editor = SimpleNamespace(exemplar=SimpleNamespace(entry=entry), virtualDAT=vdat, descPage=page)
+        return LotEditorWin._t21_is_read_only(editor)
+
+    assert read_only(maxis_dir / "SimCity_1.dat")
+    assert not read_only(maxis_dir / "Plugins" / "my_t21.dat")
 
 
 def test_network_tile_resolver_fsh_variations_and_browseable_collapse():

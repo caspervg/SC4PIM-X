@@ -17,6 +17,7 @@ def make_vdat(read_properties=True):
     vdat.t21Descriptors = []
     vdat.t21ShadowedDescriptors = []
     vdat._networkTileResolver = None
+    vdat.maxis_folder = None
     vdat.cohorts = []
     vdat.TGIIndex = {}
     vdat.properties = {}

@@ -76,6 +76,7 @@ from .S3DShaders import (
 )
 from .S3DTexturesHolder import S3DTexturesHolder
 from .S3DViewer import S3DViewer
+from .SC4BaseGame import is_base_game_entry
 from .SC4CityContext import (
     BAT_VERTICAL_SCALE,
     CONTEXT_LEVELS,
@@ -149,7 +150,6 @@ from .SC4T21Data import (
     apply_t21_config,
     flip_lot_object_values,
     invert_pattern,
-    is_protected_archive,
     normalize_pattern_size,
     parse_t21_config,
     pattern_cell_active,
@@ -5328,9 +5328,7 @@ class LotEditorWin(wx.Frame):
         return self._t21_tile_id if self._t21_tile_id in ids else (ids[0] if ids else 0)
 
     def _t21_is_read_only(self):
-        maxis_dir = getattr(getattr(getattr(self, "descPage", None), "parent", None), "parent", None)
-        maxis_dir = getattr(maxis_dir, "maxisFolder", None)
-        return is_protected_archive(getattr(self.exemplar.entry, "fileName", ""), maxis_dir)
+        return is_base_game_entry(self.exemplar.entry, getattr(getattr(self, "virtualDAT", None), "maxis_folder", None))
 
     def _t21_tile_viewer(self, tid):
         """Preloaded S3D viewer of a network tile that is a 3D model, else None; cached."""
