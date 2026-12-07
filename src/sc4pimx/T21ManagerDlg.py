@@ -13,7 +13,7 @@ import wx
 from . import UITheme
 from .SC4LETools import BitmapFromPIL
 from .SC4NetworkRules import tile_piece_names
-from .SC4T21Data import T21Desc, analyze_tile_conflicts, pattern_claims
+from .SC4T21Data import T21Desc, analyze_tile_conflicts, parse_id, pattern_claims
 from .SC4T21Labels import problem_text, status_label
 from .TablerIcons import dialog_button_sizer
 from .translation import *  # noqa: F401,F403
@@ -428,11 +428,8 @@ class CopyT21Dlg(wx.Dialog):
         if problem is None and not name:
             problem = LEXT21NewNoName
         if problem is None and self.mode in NEW_ID_MODES:
-            try:
-                iid = int(self.iid_ctrl.GetValue().strip(), 0)
-            except ValueError:
-                iid = -1
-            if not 0 < iid <= 0xFFFFFFFF:
+            iid = parse_id(self.iid_ctrl.GetValue())
+            if iid is None:
                 problem = LEXT21CopyBadIid
             elif self._iid_in_use(iid):
                 problem = LEXT21CopyIidInUse % iid

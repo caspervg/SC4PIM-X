@@ -404,18 +404,24 @@ def apply_t21_config(exemplar, cfg: T21Config, properties_def: dict) -> None:
     exemplar.modified = True
 
 
+def parse_id(text: str) -> Optional[int]:
+    """An ID typed as hex (0x...) or decimal, or None when it is not a number from 1 to 0xFFFFFFFF.
+    A tile ID of 0 removes the T21 from the game, so 0 is never a valid ID."""
+    try:
+        value = int(text.strip(), 0)
+    except ValueError:
+        return None
+    return value if 0 < value <= 0xFFFFFFFF else None
+
+
 def parse_tile_id_text(text: str) -> Tuple[Tuple[int, ...], List[str]]:
     """Tile IDs typed as hex or decimal, separated by commas, semicolons or spaces.
-    Returns (ids, tokens that are not a 32-bit number)."""
+    Returns (ids, tokens that parse_id refuses)."""
     ids: List[int] = []
     bad: List[str] = []
     for token in text.replace(";", ",").replace(",", " ").split():
-        try:
-            value = int(token, 0)
-        except ValueError:
-            bad.append(token)
-            continue
-        if not 0 <= value <= 0xFFFFFFFF:
+        value = parse_id(token)
+        if value is None:
             bad.append(token)
         elif value not in ids:
             ids.append(value)
@@ -652,6 +658,7 @@ class TileConflictReport:
 
 
 # Codes of t21_problems. SC4T21Labels.problem_text gives the text.
+PROBLEM_TILE_ZERO = "tile_zero"
 PROBLEM_SIZE_ZERO = "size_zero"
 PROBLEM_SHADOWED = "shadowed"
 PROBLEM_NO_ZONES = "no_zones"
@@ -663,9 +670,11 @@ PROBLEM_EMPTY_SLOPE = "empty_slope"
 
 def t21_problems(d) -> List[str]:
     """Why a T21 never appears in game, or crashes it, as PROBLEM_* codes. Empty when it is fine."""
-    if not any(d.tile_ids):
-        return []  # a removal: the game does not load a T21 without a tile ID
+    if not any(d.tile_ids) and not d.zones and not d.wealths:
+        return []  # a Remove entry: the game does not load a T21 without a tile ID
     out = []
+    if 0 in d.tile_ids:
+        out.append(PROBLEM_TILE_ZERO)
     if d.pattern_size == 0:
         out.append(PROBLEM_SIZE_ZERO)
     if getattr(d, "is_shadowed", False):

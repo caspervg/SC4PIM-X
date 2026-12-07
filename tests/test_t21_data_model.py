@@ -338,3 +338,14 @@ def test_problem_and_status_codes_have_texts():
     desc = T21Desc.__new__(T21Desc)
     desc.is_base_game, desc.is_shadowed, desc.is_override = True, True, False
     assert status_label(desc) == translation.LEXT21BadgeBaseOverridden
+
+
+def test_tile_id_zero_is_refused_and_flagged():
+    from sc4pimx.SC4T21Data import PROBLEM_TILE_ZERO, parse_id, t21_problems
+
+    assert parse_id("0") is None and parse_id(" 0x4B00 ") == 0x4B00 and parse_id("0x1FFFFFFFF") is None
+    assert parse_tile_id_text("0, 0x4B00") == ((0x4B00,), ["0"])
+    rules = dict(zones=(1,), wealths=(1,))
+    assert t21_problems(T21Config(tile_ids=(0, 0x4B00), **rules)) == [PROBLEM_TILE_ZERO]
+    assert t21_problems(T21Config(tile_ids=(0,), **rules)) == [PROBLEM_TILE_ZERO]
+    assert t21_problems(T21Config(tile_ids=(0,))) == []  # a Remove entry

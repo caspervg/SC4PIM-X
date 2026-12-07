@@ -12,6 +12,7 @@ from .SC4T21Data import ALL_WEALTHS, ALL_ZONES, FLIP_VALUES, allowed_rotations
 RULE_KEYS = ("rot", "flip", "zones", "wealth", "size")
 
 _PROBLEM_KEYS = {
+    T.PROBLEM_TILE_ZERO: "LEXT21ProblemTileZero",
     T.PROBLEM_SIZE_ZERO: "LEXT21SimSizeZero",
     T.PROBLEM_SHADOWED: "LEXT21ProblemShadowed",
     T.PROBLEM_NO_ZONES: "LEXT21ProblemNoZones",

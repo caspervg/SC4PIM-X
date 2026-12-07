@@ -31,7 +31,7 @@ a copy first. See [New, Copy, Override and Remove](./new-and-copy).
 | Tile list | The network tile IDs where the T21 can appear | Network tile IDs (`0xC9A5A1BE`) |
 | **Add…** | Opens the [Network Tile Picker](./tiles-and-picks#network-tile-picker) and adds the tile that you select | |
 | **Change…** | Opens the picker and replaces the selected tile ID | |
-| **Type IDs…** | Type or paste the tile IDs. Use hex (`0x00004B00`) or decimal, separated by commas, semicolons or spaces. | |
+| **Type IDs…** | Type or paste the tile IDs. Use hex (`0x00004B00`) or decimal, separated by commas, semicolons or spaces. The dialog does not accept tile ID `0`, because it removes the T21 from the game. To remove a T21, use [Remove It from the Game](./new-and-copy#remove-it-from-the-game). | |
 | **Remove** | Removes the selected tile ID. A T21 must keep one tile ID. | |
 
 Below the list, a thumbnail shows the selected tile. The label tells if the tile is a
