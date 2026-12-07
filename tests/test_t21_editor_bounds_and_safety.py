@@ -416,3 +416,27 @@ def test_a_prop_placed_on_a_flipped_tile_lands_where_it_was_dropped(monkeypatch)
     (row,) = ed.rows.values()
     # Dropped at 4 m on screen with orientation 1: 12 m and orientation 3 in the T21.
     assert ToCoord(row[3]) == 12.0 and row[2] == 3
+
+
+def test_a_flipped_tile_mirrors_the_paths_and_the_stops_once():
+    from types import SimpleNamespace
+
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4PathReader import SC4PathFile, SC4PathPoint, SC4PathSegment, SC4StopPoint
+
+    point = SC4PathPoint(3.0, 1.0, 0.0)
+    path_file = SC4PathFile("1.1", 1, 1, 0, paths=(SC4PathSegment("", (), 1, 1, 0, 2, 0, (point,)),),
+                            stops=(SC4StopPoint("", (), 0, 2, 1, 0, 2, point),))
+    path_info = {"iid": 1, "path_file": path_file}
+    editor = SimpleNamespace(_t21_show_paths=True, _t21_cfg=object(), _t21_tile_flip=True, _t21_path_memo=None,
+                             _t21_tile_asset=SimpleNamespace(sc4path_info=path_info), _t21_tid=lambda: 0x4B00)
+
+    row = LotEditorWin._t21_path_tex_data(editor)
+
+    mirrored = row[-1]["path_file"]
+    assert mirrored.paths[0].points[0].x_east == -3.0
+    assert mirrored.stops[0].point.x_east == -3.0
+    assert path_file.stops[0].point.x_east == 3.0
+    assert LotEditorWin._t21_path_tex_data(editor) is row
+    editor._t21_tile_flip = False
+    assert LotEditorWin._t21_path_tex_data(editor)[-1] is path_info

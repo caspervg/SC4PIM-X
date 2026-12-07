@@ -90,6 +90,28 @@ OBJECT_THIS_T21 = (0.25, 0.65, 1.0, 0.22)
 OBJECT_OTHER_T21 = (0.95, 0.65, 0.15, 0.25)
 
 
+def mirrored_path_file(path_file):
+    """*path_file* with each point of its paths and stops mirrored east-west, as on a flipped tile."""
+
+    def mirror(point):
+        return dataclasses.replace(point, x_east=-point.x_east)
+
+    return dataclasses.replace(
+        path_file,
+        paths=tuple(dataclasses.replace(p, points=tuple(mirror(pt) for pt in p.points)) for p in path_file.paths),
+        stops=tuple(dataclasses.replace(s, point=mirror(s.point)) for s in path_file.stops),
+    )
+
+
+def path_overlay_row(tile_id, path_info):
+    """The row that the SC4Path overlay of SC4TransitLotTools draws, as cached_transit makes it for a transit
+    object: on tile (0, 0), not turned and never selected, with the tile ID in the place of the SC4Path ID."""
+    tile_x = tile_y = rotation = max_mask = min_mask = 0
+    network = (0, 0)
+    object_id = -1
+    return [tile_x, tile_y, rotation, network, max_mask, object_id, min_mask, tile_id, path_info]
+
+
 class T21EditorMixin:
     """T21 methods and state of LotEditorWin."""
 
@@ -125,6 +147,7 @@ class T21EditorMixin:
         self._t21_desc_props = {}
         self._t21_tile_viewers = {}
         self._t21_user_view_rot = 0
+        self._t21_path_memo = None
 
     def _t21_display(self, exemplar, virtualDAT):
         """Set up the T21 state, the T21 toolbar and the side panel for the exemplar that Display shows."""
@@ -861,28 +884,21 @@ class T21EditorMixin:
             self._request_draw()
 
     def _t21_path_tex_data(self):
-        """Build synthetic tex_data for SC4TransitLotTools path overlay (mirrored if flipped)."""
+        """Overlay row of the SC4Path of the tile, mirrored on a flipped tile, or None. Kept until the path or the
+        flip changes."""
         if not self._t21_show_paths or self._t21_tile_asset is None or self._t21_cfg is None:
             return None
         path_info = self._t21_tile_asset.sc4path_info
         if not path_info or path_info.get("path_file") is None:
             return None
-        if not self._t21_tile_flip:
-            return [0, 0, 0, (0, 0), 0, -1, 0, self._t21_tid(), path_info]
-        # Mirror point.x_east -> -point.x_east for flipped tile preview
-        import copy
-
-        pf = copy.deepcopy(path_info["path_file"])
-        for p in getattr(pf, "paths", ()):
-            for pt in getattr(p, "points", ()):
-                object.__setattr__(pt, "x_east", -pt.x_east)
-        for sp in getattr(pf, "stop_paths", ()):
-            pt = getattr(sp, "point", None)
-            if pt is not None:
-                object.__setattr__(pt, "x_east", -pt.x_east)
-        mirrored_info = dict(path_info)
-        mirrored_info["path_file"] = pf
-        return [0, 0, 0, (0, 0), 0, -1, 0, self._t21_tid(), mirrored_info]
+        key = (self._t21_tid(), self._t21_tile_flip)
+        memo = self._t21_path_memo
+        if memo is None or memo[0] != key or memo[1] is not path_info:
+            info = path_info
+            if self._t21_tile_flip:
+                info = dict(path_info, path_file=mirrored_path_file(path_info["path_file"]))
+            memo = self._t21_path_memo = (key, path_info, path_overlay_row(key[0], info))
+        return memo[2]
 
     def _t21_draw_backdrop_2d(self):
         """Draw the network tile(s) under the T21, simulated zones and props, and SC4Path lanes in 2D."""
