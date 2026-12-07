@@ -277,3 +277,113 @@ def test_fsh_widths_decodes_only_the_head_of_a_compressed_entry(tmp_path):
     entry = SC4Entry(struct.pack("IIIII", FSH_TYPE, NETWORK_FSH_GROUP, 0x5000, 4, len(raw)), 0, str(path))
 
     assert _fsh_widths([entry]) == {0x5000: 64}
+
+
+class _FlippedT21Editor:
+    """The edit methods of the Lot Editor on a flipped T21 tile, with one prop."""
+
+    from sc4pimx.SC4LotPreview import LotEditorWin as _LE
+
+    _shown_row = _LE._shown_row
+    _store_shown_row = _LE._store_shown_row
+    OnMouseUp = _LE.OnMouseUp
+    MoveByAmount = _LE.MoveByAmount
+    Rotate = _LE.Rotate
+    PlaceAsset = _LE.PlaceAsset
+
+    def __init__(self, row):
+        from types import SimpleNamespace
+
+        from sc4pimx.SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST
+        from sc4pimx.SC4LotPreview import MODE_EDIT_PROP
+
+        self.is_t21, self._t21_tile_flip = True, True
+        self.rows = {LOT_CONFIG_PROPERTY_FIRST: row}
+        self.props, self.floras = [row[:] + ["name"]], []
+        self.exemplar = SimpleNamespace(GetProp=self.rows.get,
+                                        AddTextProp=lambda prop: self.rows.__setitem__(prop[0], prop[1]))
+        self.virtualDAT = SimpleNamespace(properties=_AnyKey())
+        self.glCanvas2D = SimpleNamespace(on_mouse_up=lambda evt: None)
+        self.modeEdit, self.snapSize, self.dragSelect = MODE_EDIT_PROP, 0, False
+        self.selected = [row[11]]
+        # Draw2D puts the box on screen into quadHighs, and a click copies it to quadSelected.
+        shown = self._shown_row(row)
+        self.quadSelected = [[ToCoord(v) for v in shown[6:10]]]
+        for name in ("_invalidate_pane_cache", "on_draw", "UpdateSelectionInspector", "UpdatePIM", "RebuildVars",
+                     "_push_undo"):
+            setattr(self, name, lambda: None)
+        self.PreCacheObject = lambda values: None
+
+    def _exemplar_lot_size(self):
+        return 1, 1
+
+    def row(self):
+        from sc4pimx.SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST
+
+        return self.rows[LOT_CONFIG_PROPERTY_FIRST]
+
+    def x_and_box(self):
+        row = self.row()
+        return ToCoord(row[3]), [ToCoord(v) for v in row[6:10]]
+
+
+class _AnyKey(dict):
+    def __missing__(self, key):
+        return key
+
+
+def test_a_click_on_a_flipped_tile_keeps_the_prop_in_place():
+    from types import SimpleNamespace
+
+    row = lot_object_row(0x1234, 4.0, 6.0, orient=1, object_id=1)
+    ed = _FlippedT21Editor(row[:])
+
+    ed.OnMouseUp(SimpleNamespace(ControlDown=lambda: False))
+
+    assert ed.row() == row
+
+
+def test_a_move_on_a_flipped_tile_follows_the_mouse():
+    from types import SimpleNamespace
+
+    ed = _FlippedT21Editor(lot_object_row(0x1234, 4.0, 6.0, object_id=1))
+
+    ed.MoveByAmount(2.0, 0.0, 0)
+    ed.OnMouseUp(SimpleNamespace(ControlDown=lambda: False))
+
+    # The prop shows at 16 - 4 = 12 m. It moves 2 m to the right on screen, to 14 m, which is 2 m in the T21.
+    assert ed.quadSelected == [[13.0, 5.0, 15.0, 7.0]]
+    assert ed.x_and_box() == (2.0, [1.0, 5.0, 3.0, 7.0])
+    assert ed.props[0][:13] == ed.row()
+
+
+def test_a_turn_right_on_a_flipped_tile_turns_the_prop_right_on_screen():
+    from sc4pimx.SC4LotPreview import RotCW
+
+    ed = _FlippedT21Editor(lot_object_row(0x1234, 4.0, 6.0, orient=1, object_id=1))
+
+    ed.Rotate([3, 0, 1, 2], RotCW)
+
+    # Orientation 1 shows as 3 on the flipped tile. A turn right gives 2 on screen, which is 2 in the T21.
+    assert ed.row()[2] == 2
+
+
+def test_a_prop_placed_on_a_flipped_tile_lands_where_it_was_dropped(monkeypatch):
+    from types import SimpleNamespace
+
+    import sc4pimx.SC4LotPreview as preview
+
+    exemplar = SimpleNamespace(GetProp=lambda pid: {0x27812810: [16.0, 0, 16.0], 16: [30]}.get(pid))
+    monkeypatch.setattr(preview.VirtualDat, "this", SimpleNamespace(getEntry=lambda *tgi: SimpleNamespace(
+        exemplar=exemplar)), raising=False)
+    monkeypatch.setattr(preview, "CreateAProp", lambda prop_def, values: (prop_def, values))
+    ed = _FlippedT21Editor(lot_object_row(0x1234, 4.0, 6.0, object_id=1))
+    ed.rows.clear()
+
+    proxy = preview.PropProxy(SimpleNamespace(exemplar=SimpleNamespace(entry=SimpleNamespace(tgi=(0, 0, 0x5678)))))
+    ed.PlaceAsset(proxy, 0.25, 0.5, orientation=1)
+    ed.PlaceAsset(proxy, -1.5, 0.5)
+
+    (row,) = ed.rows.values()
+    # Dropped at 4 m on screen with orientation 1: 12 m and orientation 3 in the T21.
+    assert ToCoord(row[3]) == 12.0 and row[2] == 3

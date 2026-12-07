@@ -129,7 +129,6 @@ from .SC4T21Data import (
     FLIP_ANY,
     FLIP_FLIPPED_ONLY,
     allowed_rotations,
-    flip_lot_object_values,
     t21_display_name,
     t21_problems,
 )
@@ -345,6 +344,10 @@ def minmax(a, b):
     return (b, a)
 
 
+# A T21 prop can stand on the tiles next to its own tile, up to this many tiles from its tile.
+T21_PROP_REACH = 1
+
+
 def LotObjectExceedsBounds(values, max_x, max_y, is_t21=False):
     """True if a LotConfigPropertyLotObject row sits outside a max_x x max_y-tile lot.
 
@@ -353,20 +356,17 @@ def LotObjectExceedsBounds(values, max_x, max_y, is_t21=False):
     use their full min/max extent, props/flora only their centre point
     (both continuous tile coordinates), and 1x1-tile objects (base/overlay
     textures, water, land, transit) use the discrete tile index they occupy.
-    In T21 mode, props and flora are permitted to overhang the 1x1 tile.
+    In T21 mode, props and flora can be T21_PROP_REACH tiles outside the tile.
     """
     kind = values[0]
-    if is_t21 and kind in (1, 4):
-        return False
+    if kind in (1, 4):
+        reach = T21_PROP_REACH if is_t21 else 0
+        x, z = ToTile(values[3]), ToTile(values[5])
+        return x < -reach or z < -reach or x > max_x + reach or z > max_y + reach
     if kind == 0:
         return (
             ToTile(values[6]) < 0 or ToTile(values[7]) < 0
             or ToTile(values[8]) > max_x or ToTile(values[9]) > max_y
-        )
-    if kind in (1, 4):
-        return (
-            ToTile(values[3]) < 0 or ToTile(values[5]) < 0
-            or ToTile(values[3]) > max_x or ToTile(values[5]) > max_y
         )
     if kind in (2, 5, 6, TRANSIT_OBJECT_TYPE):
         tile_x = ToTileOrigin(values[3])
@@ -412,13 +412,9 @@ class LEDropTarget(wx.PyDropTarget):
         self.frame.SetMatForUnproj()
         px, py, pz = self.frame.UnProject(x, y)
         lot_x, lot_y = self.frame._exemplar_lot_size()
-        if self.frame.is_t21:
-            # Extended editing apron (+/- 1.5 tiles) for overhanging T21 props
-            if -24.0 <= px <= 24.0 and -24.0 <= py <= 24.0:
-                return d
-            return wx.DragNone
-        maxx = lot_x * 8
-        maxy = lot_y * 8
+        reach = T21_PROP_REACH * 16 if self.frame.is_t21 else 0
+        maxx = lot_x * 8 + reach
+        maxy = lot_y * 8 + reach
         minx = -maxx
         miny = -maxy
         if px >= minx and px <= maxx and py >= miny and py <= maxy:
@@ -2430,6 +2426,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         if len(self.selected) == 1:
             values = self._lot_config_for_selection(self.selected[0])
             if values is not None:
+                values = self._shown_row(values)
                 cx = ToCoord(values[3])
                 cy = ToCoord(values[5])
                 bounds = (
@@ -2499,15 +2496,18 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         if target is None or target[0] not in (0, 1, 4):
             return
         self._push_undo()
-        dx = px - ToCoord(target[3])
-        dy = py - ToCoord(target[5])
-        target[3] = ToUnsigned(int(px * 65536))
-        target[5] = ToUnsigned(int(py * 65536))
+        # The fields show the row as it is on screen.
+        shown = self._shown_row(target)
+        dx = px - ToCoord(shown[3])
+        dy = py - ToCoord(shown[5])
+        shown[3] = ToUnsigned(int(px * 65536))
+        shown[5] = ToUnsigned(int(py * 65536))
         for idx in (6, 8):
-            target[idx] = ToUnsigned(int((ToCoord(target[idx]) + dx) * 65536))
+            shown[idx] = ToUnsigned(int((ToCoord(shown[idx]) + dx) * 65536))
         for idx in (7, 9):
-            target[idx] = ToUnsigned(int((ToCoord(target[idx]) + dy) * 65536))
-        target[4] = ToUnsigned(int(height * 65536))
+            shown[idx] = ToUnsigned(int((ToCoord(shown[idx]) + dy) * 65536))
+        shown[4] = ToUnsigned(int(height * 65536))
+        self._store_shown_row(target, shown)
         if target[0] == 0:
             self.building[:-1] = target[:]
         else:
@@ -2517,10 +2517,10 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     prop[:13] = target
                     break
         q = self.quadSelected[0]
-        q[0] = ToCoord(target[6])
-        q[1] = ToCoord(target[7])
-        q[2] = ToCoord(target[8])
-        q[3] = ToCoord(target[9])
+        q[0] = ToCoord(shown[6])
+        q[1] = ToCoord(shown[7])
+        q[2] = ToCoord(shown[8])
+        q[3] = ToCoord(shown[9])
         self.UpdatePIM()
         self.UpdateSelectionInspector()
         self.on_draw()
@@ -2532,6 +2532,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         values = self._lot_config_for_selection(self.selected[0])
         if values is None or values[0] not in (0, 1, 4):
             return
+        values = self._shown_row(values)
         # A CW Rotate step maps the rotation flag c -> (c - 1) mod 4, so to
         # reach an absolute facing the step count is (current - target).
         steps = ((values[2] & 15) - rotation) % 4
@@ -2761,7 +2762,6 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 bOk = True
         if not bOk:
             return
-        self._push_undo()
         rot = int(orientation) & 3
         if vType in (1, 4) and rot in (1, 3):
             width, depth = depth, width
@@ -2776,7 +2776,11 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         ymin = ToUnsigned(ymin * 1048576)
         xmax = ToUnsigned(xmax * 1048576)
         ymax = ToUnsigned(ymax * 1048576)
-        v = [vType, 0, flag, posX, 0, posY, xmin, ymin, xmax, ymax, 0, currentID, v12]
+        # posX, posY and the orientation are on screen.
+        v = self._shown_row([vType, 0, flag, posX, 0, posY, xmin, ymin, xmax, ymax, 0, currentID, v12])
+        if LotObjectExceedsBounds(v, *self._exemplar_lot_size(), self.is_t21):
+            return
+        self._push_undo()
         # Cache first: an asset that fails to load must not be left in the lot.
         self.PreCacheObject(v[:])
         self.exemplar.AddTextProp(CreateAProp(self.virtualDAT.properties[lastIDProp], v[:]))
@@ -3086,6 +3090,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 if values is None:
                     break
                 if values[11] == id:
+                    # Turn the row as it is on screen.
+                    stored, values = values, self._shown_row(values)
                     flag = values[2]
                     rot = flag & 15
                     flag = (flag & 4294967280) + rotOrder[rot]
@@ -3113,6 +3119,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                         q[1] = ToCoord(values[7])
                         q[2] = ToCoord(values[8])
                         q[3] = ToCoord(values[9])
+                    self._store_shown_row(stored, values)
+                    values = stored
                     if values[0] == 0:
                         self.building[:-1] = values[:]
                     elif values[0] == 1 or values[0] == 4:
@@ -3164,6 +3172,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 if values is None:
                     break
                 if values[11] == id:
+                    values = self._shown_row(values)
                     if xMin is None:
                         xMin = ToCoord(values[6])
                     else:
@@ -3190,6 +3199,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 if values is None:
                     break
                 if values[11] == id:
+                    # Turn the row as it is on screen.
+                    stored, values = values, self._shown_row(values)
                     flag = values[2]
                     rot = flag & 15
                     flag = (flag & 4294967280) + rotOrder[rot]
@@ -3220,6 +3231,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                         q[1] = ToCoord(values[7])
                         q[2] = ToCoord(values[8])
                         q[3] = ToCoord(values[9])
+                    self._store_shown_row(stored, values)
+                    values = stored
                     if values[0] == 0:
                         self.building[:-1] = values[:]
                     elif values[0] == 1 or values[0] == 4:
@@ -3577,6 +3590,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 if values is None:
                     break
                 if values[11] == id:
+                    values = self._shown_row(values)
                     if xMin is None:
                         xMin = ToCoord(values[6])
                     else:
@@ -3605,6 +3619,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 if values is None:
                     break
                 if values[11] == id:
+                    # Align on screen.
+                    stored, values = values, self._shown_row(values)
                     if anchor_avg:
                         own = (ToCoord(values[ids[1]]) + ToCoord(values[ids[2]])) / 2
                     else:
@@ -3617,12 +3633,13 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     q[1] = ToCoord(values[7])
                     q[2] = ToCoord(values[8])
                     q[3] = ToCoord(values[9])
+                    self._store_shown_row(stored, values)
                     what = self.props
                     if values[0] == 4:
                         what = self.floras
                     for prop in what:
                         if prop[11] == id:
-                            prop[:13] = values
+                            prop[:13] = stored
                             break
 
                     break
@@ -5903,9 +5920,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             selected_ids = set(self.selected)
             markers = []
             labels = []
-            t21_flip = self.is_t21 and self._t21_tile_flip
             for prop, propViewer in zip(self.props, self.propViewers):
-                rv = flip_lot_object_values(prop) if t21_flip else prop
+                rv = self._shown_row(prop)
                 minx = ToCoord(rv[6])
                 miny = ToCoord(rv[7])
                 maxx = ToCoord(rv[8])
@@ -5937,9 +5953,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             selected_ids = set(self.selected)
             markers = []
             labels = []
-            t21_flip = self.is_t21 and self._t21_tile_flip
             for prop in self.floras:
-                rv = flip_lot_object_values(prop) if t21_flip else prop
+                rv = self._shown_row(prop)
                 minx = ToCoord(rv[6])
                 miny = ToCoord(rv[7])
                 maxx = ToCoord(rv[8])
@@ -6584,10 +6599,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         half_y = lotSizeYOver * 0.5
         zero_offset = (0, 0, 0)
 
-        t21_flip = self.is_t21 and self._t21_tile_flip
-
         def cast(record, viewer):
-            rv = flip_lot_object_values(record) if t21_flip else record
+            rv = self._shown_row(record)
             offsetX = ToCoord(rv[3]) - half_x
             origin_y = ToCoord(rv[4])
             offsetZ = ToCoord(rv[5]) - half_y
@@ -6837,7 +6850,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             transparent_atcs = []
 
             def defer_atc(record, viewer):
-                rv = flip_lot_object_values(record) if self.is_t21 and self._t21_tile_flip else record
+                rv = self._shown_row(record)
                 x = ToCoord(rv[3]) - half_x
                 y = ToCoord(rv[4])
                 z = ToCoord(rv[5]) - half_y
@@ -6856,7 +6869,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     if what.__class__ == ATC:
                         defer_atc(prop, tempViewer)
                     else:
-                        rv = flip_lot_object_values(prop) if self.is_t21 and self._t21_tile_flip else prop
+                        rv = self._shown_row(prop)
                         offsetX = ToCoord(rv[3]) - half_x
                         origin_y = ToCoord(rv[4])
                         offsetZ = ToCoord(rv[5]) - half_y
@@ -6885,7 +6898,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     if what.__class__ == ATC:
                         defer_atc(prop, tempViewer)
                     else:
-                        rv = flip_lot_object_values(prop) if self.is_t21 and self._t21_tile_flip else prop
+                        rv = self._shown_row(prop)
                         offsetX = ToCoord(rv[3]) - half_x
                         origin_y = ToCoord(rv[4])
                         offsetZ = ToCoord(rv[5]) - half_y
@@ -7097,6 +7110,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 if values is None:
                     break
                 if values[11] == id:
+                    values = self._shown_row(values)
                     if xMin is None:
                         xMin = ToCoord(values[6])
                     else:
@@ -7122,8 +7136,6 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         return [xCenter, 0, yCenter, xMin, yMin, xMax, yMax]
 
     def MoveByAmount(self, dx, dy, dz):
-        if self.is_t21 and self._t21_tile_flip:
-            dx = -dx
         lotSizeXOver, lotSizeYOver = self._exemplar_lot_size()
         bbox = []
         dSx = 0
@@ -7149,10 +7161,12 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 q[1] += dy
                 q[3] += dy
             for lcp in range(2297284864, 2297286144):
-                values = self.exemplar.GetProp(lcp)
-                if values is None:
+                stored = self.exemplar.GetProp(lcp)
+                if stored is None:
                     break
-                if values[11] == id:
+                if stored[11] == id:
+                    # dx and dy are on screen, so move the shown row.
+                    values = self._shown_row(stored)
                     oldValues = values[:]
                     if dz != 0:
                         new_y = ToCoord(values[4]) + dz * 0.1
@@ -7193,25 +7207,16 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                             v[9] = ToUnsigned(q[3] * 65536)
                             self.building[:-1] = v[:]
                     elif values[0] == 1 or values[0] == 4:
-                        if not self.is_t21:
-                            if ToTile(values[3]) < 0:
-                                values[:] = oldValues
-                                q[:] = oldq
-                            if ToTile(values[5]) < 0:
-                                values[:] = oldValues
-                                q[:] = oldq
-                            if ToTile(values[3]) > lotSizeXOver:
-                                values[:] = oldValues
-                                q[:] = oldq
-                            if ToTile(values[5]) > lotSizeYOver:
-                                values[:] = oldValues
-                                q[:] = oldq
+                        if LotObjectExceedsBounds(values, lotSizeXOver, lotSizeYOver, self.is_t21):
+                            values[:] = oldValues
+                            q[:] = oldq
+                        self._store_shown_row(stored, values)
                         what = self.props
                         if values[0] == 4:
                             what = self.floras
                         for prop in what:
                             if prop[11] == id:
-                                prop[:13] = values
+                                prop[:13] = stored
                                 break
 
                         if self.snapSize != 0:
@@ -7228,7 +7233,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                             v[9] = ToUnsigned(q[3] * 65536)
                             for prop in what:
                                 if prop[11] == id:
-                                    prop[:13] = v
+                                    prop[:13] = self._shown_row(v)
                                     break
 
                     elif values[0] == 2:
@@ -7477,12 +7482,15 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     if values is None:
                         break
                     if values[11] == id:
-                        values[3] = ToUnsigned((q[0] + q[2]) / 2 * 65536)
-                        values[5] = ToUnsigned((q[1] + q[3]) / 2 * 65536)
-                        values[6] = ToUnsigned(q[0] * 65536)
-                        values[7] = ToUnsigned(q[1] * 65536)
-                        values[8] = ToUnsigned(q[2] * 65536)
-                        values[9] = ToUnsigned(q[3] * 65536)
+                        # q is the box on screen, so write it in the shown frame.
+                        shown = self._shown_row(values)
+                        shown[3] = ToUnsigned((q[0] + q[2]) / 2 * 65536)
+                        shown[5] = ToUnsigned((q[1] + q[3]) / 2 * 65536)
+                        shown[6] = ToUnsigned(q[0] * 65536)
+                        shown[7] = ToUnsigned(q[1] * 65536)
+                        shown[8] = ToUnsigned(q[2] * 65536)
+                        shown[9] = ToUnsigned(q[3] * 65536)
+                        self._store_shown_row(values, shown)
                         if values[0] == 0:
                             self.building[:-1] = values[:]
                         else:

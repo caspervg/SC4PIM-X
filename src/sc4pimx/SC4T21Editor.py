@@ -366,6 +366,18 @@ class T21EditorMixin:
         ids = self._t21_cfg.tile_ids if self._t21_cfg else ()
         return self._t21_tile_id if self._t21_tile_id in ids else (ids[0] if ids else 0)
 
+    def _shown_row(self, values):
+        """The lot object row as the editor shows it: mirrored on a flipped T21 tile, else *values* itself.
+        The mirror is its own inverse, so the same call converts a shown row back to the T21 frame."""
+        if self.is_t21 and self._t21_tile_flip:
+            return flip_lot_object_values(values)
+        return values
+
+    def _store_shown_row(self, values, shown):
+        """Write the shown row *shown* back to the stored row *values*, in the T21 frame."""
+        if shown is not values:
+            values[:] = self._shown_row(shown)
+
     def _t21_is_read_only(self):
         if getattr(self._own_page(), "is_shadowed_copy", False):
             return True
