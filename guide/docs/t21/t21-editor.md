@@ -45,7 +45,8 @@ game then shows the prop at the same place in every rotation and flip of the til
 
 Click the **Save** button (floppy disk) on the toolbar to save the T21 to its file. A T21 in a
 base-game file, for example `SimCity_1.dat`, is read-only. Use **Copy T21…** to make a plugin copy
-first. See [New, Copy, Override and Remove](./new-and-copy).
+first. See [New, Copy, Override and Remove](./new-and-copy). A **Shadowed** T21 is also read-only.
+It opens in its own tab, apart from the T21 that replaces it.
 
 ## T21 Toolbar
 

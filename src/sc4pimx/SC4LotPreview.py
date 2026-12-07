@@ -5335,6 +5335,8 @@ class LotEditorWin(wx.Frame):
         return self._t21_tile_id if self._t21_tile_id in ids else (ids[0] if ids else 0)
 
     def _t21_is_read_only(self):
+        if getattr(self._own_page(), "is_shadowed_copy", False):
+            return True
         return is_base_game_entry(self.exemplar.entry, getattr(getattr(self, "virtualDAT", None), "maxis_folder", None))
 
     def _t21_tile_viewer(self, tid):

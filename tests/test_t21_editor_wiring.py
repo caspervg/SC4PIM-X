@@ -138,3 +138,41 @@ def test_the_editor_does_not_save_a_tab_that_shows_another_item():
     LotEditorWin.OnSaveLot(ed, None)
 
     assert saved == []
+
+
+def _tabs(*descs, shadowed_tabs=()):
+    pages = [SimpleNamespace(is_shadowed_copy=i in shadowed_tabs) for i in range(len(descs))]
+    return SimpleNamespace(descriptors=list(descs), GetPage=pages.__getitem__)
+
+
+def _t21(tgi, shadowed=False):
+    entry = SimpleNamespace(tgi=tgi)
+    return SimpleNamespace(exemplar=SimpleNamespace(entry=entry), is_shadowed=shadowed)
+
+
+def test_a_shadowed_t21_does_not_take_the_tab_of_the_override():
+    override = _t21((0x6534284A, 0xA8FBD372, 7))
+    shadowed = _t21((0x6534284A, 0xA8FBD372, 7), shadowed=True)
+    nb = _tabs(override)
+
+    assert SC4NoteBook._find_tab(nb, shadowed) is None
+    assert SC4NoteBook._find_tab(nb, override) == 0
+
+
+def test_the_override_does_not_take_the_tab_of_a_shadowed_t21():
+    override = _t21((0x6534284A, 0xA8FBD372, 7))
+    shadowed = _t21((0x6534284A, 0xA8FBD372, 7), shadowed=True)
+    nb = _tabs(shadowed, override, shadowed_tabs=(0,))
+
+    assert SC4NoteBook._find_tab(nb, override) == 1
+    assert SC4NoteBook._find_tab(nb, shadowed) == 0
+
+
+def test_a_shadowed_t21_tab_does_not_save(monkeypatch):
+    shown = []
+    monkeypatch.setattr(App.wx, "MessageBox", lambda *a: shown.append(a))
+    page = SimpleNamespace(is_shadowed_copy=True, exemplar=None)
+
+    App.NoteBookPanel.OnSaveTab(page, None)
+
+    assert shown and shown[0][0] == App.LEXT21ShadowedReadOnlyMsg

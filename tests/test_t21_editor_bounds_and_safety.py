@@ -100,6 +100,7 @@ def test_t21_read_only_state_uses_the_install_folder(tmp_path):
     def read_only(path):
         entry = SimpleNamespace(fileName=str(path), bStandard=False)
         editor = SimpleNamespace(exemplar=SimpleNamespace(entry=entry), virtualDAT=vdat, descPage=page)
+        editor._own_page = lambda: None
         return LotEditorWin._t21_is_read_only(editor)
 
     assert read_only(maxis_dir / "SimCity_1.dat")

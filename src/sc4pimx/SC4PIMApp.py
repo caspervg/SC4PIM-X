@@ -3240,6 +3240,8 @@ class NoteBookPanel(wx.Panel):
         self.exemplar = descriptor.exemplar
         self.virtual_dat = virtual_dat
         self.lotEditorWin = None
+        # A shadowed T21 is read-only: a save of its file keeps only the entries that the game uses.
+        self.is_shadowed_copy = bool(getattr(descriptor, 'is_shadowed', False))
         self.RebuildViewer()
         self.bClose = wx.Button(self, -1, propertyPageClose)
         set_button_icon(self.bClose, "x")
@@ -3370,6 +3372,7 @@ class NoteBookPanel(wx.Panel):
         self.listProperties.DeleteAllItems()
         self.descriptor = descriptor
         self.exemplar = descriptor.exemplar
+        self.is_shadowed_copy = bool(getattr(descriptor, 'is_shadowed', False))
         self.FillTheList()
 
     def FillTheList(self):
@@ -3878,6 +3881,9 @@ class NoteBookPanel(wx.Panel):
         return True
 
     def OnSaveTab(self, event):
+        if self.is_shadowed_copy:
+            wx.MessageBox(LEXT21ShadowedReadOnlyMsg, LEXT21ShadowedReadOnlyTitle, wx.OK | wx.ICON_INFORMATION, self)
+            return
         filename = self.exemplar.entry.fileName
         if is_protected_archive(filename, self._maxis_folder()):
             msg = LEXT21ReadOnlyBaseMsg if self.exemplar.IsT21() else (legacyFileErrorMsg % filename)
@@ -5073,7 +5079,7 @@ class NoteBookPanel(wx.Panel):
             return
         from .T21PropertiesDlg import T21PropertiesDialog
 
-        read_only = is_base_game_entry(self.exemplar.entry, self._maxis_folder())
+        read_only = self.is_shadowed_copy or is_base_game_entry(self.exemplar.entry, self._maxis_folder())
         dlg = T21PropertiesDialog(self, self.exemplar, self.virtual_dat, read_only=read_only)
         try:
             if dlg.ShowModal() == wx.ID_OK and not read_only:
@@ -6048,11 +6054,11 @@ class SC4NoteBook(wx.Notebook):
             self.parent.viewer.s3d_mesh.free_3d(self.parent.viewer.s3d_textures_holder)
             self.parent.viewer.s3d_mesh = None
             self.parent.viewer.refresh(False)
-        for i, desc in enumerate(self.descriptors):
-            if descriptor.exemplar.entry.tgi == desc.exemplar.entry.tgi:
-                self.ChangeSelection(i)
-                self.RestorePage(i)
-                return
+        i = self._find_tab(descriptor)
+        if i is not None:
+            self.ChangeSelection(i)
+            self.RestorePage(i)
+            return
 
         self.Freeze()
         self.descriptors[self.currentPage] = descriptor
@@ -6076,7 +6082,7 @@ class SC4NoteBook(wx.Notebook):
             return False
         title = decode_unicode_escape(str(descriptor.name))
         for index, existing in enumerate(self.descriptors):
-            if existing.exemplar.entry.tgi != tgi:
+            if existing.exemplar.entry.tgi != tgi or self.GetPage(index).is_shadowed_copy:
                 continue
             if existing is descriptor:
                 self.SetPageText(index, title)
@@ -6094,6 +6100,20 @@ class SC4NoteBook(wx.Notebook):
             self.SetPageText(index, title)
             return True
         return False
+
+    def _find_tab(self, descriptor):
+        """Index of the tab that shows *descriptor*, or None.
+        A shadowed T21 and the T21 that replaces it have the same TGI, but each has its own tab."""
+        entry = descriptor.exemplar.entry
+        for i, desc in enumerate(self.descriptors):
+            if desc.exemplar.entry is entry:
+                return i
+        if getattr(descriptor, 'is_shadowed', False):
+            return None
+        for i, desc in enumerate(self.descriptors):
+            if desc.exemplar.entry.tgi == entry.tgi and not self.GetPage(i).is_shadowed_copy:
+                return i
+        return None
 
     def open_t21_editor(self, descriptor, virtualDAT):
         """Show *descriptor* in a tab and open the T21 Editor of that tab. Returns the editor."""
@@ -6132,16 +6152,16 @@ class SC4NoteBook(wx.Notebook):
             self.parent.viewer.s3d_mesh.free_3d(self.parent.viewer.s3d_textures_holder)
             self.parent.viewer.s3d_mesh = None
             self.parent.viewer.refresh(False)
-        for i, desc in enumerate(self.descriptors):
-            if descriptor.exemplar.entry.tgi == desc.exemplar.entry.tgi:
-                self.RefreshOpenDescriptor(descriptor, virtualDAT)
-                # Keep the visible title synchronized even when the tab was
-                # already refreshed earlier in the override commit path.
-                self.SetPageText(i, decode_unicode_escape(str(descriptor.name)))
-                self.ChangeSelection(i)
-                self.RestorePage(i)
-                self.SetPageImage(i, img)
-                return self.GetPage(i)
+        i = self._find_tab(descriptor)
+        if i is not None:
+            self.RefreshOpenDescriptor(descriptor, virtualDAT)
+            # Keep the visible title synchronized even when the tab was
+            # already refreshed earlier in the override commit path.
+            self.SetPageText(i, decode_unicode_escape(str(descriptor.name)))
+            self.ChangeSelection(i)
+            self.RestorePage(i)
+            self.SetPageImage(i, img)
+            return self.GetPage(i)
 
         self.Freeze()
         page = NoteBookPanel(self, descriptor, virtualDAT)
