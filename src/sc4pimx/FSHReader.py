@@ -6,7 +6,7 @@ Based on the C++ implementation in FSHReader.cpp.
 
 import struct
 from dataclasses import dataclass
-from typing import List, NamedTuple, Tuple
+from typing import List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -75,6 +75,23 @@ class FSHReader:
     CODE_DXT1 = 0x60
     CODE_DXT3 = 0x61
     CODE_DXT5 = 0x62
+
+    @staticmethod
+    def first_width(buffer: bytes) -> Optional[int]:
+        """Width of the first bitmap, read from the headers only, or None.
+
+        *buffer* may be QFS compressed; only its head is decoded.
+        """
+        try:
+            if QFS.is_qfs_compressed(buffer):
+                # The first bitmap header follows the directory.
+                head = QFS.decode_head(buffer, 24)
+                buffer = QFS.decode_head(buffer, struct.unpack_from("<I", head, 20)[0] + 8)
+            if not buffer or buffer[:4] != b"SHPI":
+                return None
+            return struct.unpack_from("<H", buffer, struct.unpack_from("<I", buffer, 20)[0] + 4)[0]
+        except (struct.error, TypeError):
+            return None
 
     @staticmethod
     def parse(buffer: bytes) -> Record:

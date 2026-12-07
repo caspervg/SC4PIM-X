@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Tuple
 
 from PIL import Image, ImageDraw
 
-from . import QFS
+from .FSHReader import FSHReader
 from .LotTextures import ZOOM_LEVELS, LotTexture, decode_zoom, load_texture, zoom_image
 from .SC4Constants import EXEMPLAR_TYPE, FSH_TYPE, NETWORK_FSH_GROUP, RKT4
 from .SC4Constants import NETWORK_S3D_GROUP as NETWORK_S3D_GROUP
@@ -108,22 +108,8 @@ def _fsh_widths(entries) -> Dict[int, Optional[int]]:
             fh = None
         try:
             for entry in sorted(group, key=lambda e: e.initialFileLocation):
-                width = None
-                try:
-                    if fh is None or (entry.rawContent is not None and entry.content is not None):
-                        data = snapshot_entry_content(entry)
-                    else:
-                        fh.seek(entry.initialFileLocation)
-                        data = fh.read(entry.filesize)
-                        if data[4:6] == b"\x10\xfb":
-                            # The first bitmap header follows the directory. Decode only up to its width.
-                            head = QFS.decode_head(data[4:], 24)
-                            data = QFS.decode_head(data[4:], struct.unpack_from("<I", head, 20)[0] + 8)
-                    if data and data[:4] == b"SHPI":
-                        width = struct.unpack_from("<H", data, struct.unpack_from("<I", data, 20)[0] + 4)[0]
-                except (struct.error, TypeError, OSError):
-                    pass
-                widths[entry.tgi[2]] = width
+                data = snapshot_entry_content(entry, fh, keep_qfs=True)
+                widths[entry.tgi[2]] = FSHReader.first_width(data) if data else None
         finally:
             if fh is not None:
                 fh.close()

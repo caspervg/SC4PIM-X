@@ -262,3 +262,18 @@ def test_rkt4_warning_looks_for_the_rkt4xm_model():
     # 0x27812825 is RKT5, not RKT4xm: a prop with RKT4 and RKT5 still lacks the flipped model.
     assert t.LEXT21Rkt4FlipWarning in summary({RKT4, RKT5})
     assert t.LEXT21Rkt4FlipWarning not in summary({RKT4, RKT4XM})
+
+
+def test_fsh_widths_decodes_only_the_head_of_a_compressed_entry(tmp_path):
+    from sc4pimx import QFS
+    from sc4pimx.NetworkTileResolver import _fsh_widths
+
+    body = b"SHPI" + struct.pack("<I", 40) + b"\x01\x00\x00\x00G264" + b"bmp " + struct.pack("<I", 24) + \
+        b"\x60\x00\x00\x00" + struct.pack("<HH", 64, 64) + bytes(4096)
+    stream = QFS.encode(body)
+    raw = struct.pack("<I", len(stream) + 4) + stream
+    path = tmp_path / "tiles.dat"
+    path.write_bytes(b"pad!" + raw)
+    entry = SC4Entry(struct.pack("IIIII", FSH_TYPE, NETWORK_FSH_GROUP, 0x5000, 4, len(raw)), 0, str(path))
+
+    assert _fsh_widths([entry]) == {0x5000: 64}

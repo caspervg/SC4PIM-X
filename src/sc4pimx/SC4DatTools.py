@@ -78,13 +78,17 @@ generic_saveValue = 3
 COMPRESSED_SIG = 64272
 translationTable = bytes([35] * 32 + list(range(32, 128)) + [35] * 128)
 
-def snapshot_entry_content(entry):
+def snapshot_entry_content(entry, fh=None, keep_qfs=False):
     """Read and decompress an entry's bytes without mutating the entry.
 
     Safe to call from worker threads. Entry objects are shared across the app and
     ``read_file`` caches content on the entry, so instead we read straight
     from the backing file with a private handle — no shared state, so any
     number of decode jobs can snapshot concurrently.
+
+    *fh* is an open handle of the entry's file, so that many entries need one open.
+    With *keep_qfs*, a compressed entry stays a QFS stream, so the caller can decode
+    only its head.
     """
     if entry is None:
         return None
@@ -92,11 +96,13 @@ def snapshot_entry_content(entry):
         if entry.rawContent is not None and entry.content is not None:
             # In-memory entry (e.g. freshly written); already decompressed.
             return bytes(entry.content)
-        with open(entry.fileName, 'rb') as fh:
-            fh.seek(entry.initialFileLocation)
-            raw = fh.read(entry.filesize)
+        if fh is None:
+            with open(entry.fileName, 'rb') as own:
+                return snapshot_entry_content(entry, own, keep_qfs)
+        fh.seek(entry.initialFileLocation)
+        raw = fh.read(entry.filesize)
         if len(raw) >= 8 and struct.unpack('H', raw[4:6])[0] == COMPRESSED_SIG:
-            return QFS.decode(raw[4:])
+            return raw[4:] if keep_qfs else QFS.decode(raw[4:])
         return raw
     except Exception:
         return None
