@@ -1755,6 +1755,14 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             return bool(getattr(self, "visibleLayers3D", self._default_visible_layers()).get(key, True))
         return bool(getattr(self, "visibleLayers2D", self._default_visible_layers()).get(key, True))
 
+    def _sc4paths_visible(self, view):
+        return bool(self.modeDisplay & MODE_TE_ONLY) and self._is_layer_visible(view, LAYER_SC4PATHS)
+
+    def _lot_objects_visible(self, view, kind):
+        """True if the props (kind 1) or the flora (kind 4) show in *view*. The display mode applies in 2D only."""
+        mode, layer = (MODE_FLORA_ONLY, LAYER_FLORA) if kind == 4 else (MODE_PROP_ONLY, LAYER_PROPS)
+        return (view == "3d" or bool(self.modeDisplay & mode)) and self._is_layer_visible(view, layer)
+
     def SaveEditorState(self):
         try:
             save_lot_editor(self._editor_state())
@@ -5861,7 +5869,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                         self.quadHighs = [[minx, miny, maxx, maxy]]
                 draw_transit_overlay(self, texData, self.modeEdit == MODE_EDIT_TRANSIT, rot2D, scaling)
 
-        if self.modeDisplay & MODE_TE_ONLY and self._is_layer_visible("2d", LAYER_SC4PATHS):
+        if self._sc4paths_visible("2d"):
             for texData in self.te:
                 draw_sc4path_overlay_2d(self, texData, self.modeEdit == MODE_EDIT_TRANSIT)
 
@@ -5936,7 +5944,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                         "%.02f" % ToCoord(self.building[4]),
                         rot2D,
                     )
-        if self.modeDisplay & MODE_PROP_ONLY and self._is_layer_visible("2d", LAYER_PROPS):
+        if self._lot_objects_visible("2d", 1):
             selected_ids = set(self.selected)
             markers = []
             labels = []
@@ -5969,7 +5977,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             for label_x, label_y, label_text in labels:
                 self._draw_text(label_x, label_y, label_text, rot2D)
 
-        if self.modeDisplay & MODE_FLORA_ONLY and self._is_layer_visible("2d", LAYER_FLORA):
+        if self._lot_objects_visible("2d", 4):
             selected_ids = set(self.selected)
             markers = []
             labels = []
@@ -6651,7 +6659,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                         cast(self.building, self.buildingViewer[self.currentBuilding])
                 except IndexError:
                     pass
-            if self._is_layer_visible("3d", LAYER_PROPS):
+            if self._lot_objects_visible("3d", 1):
                 for prop, propViewer in zip(self.props, self.propViewers):
                     if propViewer is None or propViewer.viewingData == []:
                         continue
@@ -6660,7 +6668,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     if not self._viewer_casts_shadow(propViewer):
                         continue
                     cast(prop, propViewer)
-            if self._is_layer_visible("3d", LAYER_FLORA):
+            if self._lot_objects_visible("3d", 4):
                 for flora, floraViewer in zip(self.floras, self.floraViewers):
                     if floraViewer is None or floraViewer.viewingData == []:
                         continue
@@ -6863,7 +6871,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 z = ToCoord(rv[5]) - half_y
                 transparent_atcs.append((_atc_anchor_depth(scene_mvp, x, y, z), rv, viewer))
 
-            if self._is_layer_visible("3d", LAYER_PROPS):
+            if self._lot_objects_visible("3d", 1):
                 for prop, propViewer in zip(self.props, self.propViewers):
                     if not self._viewer_is_temporally_active(propViewer):
                         continue
@@ -6892,7 +6900,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                             anchor=(offsetX, origin_y, offsetZ),
                         )
 
-            if self._is_layer_visible("3d", LAYER_FLORA):
+            if self._lot_objects_visible("3d", 4):
                 for prop, propViewer in zip(self.floras, self.floraViewers):
                     if not self._viewer_is_temporally_active(propViewer):
                         continue
@@ -6939,13 +6947,12 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         finally:
             self._frame_sc4model_cache = None
 
-        if self.is_t21:
-            glClear(GL_DEPTH_BUFFER_BIT)
-            self._t21_draw_paths_3d()
-        elif self.modeDisplay & MODE_TE_ONLY and self._is_layer_visible("3d", LAYER_SC4PATHS):
+        if self._sc4paths_visible("3d"):
             # Final overlay pass: keep the rendered scene, but discard its
             # depth so SC4Path lines remain readable over models and props.
             glClear(GL_DEPTH_BUFFER_BIT)
+            if self.is_t21:
+                self._t21_draw_paths_3d()
             for texData in self.te:
                 draw_sc4path_overlay_3d(self, texData, self.modeEdit == MODE_EDIT_TRANSIT)
 

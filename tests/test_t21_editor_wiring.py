@@ -356,3 +356,21 @@ def test_a_pattern_or_variation_change_loads_only_new_tile_textures(monkeypatch)
 
     assert loads == [(0x4B00, 0), (0x4B00, 1)]
     assert ed._t21_tex_key == ("t21_fsh", 0x4B00, 0)
+
+
+def test_the_neighbour_props_follow_the_layer_toggles():
+    from sc4pimx.SC4LotPreview import LAYER_FLORA, MODE_DISPLAY_FULL, MODE_PROP_ONLY, LotEditorWin
+
+    prop, flora = [1] + [0] * 12, [4] + [0] * 12
+    ed = SimpleNamespace(modeDisplay=MODE_DISPLAY_FULL, visibleLayers2D={}, visibleLayers3D={LAYER_FLORA: False},
+                         props=[prop], floras=[flora], propViewers=["p"], floraViewers=["f"],
+                         _default_visible_layers=dict)
+    for name in ("_is_layer_visible", "_lot_objects_visible"):
+        setattr(ed, name, getattr(LotEditorWin, name).__get__(ed))
+    neighbour = SimpleNamespace(live=False, props=[(prop, "p"), (flora, "f")])
+    live = SimpleNamespace(live=True, props=None)
+
+    assert LotEditorWin._t21_sim_objects(ed, neighbour, "3d") == [(prop, "p")]
+    assert LotEditorWin._t21_sim_objects(ed, live, "2d") == [(prop, "p"), (flora, "f")]
+    ed.modeDisplay &= ~MODE_PROP_ONLY
+    assert LotEditorWin._t21_sim_objects(ed, neighbour, "2d") == [(flora, "f")]

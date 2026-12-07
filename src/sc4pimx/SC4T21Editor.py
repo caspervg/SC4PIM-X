@@ -583,10 +583,13 @@ class T21EditorMixin:
         tex = under_texture_for(result.zone, result.wealth, rail_only)
         return self._t21_fsh_key(tex, 0) if tex else None
 
-    def _t21_sim_objects(self, c):
+    def _t21_sim_objects(self, c, view):
+        """(row, viewer) of the lot objects of sim cell *c* that the layers of *view* show."""
         if c.live:
-            return zip(list(self.props) + list(self.floras), list(self.propViewers) + list(self.floraViewers))
-        return c.props or ()
+            objects = zip(list(self.props) + list(self.floras), list(self.propViewers) + list(self.floraViewers))
+        else:
+            objects = c.props or ()
+        return [(rec, viewer) for rec, viewer in objects if self._lot_objects_visible(view, rec[0])]
 
     def _t21_sim_place(self, c, rec):
         """(row, x, z, orientation, bbox) of a lot object of sim cell *c*, in the edited tile's frame."""
@@ -957,7 +960,7 @@ class T21EditorMixin:
             primitives.lines(((ox, oy, 0), (ox + 16, oy, 0), (ox + 16, oy + 16, 0), (ox, oy + 16, 0)), mvp,
                              color=border, loop=True)
 
-        tex_data = self._t21_path_tex_data()
+        tex_data = self._t21_path_tex_data() if self._sc4paths_visible("2d") else None
         if tex_data is not None:
             try:
                 draw_sc4path_overlay_2d(self, tex_data, False)
@@ -968,7 +971,7 @@ class T21EditorMixin:
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         for c in self._t21_sim_cells:
             colour = OBJECT_THIS_T21 if c.live else OBJECT_OTHER_T21
-            for rec, _viewer in self._t21_sim_objects(c):
+            for rec, _viewer in self._t21_sim_objects(c, "2d"):
                 x0, y0, x1, y1 = self._t21_sim_place(c, rec)[4]
                 x0, x1 = x0 - self.lotSizeXOffset, x1 - self.lotSizeXOffset
                 y0, y1 = y0 - self.lotSizeYOffset, y1 - self.lotSizeYOffset
@@ -1036,7 +1039,7 @@ class T21EditorMixin:
     ):
         """Submit the props of the T21s the simulator placed around the edited tile."""
         for c in self._t21_sim_cells:
-            for rec, viewer in self._t21_sim_objects(c):
+            for rec, viewer in self._t21_sim_objects(c, "3d"):
                 if viewer is None or not viewer.viewingData or viewer.viewingData[0].__class__ == ATC:
                     continue
                 if c.live and not self._viewer_is_temporally_active(viewer):

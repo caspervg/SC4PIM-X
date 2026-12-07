@@ -546,6 +546,8 @@ def test_shadow_pass_builds_one_stencil_union_then_composites_once(monkeypatch):
         def DrawCityContextShadows(self, _flatten):
             calls.append(("context", ()))
 
+        _lot_objects_visible = preview.LotEditorWin._lot_objects_visible
+
         def _is_layer_visible(self, _view, _layer):
             return False
 
