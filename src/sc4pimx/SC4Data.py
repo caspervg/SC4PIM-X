@@ -19,6 +19,7 @@ from . import FSHConverter
 from .LotTextures import PREVIEW_ZOOM, clear_lot_texture_cache, lot_texture_is_overlay
 from .paths import asset_path, image_db_path
 from .S3DReader import S3D
+from .SC4Constants import RKT0, RKT1, RKT2, RKT3, RKT4, RKT5, S3D_TYPE
 from .SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST, ToTile
 from .SC4DatTools import *
 from .textutil import encode_sc4_text, parse_sc4_xml
@@ -720,10 +721,8 @@ class PropDesc(object):
         return
 
 
-RKT0, RKT1, RKT2, RKT3, RKT4, RKT5 = range(0x27812820, 0x27812826)
 FULL_GEOMETRY_PROP = 0xE83A081D
 ZOOM_MASK_PROP = 0x0ABFC024
-S3D_TYPE = 0x5AD0E817
 ATC_TYPE = 698733036
 # our per-zoom mesh order -> the game's RKT1 view slot (IID + slot * 0x10)
 _VIEW_SLOTS = (0, 3, 2, 1)
@@ -936,7 +935,7 @@ class SC4ModelMesh():
         self.GID = GID
         self.IID = IID
         self.virtualDAT = virtualDAT
-        self.mainMesh = S3D(virtualDAT.getEntry(1523640343, GID, IID + 0))
+        self.mainMesh = S3D(virtualDAT.getEntry(S3D_TYPE, GID, IID + 0))
         self.is_valid = True
         self.descName = self.name
         if self.mainMesh.entry is None:

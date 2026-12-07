@@ -12,13 +12,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
+from .SC4Constants import LTEXT_TYPE
 from .textutil import decode_sc4_text
 
 RUL_TYPE = 0x0A5BCF4B
 RUL_GROUP = 0xAA5BCF57
 RUL0_IID = 0x10000000
 RUL1_IID = 0x10000001
-LTEXT_TYPE = 0x2026960B
 PIECE_NAME_GROUP = 0x2A592FD1
 
 NETWORKS = (

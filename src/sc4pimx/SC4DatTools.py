@@ -14,6 +14,7 @@ import time
 import wx
 
 from . import QFS
+from .SC4Constants import T21_EXEMPLAR_KIND
 from .translation import compactingMegaPackMsg, genDirectoryMsg
 
 logger = logging.getLogger(__name__)
@@ -130,7 +131,6 @@ def hex2str(v, size=32, upper=False):
 # parent/order/name props to build the submenu tree, and there are only ever a
 # handful of them. 0x21 (Type 21 / Network Lot) is parsed for T21Desc metadata
 # extraction (with heavy Prop trees released immediately after indexing).
-T21_EXEMPLAR_KIND = 0x21
 PARSED_EXEMPLAR_KINDS = (30, 2, 17, 15, 16, T21_EXEMPLAR_KIND, 0x28)
 SUBMENU_BUTTON_KIND = 0x28
 

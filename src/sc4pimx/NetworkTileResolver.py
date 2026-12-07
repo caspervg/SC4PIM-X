@@ -18,17 +18,15 @@ from typing import Dict, List, Optional, Tuple
 from PIL import Image, ImageDraw
 
 from . import QFS, FSHConverter
+from .SC4Constants import EXEMPLAR_TYPE, FSH_TYPE, NETWORK_FSH_GROUP
+from .SC4Constants import NETWORK_S3D_GROUP as NETWORK_S3D_GROUP
+from .SC4Constants import S3D_TYPE as S3D_TYPE
 from .SC4Data import RKT4, first_rkt
 from .SC4DatTools import SC4Entry, SC4Exemplar, snapshot_entry_content
 from .SC4PathReader import SC4PATH_GIDS, SC4PATH_TYPE, SC4PathParseError, parse_sc4path
 
 logger = logging.getLogger(__name__)
 
-FSH_TYPE = 0x7AB50E44
-NETWORK_FSH_GROUP = 0x1ABE787D
-S3D_TYPE = 0x5AD0E817
-NETWORK_S3D_GROUP = 0xBADB57F1
-EXEMPLAR_TYPE = 0x6534284A
 NETWORK_TILE_EXEMPLAR_GROUP = 0xA8434037
 RAIL_TILE_EXEMPLAR_GROUP = 0xE8347989
 # Each network has its own group for tile exemplars. NAM puts the RHW tiles in the Dirtroad group.

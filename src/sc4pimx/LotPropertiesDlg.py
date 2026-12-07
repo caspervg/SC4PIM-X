@@ -8,6 +8,7 @@ import wx
 from PIL import Image
 
 from .SC4CityContext import ROAD_FLAG_EDGES, road_edges_from_flags
+from .SC4Constants import EXEMPLAR_TYPE as _EXEMPLAR_TYPE
 from .SC4Data import CreateAPropFromString
 from .SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST
 from .SC4DatTools import CreateAProp, Prop, SC4Exemplar
@@ -47,7 +48,6 @@ _RETAINING_WALL_TEXTURE_GROUP = 0x891B0E1A
 _RETAINING_WALL_TEXTURES_PROP = 0x295961F2
 
 _THUMB_SIZE = 64
-_EXEMPLAR_TYPE = 0x6534284A
 # Empirically confirmed against the base game's SimCity_1.dat (not
 # documented anywhere): Maxis's foundation/retaining-wall "system"
 # exemplars all live under this one group.

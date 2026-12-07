@@ -49,6 +49,9 @@ from .SC4DataFunctions import (
     LOT_CONFIG_PROPERTY_LAST as _LOT_CONFIG_PROPERTY_LAST,
 )
 from .SC4LotPreview import *
+from .SC4Constants import EXEMPLAR_TYPE
+from .SC4Constants import EXEMPLAR_TYPE as _BUILDING_EXEMPLAR_TYPE
+from .SC4Constants import LTEXT_TYPE as _LTEXT_TYPE
 from .SC4MenuScanner import EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP, invalidate_menu_cache
 from .SC4T21Data import (
     EXEMPLAR_TYPE_T21,
@@ -98,14 +101,12 @@ _PLOP_LOT_AIRPORT_CATEGORY = 0x0C8FBD1C
 _PLOP_LOT_MUNICIPAL_AIRPORT_CATEGORY = 0x0C8FBD30
 _GROWABLE_LOT_AGRICULTURAL_FIELD_CATEGORY = 0x2CAA4E2A
 _GROWABLE_LOT_RCI_CATEGORY = 0xAC8FBB73
-_BUILDING_EXEMPLAR_TYPE = 0x6534284A
 # Safety cap on animated-prop GIF length (frames). Vanilla ATCs sit well under
 # this; the cap just bounds file size/time for a pathological frame count.
 _ATC_GIF_MAX_FRAMES = 120
 _LOT_CONFIG_BUILDING_TYPE = 0
 _LOT_CONFIG_TRANSIT_SWITCH_TYPE = 7
 _LOT_EXEMPLAR_GROUP = 0xA8FBD372
-_LTEXT_TYPE = 0x2026960B
 _PIM_RESOURCE_GROUP = 0x6A386D26
 _PNG_ICON_TYPE = 0x856DDBAC
 _COHORT_TYPE = 0x05342861
@@ -2657,7 +2658,7 @@ class MyTreeCtrl(wx.TreeCtrl):
         # Index base-game Maxis T21s (canonical group 0x89AC5643) compactly so
         # the unified T21 browser can display and clone them as safe overrides
         # without parsing unrelated SimCity_1..5.dat exemplars.
-        if is_standard and entry.tgi[0] == 1697917002 and entry.tgi[1] == T21_GROUP_ID:
+        if is_standard and entry.tgi[0] == EXEMPLAR_TYPE and entry.tgi[1] == T21_GROUP_ID:
             if 'exemplar' not in entry.__dict__:
                 try:
                     entry.read_file(None, True, True)
@@ -2686,7 +2687,7 @@ class MyTreeCtrl(wx.TreeCtrl):
                 entry.exemplar.free()
                 del entry.exemplar
             return
-        if not is_standard and entry.tgi[0] == 1697917002:
+        if not is_standard and entry.tgi[0] == EXEMPLAR_TYPE:
             if 'exemplar' not in entry.__dict__:
                 try:
                     entry.read_file(None, True, True)

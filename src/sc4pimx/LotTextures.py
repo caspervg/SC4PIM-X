@@ -19,9 +19,9 @@ import threading
 from typing import Dict, List, NamedTuple, Optional
 
 from . import FSHConverter
+from .SC4Constants import FSH_TYPE as LOT_TEXTURE_TYPE
 from .SC4DatTools import snapshot_entry_content
 
-LOT_TEXTURE_TYPE = 0x7AB50E44
 LOT_TEXTURE_GROUP = 0x0986135E
 ZOOM_LEVELS = 5
 # Zoom level whose image represents the texture in the asset picker and the

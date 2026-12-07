@@ -16,6 +16,15 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+from .SC4Constants import EXEMPLAR_TYPE as EXEMPLAR_TYPE_ID
+from .SC4Constants import (
+    PROP_EXEMPLAR_ID,
+    PROP_EXEMPLAR_NAME,
+    PROP_EXEMPLAR_TYPE,
+    T21_EXEMPLAR_KIND,
+    T21_GROUP_ID,
+)
+from .SC4Constants import T21_CATEGORY_ID as T21_CATEGORY_ID
 from .SC4DataFunctions import (
     LOT_CONFIG_PROPERTY_FIRST,
     LOT_CONFIG_PROPERTY_LAST,
@@ -23,7 +32,6 @@ from .SC4DataFunctions import (
     ToUnsigned,
 )
 from .SC4DatTools import (
-    T21_EXEMPLAR_KIND,
     CreateAProp,
     DatFile,
     SC4Entry,
@@ -33,16 +41,9 @@ from .SC4DatTools import (
 
 logger = logging.getLogger(__name__)
 
-# TGI & Category constants
-EXEMPLAR_TYPE_ID = 0x6534284A  # 1697917002
-EXEMPLAR_TYPE_T21 = T21_EXEMPLAR_KIND  # 0x21 (33)
-T21_GROUP_ID = 0x89AC5643
-T21_CATEGORY_ID = 0x7A21C001
+EXEMPLAR_TYPE_T21 = T21_EXEMPLAR_KIND
 
 # T21 Property IDs
-PROP_EXEMPLAR_TYPE = 0x00000010
-PROP_EXEMPLAR_NAME = 0x00000020
-PROP_EXEMPLAR_ID = 0x00000021
 PROP_LOT_CONFIG_VERSION = 0x88EDC789
 PROP_NETWORK_TILE_ID = 0xC9A5A1BE
 PROP_PATTERN = 0x49D55951
@@ -55,9 +56,6 @@ PROP_MIN_SLOPE = 0x699B08A4
 PROP_MAX_SLOPE = 0xE99B068C
 PROP_NET_MIN_SLOPE = 0xAA120972
 PROP_NET_MAX_SLOPE = 0xAA120973
-PROP_RKT0 = 0x27812820
-PROP_RKT4 = 0x27812824
-PROP_RKT4XM = 0x27812825
 
 # kPropertyID_FlipsAllowed (0xCC3E4755) values:
 #   0 = Any tile (both flipped & unflipped)
