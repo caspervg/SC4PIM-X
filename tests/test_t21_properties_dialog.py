@@ -138,3 +138,45 @@ def test_each_copy_kind_has_its_own_default_file(tmp_path):
     }
     # A base-game source: the copy goes in the Plugins folder.
     assert copy_default_path(COPY_NEW, "Lamps", src, True, "P") == os.path.join("P", "Lamps.dat")
+
+
+_APP = None
+
+
+def _copy_dialog(modes, **kw):
+    import wx
+
+    from sc4pimx.SC4PIMApp import _safe_conversion_file_stem
+    from sc4pimx.T21ManagerDlg import CopyT21Dlg
+
+    global _APP
+    _APP = wx.App.Get() or wx.App(False)
+    args = dict(name="T21 0x00004B00", src_path="", src_protected=False, plugins_dir="P",
+                stem_of=_safe_conversion_file_stem, suggested_iid=7, iid_in_use=lambda iid: False,
+                is_protected=lambda path: False, modes=modes)
+    args.update(kw)
+    return CopyT21Dlg(None, **args)
+
+
+def test_the_default_file_of_a_new_t21_follows_its_name():
+    import os
+
+    from sc4pimx.T21ManagerDlg import COPY_NEW
+
+    dlg = _copy_dialog((COPY_NEW,))
+    try:
+        assert dlg.file_picker.GetPath() == os.path.join("P", "T21 0x00004B00.dat")
+        dlg.name_ctrl.SetValue("Lamps")
+        assert dlg.file_picker.GetPath() == os.path.join("P", "Lamps.dat")
+    finally:
+        dlg.Destroy()
+
+
+def test_a_copy_goes_only_in_a_file_that_the_game_loads():
+    from sc4pimx.T21ManagerDlg import COPY_NEW, copy_path_problem
+
+    never = lambda path: False  # noqa: E731
+    assert copy_path_problem(COPY_NEW, "P/Lamps", "", never) == translation.LEXT21CopyNotGameFile
+    assert copy_path_problem(COPY_NEW, "P/Lamps.txt", "", never) == translation.LEXT21CopyNotGameFile
+    assert copy_path_problem(COPY_NEW, "P/Lamps.DAT", "", never) is None
+    assert copy_path_problem(COPY_NEW, "P/Lamps.SC4Lot", "", never) is None

@@ -321,10 +321,16 @@ def copy_default_path(mode: str, stem: str, src_path: str, src_protected: bool, 
     return os.path.join(folder or "", name)
 
 
+# The game ignores files with other extensions.
+GAME_FILE_EXTENSIONS = (".dat", ".sc4desc", ".sc4lot", ".sc4model")
+
+
 def copy_path_problem(mode: str, path: str, src_path: str, is_protected: Callable[[str], bool]) -> Optional[str]:
     """Why *path* cannot take the copy, or None."""
     if not path.strip():
         return LEXT21CopyNoFile
+    if os.path.splitext(path)[1].lower() not in GAME_FILE_EXTENSIONS:
+        return LEXT21CopyNotGameFile
     if is_protected(path):
         return LEXT21CopyProtectedFile
     same = src_path and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(src_path))
@@ -337,14 +343,14 @@ class CopyT21Dlg(wx.Dialog):
     """Copy a T21: an override with the same ID, a new T21 with a new ID, or an empty override."""
 
     def __init__(self, parent, *, name: str, src_path: str, src_protected: bool, plugins_dir: str,
-                 stem: str, suggested_iid: int, iid_in_use: Callable[[int], bool],
+                 stem_of: Callable[[str], str], suggested_iid: int, iid_in_use: Callable[[int], bool],
                  is_protected: Callable[[str], bool], modes=(COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE)):
         title = LEXT21NewTitle if COPY_NEW in modes else LEXT21CopyTitle % name
         super().__init__(parent, wx.ID_ANY, title, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self._src_path = src_path
         self._src_protected = src_protected
         self._plugins_dir = plugins_dir
-        self._stem = stem
+        self._stem_of = stem_of
         self._iid_in_use = iid_in_use
         self._is_protected = is_protected
         self._modes = list(modes)
@@ -382,6 +388,7 @@ class CopyT21Dlg(wx.Dialog):
         if COPY_NEW in self._modes:
             form.Add(wx.StaticText(self, label=LEXT21NameLabel), 0, wx.ALIGN_CENTER_VERTICAL)
             self.name_ctrl = wx.TextCtrl(self, value=name)
+            self.name_ctrl.Bind(wx.EVT_TEXT, lambda _e: self._set_default_path())
             form.Add(self.name_ctrl, 1, wx.EXPAND)
         form.Add(wx.StaticText(self, label=LEXT21CopyFile), 0, wx.ALIGN_CENTER_VERTICAL)
         self.file_picker = wx.FilePickerCtrl(
@@ -408,9 +415,16 @@ class CopyT21Dlg(wx.Dialog):
         self.mode = mode
         self._radios[mode].SetValue(True)
         self.iid_ctrl.Enable(mode in NEW_ID_MODES)
+        self._set_default_path()
+
+    def _typed_name(self) -> str:
+        return self.name_ctrl.GetValue().strip() if self.name_ctrl is not None else self.name
+
+    def _set_default_path(self) -> None:
         if not self._path_edited:
-            path = copy_default_path(mode, self._stem, self._src_path, self._src_protected, self._plugins_dir)
-            self.file_picker.SetPath(path)
+            stem = self._stem_of(self._typed_name())
+            self.file_picker.SetPath(copy_default_path(self.mode, stem, self._src_path, self._src_protected,
+                                                       self._plugins_dir))
         self._update_note()
 
     def _on_path_changed(self, _evt) -> None:
@@ -425,7 +439,7 @@ class CopyT21Dlg(wx.Dialog):
         path = self.file_picker.GetPath()
         problem = copy_path_problem(self.mode, path, self._src_path, self._is_protected)
         iid = None
-        name = self.name_ctrl.GetValue().strip() if self.name_ctrl is not None else self.name
+        name = self._typed_name()
         if problem is None and not name:
             problem = LEXT21NewNoName
         if problem is None and self.mode in NEW_ID_MODES:

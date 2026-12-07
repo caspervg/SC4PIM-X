@@ -667,7 +667,7 @@ def _ask_t21_copy(parent, virtual_dat, plugins_dir, *, name, src_path, gid, mode
         src_path=src_path,
         src_protected=bool(src_path) and is_protected_archive(src_path, maxis),
         plugins_dir=plugins_dir,
-        stem=_safe_conversion_file_stem(name),
+        stem_of=_safe_conversion_file_stem,
         suggested_iid=allocate_unique_t21_iid(virtual_dat, gid),
         iid_in_use=lambda iid: (EXEMPLAR_TYPE_ID, gid, iid) in tgis,
         is_protected=lambda path: is_protected_archive(path, maxis),
