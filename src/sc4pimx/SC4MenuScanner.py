@@ -31,7 +31,7 @@ from typing import Optional
 
 from .SC4Constants import EXEMPLAR_TYPE as BUILDING_EXEMPLAR_TYPE
 from .SC4Constants import PROP_EXEMPLAR_NAME, PROP_EXEMPLAR_TYPE
-from .textutil import decode_sc4_text
+from .textutil import read_ltext
 
 COHORT_TYPE = 0x05342861
 EXEMPLAR_PATCH_GROUP = 0xB03697D1
@@ -172,14 +172,9 @@ def invalidate_menu_cache(virtual_dat) -> None:
 def _resolve_name(virtual_dat, exemplar):
     key = exemplar.GetProp(PROP_USER_VISIBLE_NAME_KEY)
     if key and tuple(key) != (0, 0, 0):
-        entry = virtual_dat.getEntry(key[0], key[1], key[2])
-        if entry is not None:
-            try:
-                if entry.content is None:
-                    entry.read_file(None, True, True)
-                return decode_sc4_text(entry.content[4:])
-            except Exception:
-                pass
+        text = read_ltext(virtual_dat.getEntry(key[0], key[1], key[2]))
+        if text is not None:
+            return text
     name = exemplar.GetProp(PROP_EXEMPLAR_NAME)
     return name[0] if name else None
 

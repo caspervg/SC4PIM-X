@@ -65,3 +65,23 @@ def test_next_in_ring_cycles_and_wraps():
     assert R.next_in_ring(rul0, 0xBB14) == 0x1BB14
     assert R.next_in_ring(rul0, 0xBB64) == 0xBB14
     assert R.next_in_ring(rul0, 0x1234) is None
+
+
+def test_piece_name_is_the_first_text_line_and_survives_an_unreadable_ltext():
+    from types import SimpleNamespace
+
+    from sc4pimx.textutil import encode_sc4_text
+
+    def entry(text):
+        return SimpleNamespace(content=b"\x00\x00\x00\x10" + encode_sc4_text(text))
+
+    def broken_read(*_args):
+        raise OSError("file is gone")
+
+    entries = {1: entry("\n  Diagonal Road  \nUse it on a slope"), 2: SimpleNamespace(content=None, read_file=broken_read)}
+    vdat = SimpleNamespace(getEntry=lambda t, g, i: entries.get(i) if (t, g) == (R.LTEXT_TYPE, R.PIECE_NAME_GROUP) else None)
+
+    assert R.piece_name(vdat, R.Rule(1, place_query_id=1)) == "Diagonal Road"
+    assert R.piece_name(vdat, R.Rule(2, place_query_id=2)) == ""
+    assert R.piece_name(vdat, R.Rule(3, place_query_id=3)) == ""
+    assert R.piece_name(vdat, R.Rule(4)) == ""

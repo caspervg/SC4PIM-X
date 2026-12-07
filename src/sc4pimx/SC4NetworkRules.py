@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from .SC4Constants import LTEXT_TYPE
-from .textutil import decode_sc4_text
+from .textutil import read_ltext
 
 RUL_TYPE = 0x0A5BCF4B
 RUL_GROUP = 0xAA5BCF57
@@ -365,15 +365,12 @@ def rotated(rule: Rule, quarter_turns: int) -> Rule:
     return r
 
 
-def piece_name(virtual_dat, rule: Rule) -> Optional[str]:
-    """In-game name of a piece: the LTEXT of its PlaceQueryID."""
+def piece_name(virtual_dat, rule: Rule) -> str:
+    """In-game name of a piece: the first line of the LTEXT of its PlaceQueryID, or ""."""
     if rule.place_query_id is None:
-        return None
-    entry = virtual_dat.getEntry(LTEXT_TYPE, PIECE_NAME_GROUP, rule.place_query_id)
-    if entry is None:
-        return None
-    entry.read_file(None, True, True)
-    return decode_sc4_text(entry.content[4:])
+        return ""
+    lines = (read_ltext(virtual_dat.getEntry(LTEXT_TYPE, PIECE_NAME_GROUP, rule.place_query_id)) or "").strip()
+    return lines.splitlines()[0].strip() if lines else ""
 
 
 def next_in_ring(rul0: Rul0, rule_id: int) -> Optional[int]:
@@ -414,8 +411,7 @@ def load_tile_piece_names(virtual_dat) -> Dict[int, List[str]]:
         found: List[str] = []
         for rid in rids:
             if rid not in by_rule:
-                text = piece_name(virtual_dat, rul0.rules[rid]) or ""
-                by_rule[rid] = text.strip().splitlines()[0].strip() if text.strip() else ""
+                by_rule[rid] = piece_name(virtual_dat, rul0.rules[rid])
             if by_rule[rid] and by_rule[rid] not in found:
                 found.append(by_rule[rid])
         names[tid] = found

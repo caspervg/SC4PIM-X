@@ -5492,8 +5492,7 @@ class LotEditorWin(wx.Frame):
         for rid in ids:
             if rid not in self._t21_piece_labels:
                 rule = rul0.rules.get(rid) if rul0 else None
-                name = (rule and piece_name(self.virtualDAT, rule)) or ""
-                name = name.splitlines()[0].strip() if name.strip() else ""
+                name = piece_name(self.virtualDAT, rule) if rule else ""
                 self._t21_piece_labels[rid] = "%s (0x%X)" % (name, rid) if name else "0x%X" % rid
             out.append((rid, self._t21_piece_labels[rid]))
         return out

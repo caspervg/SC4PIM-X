@@ -76,7 +76,7 @@ from .SC4T21Labels import rules_summary as t21_rules_summary
 from .SC4T21Labels import status_label, wealth_label, zone_code
 from .settings import *
 from .TablerIcons import dialog_button, dialog_button_sizer, icon_bitmap, icon_button, set_button_icon
-from .textutil import decode_sc4_string_prop, decode_sc4_text, decode_unicode_escape, encode_sc4_text
+from .textutil import decode_sc4_string_prop, decode_sc4_text, decode_unicode_escape, encode_sc4_text, read_ltext
 from .translation import *
 from . import UITheme
 from .UITheme import alternating_list_colours, property_table_colours
@@ -3488,12 +3488,7 @@ class NoteBookPanel(wx.Panel):
 
                 for i, uvnk in enumerate(uvnks):
                     if uvnk:
-                        uvnk.read_file(None, True, True)
-                        try:
-                            txt = decode_sc4_text(uvnk.content[4:])
-                        except UnicodeDecodeError:
-                            txt = uvnk.content.decode('utf-8', errors='replace')
-
+                        txt = read_ltext(uvnk) or ''
                         idx = self.listProperties.InsertItem(self.listProperties.GetItemCount(),
                                                                    self.virtual_dat.properties[2319542937].Name)
                         self.listProperties.SetItem(idx, 4, txt)
@@ -3510,12 +3505,7 @@ class NoteBookPanel(wx.Panel):
 
                 for i, idk in enumerate(idks):
                     if idk:
-                        idk.read_file(None, True, True)
-                        try:
-                            txt = decode_sc4_text(idk.content[4:])
-                        except UnicodeDecodeError:
-                            txt = idk.content.decode('utf-8', errors='replace')
-
+                        txt = read_ltext(idk) or ''
                         idx = self.listProperties.InsertItem(self.listProperties.GetItemCount(),
                                                                    self.virtual_dat.properties[3393284789].Name)
                         self.listProperties.SetItem(idx, 4, txt)

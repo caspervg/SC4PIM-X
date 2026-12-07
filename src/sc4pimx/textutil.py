@@ -37,6 +37,18 @@ def decode_sc4_text(data: bytes) -> str:
         return data.decode("latin-1", errors="replace")
 
 
+def read_ltext(entry):
+    """Text of an LTEXT entry, or None when the entry is missing or cannot be read."""
+    if entry is None:
+        return None
+    try:
+        if getattr(entry, "content", None) is None:
+            entry.read_file(None, True, True)
+        return decode_sc4_text(entry.content[4:])
+    except Exception:
+        return None
+
+
 def encode_sc4_text(text: str) -> bytes:
     return text.encode("utf-16-le")
 
