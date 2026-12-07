@@ -69,7 +69,7 @@ from .SC4T21Data import (
 )
 from .SC4T21Labels import rules_summary as t21_rules_summary
 from .SC4T21Labels import status_label
-from .T21ListColumns import T21_RULE_COLUMNS, ColumnFilterMixin, t21_column_text, t21_scope_filter
+from .T21ListColumns import T21_RULE_COLUMNS, T21_SCOPES, ColumnFilterMixin, t21_column_text
 from .settings import *
 from .TablerIcons import dialog_button, dialog_button_sizer, icon_bitmap, icon_button, set_button_icon
 from .textutil import decode_sc4_string_prop, decode_sc4_text, decode_unicode_escape, encode_sc4_text, read_ltext
@@ -6407,16 +6407,7 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_COMBOBOX, self.EvtComboBoxState, self.cbStateChoice)
         self.SetModelStateChoices([])
         self.staticFileName = wx.StaticText(leftPanel, -1, '', style=wx.ST_ELLIPSIZE_MIDDLE)
-        self.t21ScopeChoice = wx.Choice(
-            rightUpPanel,
-            choices=[
-                LEXT21ScopeAll,
-                LEXT21ScopeBaseGame,
-                LEXT21ScopePlugins,
-                LEXT21ScopeOverrides,
-                LEXT21ScopeConflicts,
-            ],
-        )
+        self.t21ScopeChoice = wx.Choice(rightUpPanel, choices=[label for label, _test in T21_SCOPES])
         self.t21ScopeChoice.SetSelection(0)
         self.t21ScopeChoice.Bind(wx.EVT_CHOICE, self.OnT21ScopeChange)
         self.t21ScopeChoice.Hide()
@@ -7437,7 +7428,7 @@ class MainFrame(wx.Frame):
             dlg.Destroy()
 
     def OnT21ScopeChange(self, _event):
-        self.listItems.scope_filter = t21_scope_filter(self.t21ScopeChoice.GetSelection())
+        self.listItems.scope_filter = T21_SCOPES[max(self.t21ScopeChoice.GetSelection(), 0)][1]
         if _event is not None:
             self.listItems._refilter()
 

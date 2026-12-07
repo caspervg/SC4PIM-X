@@ -1,16 +1,21 @@
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
 import wx
 
 from sc4pimx.SC4PIMApp import LEXColumnFilterMark, VirtualListCtrl
-from sc4pimx.SC4T21Data import FLIP_FLIPPED_ONLY, T21Desc
-from sc4pimx.T21ListColumns import t21_column_text, t21_column_tokens
+from sc4pimx.SC4T21Data import FLIP_FLIPPED_ONLY, T21Config, T21Desc
+from sc4pimx.T21ListColumns import T21_SCOPES, t21_column_text, t21_column_tokens
+from sc4pimx.translation import LEXT21ScopeBaseGame, LEXT21ScopeConflicts, LEXT21ScopeOverrides, LEXT21ScopePlugins
 
 
 def _desc(**fields):
     desc = T21Desc.__new__(T21Desc)
-    base = dict(rotations=0x0F, flips=0, zones=tuple(range(16)), wealths=(0, 1, 2, 3), pattern_size=4, prop_count=2)
+    for field in dataclasses.fields(T21Config):
+        setattr(desc, field.name, field.default)
+    base = dict(name='T21', tile_ids=(0x5004B00,), rotations=0x0F, flips=0, zones=tuple(range(16)), wealths=(0, 1, 2, 3),
+                pattern_size=4, prop_count=2)
     base.update(fields)
     for name, value in base.items():
         setattr(desc, name, value)
@@ -134,10 +139,8 @@ class _Frame:
     del MainFrame
 
     def __init__(self, window):
-        from sc4pimx.SC4PIMApp import LEXT21ScopeAll, LEXT21ScopeBaseGame
-
         self.listItems = VirtualListCtrl(window)
-        self.t21ScopeChoice = wx.Choice(window, choices=[LEXT21ScopeAll, LEXT21ScopeBaseGame])
+        self.t21ScopeChoice = wx.Choice(window, choices=[label for label, _test in T21_SCOPES])
         self.t21ScopeChoice.SetSelection(0)
         self.t21ScopeChoice.Hide()
         self._mw_settings = {'ColName': 240, 'ColTGI': 190, 'ColFile': 200}
@@ -168,7 +171,7 @@ def _t21_category(*descs):
 def test_a_model_list_after_the_t21_list_shows_every_model(frame):
     plugin = _desc(is_base_game=False)
     frame.FillItemsList(_t21_category(plugin))
-    frame.t21ScopeChoice.SetSelection(1)
+    frame.t21ScopeChoice.SetStringSelection(LEXT21ScopeBaseGame)
     frame.OnT21ScopeChange(True)
     assert frame.listItems.list_datas == []
 
@@ -201,3 +204,21 @@ def test_a_refill_of_the_same_category_keeps_filters_widths_and_scroll(frame):
     frame.FillItemsList(_t21_category(*descs))
 
     assert lc.column_filters == {} and len(lc.list_datas) == 400
+
+
+def test_each_t21_scope_shows_its_t21s():
+    base = _desc(is_base_game=True, is_override=False, is_shadowed=False)
+    plugin = _desc(is_base_game=False, is_override=False, is_shadowed=False)
+    override = _desc(is_base_game=False, is_override=True, is_shadowed=False, zones=())
+    scopes = dict(T21_SCOPES)
+    shown = {label: [d for d in (base, plugin, override) if test is None or test(d)] for label, test in T21_SCOPES}
+    assert shown == {
+        label: rows for label, rows in (
+            (T21_SCOPES[0][0], [base, plugin, override]),
+            (LEXT21ScopeBaseGame, [base]),
+            (LEXT21ScopePlugins, [plugin, override]),
+            (LEXT21ScopeOverrides, [override]),
+            (LEXT21ScopeConflicts, [override]),
+        )
+    }
+    assert not scopes[LEXT21ScopePlugins](SimpleNamespace(is_base_game=False))

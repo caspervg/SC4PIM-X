@@ -138,14 +138,15 @@ class ColumnFilterMixin:
         popup.Popup()
 
 
-def t21_scope_filter(index):
-    """The row test for an index of the T21 scope choice. None shows all rows."""
-    if index == 1:
-        return lambda d: isinstance(d, T21Desc) and d.is_base_game
-    if index == 2:
-        return lambda d: isinstance(d, T21Desc) and not d.is_base_game
-    if index == 3:
-        return lambda d: isinstance(d, T21Desc) and (d.is_override or d.is_shadowed)
-    if index == 4:
-        return lambda d: isinstance(d, T21Desc) and bool(t21_problems(d))
-    return None
+def _t21_only(test):
+    return lambda d: isinstance(d, T21Desc) and test(d)
+
+
+# The T21 scope choice: (label, row test). None shows all rows.
+T21_SCOPES = (
+    (LEXT21ScopeAll, None),
+    (LEXT21ScopeBaseGame, _t21_only(lambda d: d.is_base_game)),
+    (LEXT21ScopePlugins, _t21_only(lambda d: not d.is_base_game)),
+    (LEXT21ScopeOverrides, _t21_only(lambda d: d.is_override or d.is_shadowed)),
+    (LEXT21ScopeConflicts, _t21_only(lambda d: bool(t21_problems(d)))),
+)
