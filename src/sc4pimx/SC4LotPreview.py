@@ -5734,7 +5734,7 @@ class LotEditorWin(wx.Frame):
             self.virtualDAT.RefreshT21Descriptor(desc, self.exemplar)
         try:
             nb = page.parent
-            nb.SetPageText(nb.currentPage, desc.name)
+            nb.SetPageText(nb.FindPage(page), desc.name)
             nb.parent.listItems.Refresh()
         except Exception:
             logger.debug("T21 tab title refresh failed", exc_info=True)

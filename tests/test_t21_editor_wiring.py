@@ -113,6 +113,13 @@ def _t21_editor(monkeypatch, page_exemplar):
     return page, titles, refreshed
 
 
+def test_the_t21_editor_renames_its_own_tab(monkeypatch):
+    page, titles, refreshed = _t21_editor(monkeypatch, None)
+
+    assert titles == {3: "New name"}
+    assert refreshed == [page.descriptor]
+
+
 def test_the_t21_editor_does_not_change_a_tab_that_shows_another_item(monkeypatch):
     page, titles, refreshed = _t21_editor(monkeypatch, object())
 
