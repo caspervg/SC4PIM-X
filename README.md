@@ -49,7 +49,7 @@ Windows, zip it for distribution:
 Compress-Archive -Path dist/SC4PIMX -DestinationPath SC4PIMX-windows.zip
 ```
 
-Tagged releases (`vYYYY.Na`, e.g. `v2026.1a`) are built automatically for
+Tagged releases (`vYYYY.MAJOR.PATCH`, e.g. `v2026.10.1`) are built automatically for
 Windows and macOS by GitHub Actions and published as a GitHub Release.
 
 ## User data location
