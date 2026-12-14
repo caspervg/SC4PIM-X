@@ -723,7 +723,7 @@ aboutCopyright = "© 2009 wouanagaine. All rights reserved."
 aboutLicence = """
 SC4PIM-X has no license. wouanagaine wrote the original in 2009 and keeps all rights to it.
 This build is an unofficial community decompilation and modernization. It comes as-is, with no warranty.
-The NOTICE file has the full statement.
+The NOTICE file has the full statement. THIRD_PARTY_NOTICES.txt has the full license texts.
 
 This build includes third-party software under these licenses:
 - Python: PSF License 2.0
@@ -954,6 +954,7 @@ propEditDemandIdRange = "ID must be a 32-bit unsigned value."
 propEditDemandAmountRange = "Amount must be a 32-bit unsigned value."
 
 [lists]
+aboutTranslators = ["Andreas: Deutsch", "hugues aroux: Français", "nikoxlaux: Español"]
 aboutDevelopers = ["wouanagaine: original SC4PIM-X (2009)", "CasperVg: decompilation and Python 3 modernization", "TiepiNL: contributor"]
 # Order must match SC4IconMakerDlg.ICON_STYLES.
 LEXTemplateIconStyleNames = ["Folder", "Solid", "Gradient", "Diagonal", "Radial", "Circle", "Ring", "Rounded", "Plate", "Bevel", "Stripes", "Banner"]

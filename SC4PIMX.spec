@@ -33,11 +33,11 @@ if _sys.platform == 'win32':
     StringFileInfo([
       StringTable(
         '040904B0',
-        [StringStruct('CompanyName', ''),
+        [StringStruct('CompanyName', 'Wouanagaine & CasperVg'),
          StringStruct('FileDescription', 'SC4PIM-X'),
          StringStruct('FileVersion', '{_ver}'),
          StringStruct('InternalName', 'SC4PIMX'),
-         StringStruct('LegalCopyright', ''),
+         StringStruct('LegalCopyright', 'Copyright (c) 2009 wouanagaine. All rights reserved.'),
          StringStruct('OriginalFilename', 'SC4PIMX.exe'),
          StringStruct('ProductName', 'SC4PIM-X'),
          StringStruct('ProductVersion', '{_ver}')])

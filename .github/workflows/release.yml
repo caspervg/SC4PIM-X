@@ -127,14 +127,14 @@ jobs:
           SOURCE_DATE_EPOCH: ${{ steps.source-date.outputs.epoch }}
         run: uv run --python 3.14 pyinstaller --clean --noconfirm SC4PIMX.spec
 
-      - name: Bundle NOTICE, README and SBOM (Windows)
+      - name: Bundle notices, README and SBOM (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Copy-Item NOTICE, README.md, "${{ matrix.platform.sbom }}" dist/SC4PIMX/
+        run: Copy-Item NOTICE, THIRD_PARTY_NOTICES.txt, README.md, "${{ matrix.platform.sbom }}" dist/SC4PIMX/
 
-      - name: Bundle NOTICE, README and SBOM (macOS)
+      - name: Bundle notices, README and SBOM (macOS)
         if: runner.os == 'macOS'
-        run: cp NOTICE README.md "${{ matrix.platform.sbom }}" dist/SC4PIMX.app/Contents/Resources/
+        run: cp NOTICE THIRD_PARTY_NOTICES.txt README.md "${{ matrix.platform.sbom }}" dist/SC4PIMX.app/Contents/Resources/
 
       - name: Upload unsigned build (Windows)
         if: runner.os == 'Windows'

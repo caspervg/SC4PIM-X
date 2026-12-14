@@ -88,6 +88,15 @@ This repository is a good-faith community preservation and modernization
 effort, provided as-is with no warranty. See the [`NOTICE`](NOTICE) file for
 the full provenance statement and takedown contact.
 
+## Credits
+
+- **wouanagaine** wrote the original SC4PIM-X (2009).
+- **CasperVg** did the decompilation and the Python 3 modernization.
+- Translations: **Andreas** (Deutsch), **hugues aroux** (Français), **nikoxlaux** (Español).
+- Code contributions: **TiepiNL**.
+
+Third-party software and its licenses are listed in [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt).
+
 ## Provenance
 
 The original SC4PIM-X was recovered by decompiling its `library.zip`:
