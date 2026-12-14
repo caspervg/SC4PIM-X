@@ -170,3 +170,41 @@ def test_sim_state_moved_to_a_neighbour_keeps_the_world():
     # A second step adds to the offset of the first one.
     assert moved.moved_to(cell, 0x5D540000).base[4] == (2, -2)
     assert moved.sides is not state.sides
+
+
+def test_editor_switches_to_a_neighbour_in_place(monkeypatch):
+    from types import SimpleNamespace
+
+    import wx
+
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    def t21(iid, modified=False):
+        ex = SimpleNamespace(entry=SimpleNamespace(tgi=(0x6534284A, 0x89AC5643, iid)), modified=modified)
+        return SimpleNamespace(exemplar=ex, name="T21 %X" % iid, fileName="C:/Plugins/b.dat", is_shadowed=False)
+
+    a, b = t21(1, modified=True), t21(2)
+    calls = []
+    nb = SimpleNamespace(descriptors=[a], currentPage=None, FindPage=lambda p: 0, ChangeSelection=calls.append,
+                         ReplaceCurrentPage=lambda d, v: nb.descriptors.__setitem__(0, d), RestorePage=calls.append)
+    page = SimpleNamespace(parent=nb, descriptor=a, _maxis_folder=lambda: "C:/Maxis", OnSaveTab=calls.append,
+                           bSave=SimpleNamespace(Enable=calls.append))
+    state = S.T21SimState(on=True, seed=3, layout="piece", piece=(0x500, 0))
+    editor = SimpleNamespace(descPage=page, exemplar=a.exemplar, virtualDAT=None, _t21_state=state,
+                             _t21_tid=lambda: 0x4B00, SetTitle=calls.append,
+                             Display=lambda ex, vdat: calls.append(ex),
+                             t21_adopt_neighbourhood=lambda st: calls.append(st))
+    cell = SimpleNamespace(live=False, pick=b, dx=1, dz=0, tile=0x5D540000, rotation=1, flipped=False)
+
+    monkeypatch.setattr(wx, "MessageBox", lambda *a, **k: wx.CANCEL)
+    LotEditorWin._t21_switch_to(editor, SimpleNamespace(**{**vars(cell), "pick": a}))
+    assert len(calls) == 1 and calls[0].tile_id == cell.tile  # the same T21: only the view moves
+    calls.clear()
+    LotEditorWin._t21_switch_to(editor, cell)
+    assert calls == [] and nb.descriptors == [a]  # Cancel keeps the unsaved T21
+
+    monkeypatch.setattr(wx, "MessageBox", lambda *a, **k: wx.NO)  # discard the edits
+    LotEditorWin._t21_switch_to(editor, cell)
+    assert nb.descriptors == [b] and b.exemplar in calls
+    assert calls[-1] == state.moved_to(cell, 0x4B00)  # the same world, seen from the neighbour
+    assert (calls[-1].on, calls[-1].seed) == (True, 3)

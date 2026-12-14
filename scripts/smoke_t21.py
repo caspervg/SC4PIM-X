@@ -252,6 +252,41 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
             frame.nb.CloseCurrentTab()
 
         step("open neighbour T21", open_neighbour)
+
+        def switch_in_place():
+            # Same as a double-click without Ctrl: this editor and its tab show the neighbour T21.
+            page, nb = le.descPage, le.descPage.parent
+            pieces = le._t21_piece_choice.GetCount()
+            le._t21_layout_choice.SetSelection(SIM.LAYOUTS.index("piece" if pieces else "block"))
+            le._on_t21_sim_change(None)
+            if pieces:
+                le._t21_piece_choice.SetSelection(0)
+                le._on_t21_piece_select(None)
+            print("    layout:", le._t21_state.layout, le._t21_piece_choice.GetStringSelection())
+            cell = next((c for c in le._t21_sim_cells if c.pick is not None and not c.live and c.pick.tgi != desc.tgi),
+                        None)
+            if cell is None:
+                print("    no neighbour with another T21")
+                return
+            le._t21_switch_to(cell)
+            _pump(app, 200)
+            if not (page.descriptor is cell.pick and le.exemplar is cell.pick.exemplar and le._t21_state.on
+                    and le._t21_tid() == cell.tile and not le._undo_stack
+                    and nb.GetPageText(nb.FindPage(page)) == cell.pick.name):
+                raise RuntimeError("editor did not switch to the neighbour in place")
+            print("    switched to:", cell.pick.name, "at", (cell.dx, cell.dz), le._t21_sim_text)
+            shot("switched")
+            back = next((c for c in le._t21_sim_cells if (c.dx, c.dz) == (-cell.dx, -cell.dz)), None)
+            if back is None or back.pick is None or back.pick.tgi != desc.tgi:
+                print("    the game picks another T21 on the first cell:", back and back.pick and back.pick.name)
+                return
+            le._t21_switch_to(back)
+            _pump(app, 200)
+            if page.descriptor.tgi != desc.tgi or le._t21_state.base[4] != (0, 0):
+                raise RuntimeError("editor did not switch back to the first T21")
+            print("    switched back:", page.descriptor.name)
+
+        step("switch to neighbour in place", switch_in_place)
         for var in range(le._t21_var_choice.GetCount()):
             le._t21_var_choice.SetSelection(var)
             le._on_t21_var_change(None)

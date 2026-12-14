@@ -5722,23 +5722,75 @@ class LotEditorWin(wx.Frame):
         tz = int(math.floor((py + self.lotSizeYOffset) / 16.0))
         cell = next((c for c in self._t21_sim_cells if (c.tx, c.tz) == (tx, tz)), None)
         if cell is not None and cell.tile is not None:
-            self._t21_open_neighbour(cell)
+            if evt.ControlDown():
+                self._t21_open_neighbour(cell)
+            else:
+                self._t21_switch_to(cell)
+
+    def _t21_ask_new_for_tile(self, cell):
+        ask = wx.MessageBox(LEXT21NewForTileMsg % cell.tile, LEXT21EditorTitle, wx.YES_NO | wx.ICON_QUESTION, self)
+        return ask == wx.YES
 
     def _t21_open_neighbour(self, cell):
+        """Open the T21 of the neighbouring *cell* in a new tab and editor, in the same world."""
         if cell.live:
             return
-        page = getattr(self, "descPage", None)
+        state = self._t21_state.moved_to(cell, self._t21_tid())
+        page = self.descPage
         if cell.pick is not None:
             editor = page._open_t21_desc_from_inspector(cell.pick)
         else:
-            ask = wx.MessageBox(LEXT21NewForTileMsg % cell.tile, LEXT21EditorTitle, wx.YES_NO | wx.ICON_QUESTION, self)
-            editor = page.parent.parent.new_t21(cell.tile) if ask == wx.YES else None
+            editor = page.parent.parent.new_t21(cell.tile) if self._t21_ask_new_for_tile(cell) else None
         if editor is not None:
-            editor.t21_adopt_neighbourhood(self, cell)
+            editor.t21_adopt_neighbourhood(state)
 
-    def t21_adopt_neighbourhood(self, other, cell):
-        """Show the neighbourhood of editor *other*, centred on its neighbouring *cell*."""
-        self._t21_state = other._t21_state.moved_to(cell, other._t21_tid())
+    def _t21_switch_to(self, cell):
+        """Show the T21 of the neighbouring *cell* in this editor and its tab, in the same world."""
+        from .SC4PIMApp import _same_tab
+        from .T21ManagerDlg import COPY_OVERRIDE
+
+        if cell.live:
+            return
+        page = self.descPage
+        nb = page.parent
+        state = self._t21_state.moved_to(cell, self._t21_tid())
+        if cell.pick is not None and _same_tab(cell.pick, page.descriptor):
+            return self.t21_adopt_neighbourhood(state)  # the same T21 on another cell
+        # Two tabs on one exemplar would share its modified flag, so use the tab that is open.
+        if cell.pick is not None and any(_same_tab(cell.pick, d) for d in nb.descriptors):
+            return self._t21_open_neighbour(cell)
+        if self.exemplar.modified:
+            answer = wx.MessageBox(LEXT21SwitchUnsavedMsg % page.descriptor.name, LEXT21EditorTitle,
+                                   wx.YES_NO | wx.CANCEL | wx.ICON_QUESTION, self)
+            if answer == wx.CANCEL:
+                return
+            if answer == wx.YES:
+                page.OnSaveTab(None)
+                if self.exemplar.modified:
+                    return
+        desc = cell.pick
+        if desc is None:
+            desc = nb.parent.new_t21(cell.tile, open_tab=False) if self._t21_ask_new_for_tile(cell) else None
+        elif is_protected_archive(desc.fileName, page._maxis_folder()):
+            ask = wx.MessageBox(LEXT21OverrideForTileMsg % desc.name, LEXT21ReadOnlyBaseTitle,
+                                wx.YES_NO | wx.ICON_QUESTION, self)
+            if ask == wx.YES:
+                desc = page.copy_t21(desc, modes=(COPY_OVERRIDE,), open_tab=False)
+        if desc is None:
+            return
+        # Change() and OnSaveTab() rename the current tab, so make the tab of this editor current.
+        nb.currentPage = nb.FindPage(page)
+        nb.ChangeSelection(nb.currentPage)
+        nb.ReplaceCurrentPage(desc, self.virtualDAT)
+        nb.RestorePage(nb.currentPage)
+        page.bSave.Enable(False)
+        self.SetTitle(LEXT21EditorTitle + " - " + desc.name)
+        self.Display(desc.exemplar, self.virtualDAT)
+        self.t21_adopt_neighbourhood(state)
+
+    def t21_adopt_neighbourhood(self, state):
+        """Show the simulated world of *state*, from another editor or another cell."""
+        self._t21_state = state
         self._t21_sync_camera()
         self._load_t21_backdrop()
         self._update_lot_context()

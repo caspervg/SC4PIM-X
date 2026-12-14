@@ -36,7 +36,7 @@ A new T21 has no props. It has the rules that Maxis uses for most T21s: all patt
 Change the rules in [T21 Properties](./t21-properties).
 
 When you double-click a neighbouring tile without a T21 in the T21 Editor, SC4PIM-X offers to
-make a new T21 for that tile. The new editor then shows the same neighbourhood.
+make a new T21 for that tile. The editor then shows the new T21 in the same neighbourhood.
 
 ## Copy a T21
 

@@ -791,8 +791,8 @@ def _index_t21(virtual_dat, entry, maxis_folder):
         desc.cats.append(t21_cat.ID)
 
 
-def publish_new_t21_entry(nb, virtual_dat, maxis_folder, entry, is_override=False):
-    """Register a new T21 entry, list it, and open it in a tab of *nb*. Returns its descriptor."""
+def publish_new_t21_entry(nb, virtual_dat, maxis_folder, entry, is_override=False, open_tab=True):
+    """Register a new T21 entry, list it, and open it in a tab of *nb* if *open_tab*. Returns its descriptor."""
     tgi = tuple(entry.tgi)
     if is_override:
         # The copy wins the TGI: the T21s it replaces move to the shadowed list.
@@ -816,7 +816,8 @@ def publish_new_t21_entry(nb, virtual_dat, maxis_folder, entry, is_override=Fals
             desc.cats.append(t21_cat.ID)
     if is_override:
         nb.RefreshOpenDescriptor(desc, virtual_dat)
-    nb.AddNewDesc(desc, virtual_dat, False)
+    if open_tab:
+        nb.AddNewDesc(desc, virtual_dat, False)
     if nb.parent.listItemsCat is t21_cat:
         nb.parent.FillItemsList(t21_cat)
     nb.parent.tree.RefreshCounts()
@@ -5125,8 +5126,8 @@ class NoteBookPanel(wx.Panel):
         page.OnOpenT21Editor(None)
         return page.lotEditorWin
 
-    def copy_t21(self, desc, modes=None):
-        """Ask how to copy *desc*, write the copy, and open it. Returns the new descriptor or None."""
+    def copy_t21(self, desc, modes=None, open_tab=True):
+        """Ask how to copy *desc*, write the copy, and open it if *open_tab*. Returns the new descriptor or None."""
         from .T21ManagerDlg import COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT
 
         maxis = self._maxis_folder()
@@ -5153,7 +5154,7 @@ class NoteBookPanel(wx.Panel):
             wx.MessageBox(str(exc), LEXT21CopyFailedTitle, wx.OK | wx.ICON_ERROR, self)
             return None
         return publish_new_t21_entry(self.parent, self.virtual_dat, maxis, entry,
-                                     is_override=mode in (COPY_OVERRIDE, COPY_REMOVE))
+                                     is_override=mode in (COPY_OVERRIDE, COPY_REMOVE), open_tab=open_tab)
 
     def OnCopyT21(self, event):
         if isinstance(self.descriptor, T21Desc):
@@ -7509,9 +7510,9 @@ class MainFrame(wx.Frame):
                      self.t21ConflictInspectorMenuItem, self.t21NewMenuItem):
             item.Enable(enabled)
 
-    def new_t21(self, tile_id=None):
+    def new_t21(self, tile_id=None, open_tab=True):
         """Ask for a tile, a name and a file, write a new T21 there, and open it in the T21 Editor.
-        Returns the editor or None."""
+        Returns the editor, or the descriptor when *open_tab* is False, or None."""
         from .T21ManagerDlg import COPY_NEW, NetworkTilePickerDlg
 
         vdat = self.virtualDAT
@@ -7539,7 +7540,9 @@ class MainFrame(wx.Frame):
             logger.exception('Writing a new T21 to %s failed', path)
             wx.MessageBox(str(exc), LEXT21NewTitle, wx.OK | wx.ICON_ERROR, self)
             return None
-        publish_new_t21_entry(self.nb, vdat, maxis, entry)
+        desc = publish_new_t21_entry(self.nb, vdat, maxis, entry, open_tab=open_tab)
+        if not open_tab:
+            return desc
         page = self.nb.GetPage(self.nb.GetSelection())
         page.OnOpenT21Editor(None)
         return page.lotEditorWin

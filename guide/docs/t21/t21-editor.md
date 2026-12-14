@@ -134,10 +134,18 @@ T21s with the opposite diagonal.
 
 ### Open the T21 of a Neighbouring Tile
 
-Double-click a neighbouring tile in the 2D view. The T21 that the game picks on that tile opens
-in a new T21 Editor. The new editor shows the same neighbourhood, centred on that tile.
+Double-click a neighbouring tile in the 2D view. The same editor and tab then show the T21 that
+the game picks on that tile. The neighbourhood stays the same, centred on that tile. Thus you can
+edit all T21s of one puzzle piece in one window.
 
-When no T21 appears on the tile, SC4PIM-X asks if you want to make a new T21 for it.
+- If the T21 has unsaved changes, SC4PIM-X asks if you want to save them first. Undo starts again
+  for the next T21.
+- If the T21 of the tile is already open in a tab, that tab opens in a new T21 Editor.
+- If the T21 is in a base-game file, SC4PIM-X offers to make a copy with the same ID in your
+  Plugins folder. Click **No** to see the T21 without changes.
+- When no T21 appears on the tile, SC4PIM-X asks if you want to make a new T21 for it.
+
+Hold **Ctrl** while you double-click to open the T21 in a new tab and T21 Editor.
 
 ## Placement Pattern Panel
 
