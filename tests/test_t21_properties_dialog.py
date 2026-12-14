@@ -2,8 +2,8 @@
 
 from types import SimpleNamespace
 
-from sc4pimx.SC4T21Data import FLIP_ANY, t21_problems
 from sc4pimx import translation
+from sc4pimx.SC4T21Data import FLIP_ANY, t21_problems
 from sc4pimx.T21PropertiesDlg import ZONE_GROUPS, T21PropertiesDialog
 
 

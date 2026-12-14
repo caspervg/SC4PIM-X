@@ -9,7 +9,6 @@ from sc4pimx.SC4PathReader import (
     rotate_local_point,
 )
 
-
 SAMPLE_V11 = """SC4PATHS
 1.1
 2

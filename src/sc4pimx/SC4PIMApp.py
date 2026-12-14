@@ -3585,10 +3585,6 @@ class NoteBookPanel(wx.Panel):
             state, night = self.parent.parent._resolve_state()
             self.parent.parent._apply_night_mode(night)
 
-            if zoom == -1:
-                nZoom = 0
-            else:
-                nZoom = zoom
             self.view.draw(self.parent.parent.viewer, self.parent.parent.staticFileName, zoom, rot, state)
             self.parent.parent.currentModel = self.view
         else:
@@ -5066,8 +5062,6 @@ class NoteBookPanel(wx.Panel):
                     objID += 1
 
             props.append(CreateAProp(self.virtual_dat.properties[1771767972], (0.0,)))
-            LotSizeX = lotwidth
-            LotSizeY = lotdepth
             Width = self.exemplar.GetProp(662775824)[0] + 0.3
             Depth = self.exemplar.GetProp(662775824)[2] + 0.3
             Height = self.exemplar.GetProp(662775824)[1]
@@ -5162,7 +5156,7 @@ class NoteBookPanel(wx.Panel):
 
     def copy_t21(self, desc, modes=None):
         """Ask how to copy *desc*, write the copy, and open it. Returns the new descriptor or None."""
-        from .T21ManagerDlg import COPY_COMPLEMENT, COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT, CopyT21Dlg
+        from .T21ManagerDlg import COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT, CopyT21Dlg
 
         maxis = self._maxis_folder()
         gid = desc.tgi[1]
@@ -5458,9 +5452,9 @@ class NoteBookPanel(wx.Panel):
                 bbox = _model_occupant_bbox(self.view.viewingData[0])
                 if bbox is None:
                     raise ValueError('No readable model mesh for Occupant Size rebuild')
-                Height = height = round(bbox[1], 4)
-                Width = width = round(clamp_to_tile(bbox[0]), 4)
-                Depth = depth = round(clamp_to_tile(bbox[2]), 4)
+                Height = round(bbox[1], 4)
+                Width = round(clamp_to_tile(bbox[0]), 4)
+                Depth = round(clamp_to_tile(bbox[2]), 4)
             except Exception:
                 logger.exception('Failed to rebuild Occupant Size from model')
                 return None
@@ -5930,7 +5924,6 @@ class NoteBookPanel(wx.Panel):
 
     def OnDelete(self, event):
         index = self.listProperties.GetFirstSelected()
-        bRefill = False
         prop2Remove = []
         while index != -1:
             i = index - 3
@@ -6079,10 +6072,6 @@ class SC4NoteBook(wx.Notebook):
             state, night = self.parent._resolve_state()
             self.parent._apply_night_mode(night)
 
-            if zoom == -1:
-                nZoom = 0
-            else:
-                nZoom = zoom
             view.draw(self.parent.viewer, self.parent.staticFileName, zoom, rot, state)
             self.parent.currentModel = view
         else:
@@ -6859,16 +6848,14 @@ class MainFrame(wx.Frame):
             descFileName = '%s-0x%08x-0x%08x-0x%08x.SC4Desc' % (fileNameBase, 1697917002, self.GID, IID)
         entry = SC4Entry(buffer, 0, os.path.join(self.rootFolder, descFileName))
         props = []
-        Height = height = round(bbox[1], 4)
-        Width = width = round(clamp_to_tile(bbox[0]), 4)
-        Depth = depth = round(clamp_to_tile(bbox[2]), 4)
-        LotSizeX = 1
-        LotSizeY = 1
+        Height = round(bbox[1], 4)
+        Width = round(clamp_to_tile(bbox[0]), 4)
+        Depth = round(clamp_to_tile(bbox[2]), 4)
         if fd is None:
             fillingDegree = 0.5
         else:
             fillingDegree = fd[0]
-        Volume = volume = Height * Width * Depth * fillingDegree
+        volume = Height * Width * Depth * fillingDegree
         exemplarName = str(fileNameBase)
         props.append(CreateAPropFromString(self.virtualDAT.properties[32], str(fileNameBase)))
         initcat = category
@@ -7054,7 +7041,6 @@ class MainFrame(wx.Frame):
         WriteADat(entry.fileName, entries, None, True)
         self.virtualDAT.addEntries(entries, None, False, False)
         Categorize(self.virtualDAT.rootCategory, descriptor)
-        desc = descriptor
         return descriptor
 
     def OnDropFile(self, filenames, item):
@@ -7292,7 +7278,6 @@ class MainFrame(wx.Frame):
         else:
             logger.debug('Skipping texture image loading')
 
-        from .SC4PathPicker import SC4PathImageBuilder, populate_sc4path_cache
         sc4path_entries = getattr(self.virtualDAT, 'sc4path_entries', None) or []
         missing_path_items = getattr(self.virtualDAT, 'missing_sc4path_pictures', None) or []
         if sc4path_entries:
@@ -7426,7 +7411,7 @@ class MainFrame(wx.Frame):
 
     def _run_background_preview_caches(self, dlg, start, missing_atcs, missing_path_items):
         """Generate ATC and SC4Path thumbnails off the GUI thread."""
-        from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+        from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
         try:
             if missing_atcs and self:
@@ -7476,8 +7461,8 @@ class MainFrame(wx.Frame):
                                 wx.CallAfter(self._show_atc_preview, lf, la.tgi[2])
 
             if missing_path_items and self:
-                from .SC4PathPicker import SC4PathImageBuilder, populate_sc4path_cache_worker
                 from .paths import sc4path_thumb_dir
+                from .SC4PathPicker import SC4PathImageBuilder, populate_sc4path_cache_worker
 
                 sc4path_thumb_dir().mkdir(parents=True, exist_ok=True)
                 preview_holder = []
@@ -7705,10 +7690,6 @@ class MainFrame(wx.Frame):
         if self.currentModel is not None:
             zoom = self.cbZoom.GetClientData(self.cbZoom.GetSelection())
             rot = self.cbRotation.GetClientData(self.cbRotation.GetSelection())
-            if zoom == -1:
-                nZoom = 0
-            else:
-                nZoom = zoom
             if self.currentModel.__class__ == ATC:
                 self.currentModel.draw(self.viewer, self.staticFileName, zoom, rot)
             else:
@@ -7726,10 +7707,6 @@ class MainFrame(wx.Frame):
         state, night = self._resolve_state()
         self._apply_night_mode(night)
 
-        if zoom == -1:
-            nZoom = 0
-        else:
-            nZoom = zoom
         if self.currentModel:
             # State change can swap to a mesh with a different frame count;
             # reset so we don't briefly index past the new range.
@@ -7744,10 +7721,6 @@ class MainFrame(wx.Frame):
         state, night = self._resolve_state()
         self._apply_night_mode(night)
 
-        if zoom == -1:
-            nZoom = 0
-        else:
-            nZoom = zoom
         if self.currentModel:
             self.currentModel.draw(self.viewer, self.staticFileName, zoom, rot, state)
 
@@ -7757,10 +7730,6 @@ class MainFrame(wx.Frame):
         state, night = self._resolve_state()
         self._apply_night_mode(night)
 
-        if zoom == -1:
-            nZoom = 0
-        else:
-            nZoom = zoom
         if self.currentModel:
             self.currentModel.draw(self.viewer, self.staticFileName, zoom, rot, state)
 
@@ -7974,7 +7943,6 @@ class MainFrame(wx.Frame):
         # takes precedence over the optional startup-preview feed.
         if self.splitter.IsEnabled():
             self._show_main_viewer()
-        item = event.GetItem()
         idx = event.GetIndex()
         if self.viewer is not None and self.viewer.s3d_mesh is not None:
             self.viewer.s3d_mesh.free_3d(self.viewer.s3d_textures_holder)

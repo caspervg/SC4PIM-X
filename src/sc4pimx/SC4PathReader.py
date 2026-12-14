@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-
 SC4PATH_TYPE = 0x296678F7
 SC4PATH_MODEL_GID = 0xA966883F
 SC4PATH_TEXTURE_GID = 0x69668828
