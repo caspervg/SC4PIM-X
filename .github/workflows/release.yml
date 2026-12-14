@@ -104,7 +104,7 @@ jobs:
 
       - name: Sync build environment
         # --frozen, because the step above changed the version in pyproject.toml.
-        run: uv sync --frozen --python 3.14 --group build
+        run: uv sync --frozen --python 3.14 --no-default-groups --group build
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1  # stable
@@ -120,21 +120,21 @@ jobs:
 
       - name: Generate SBOM
         shell: bash
-        run: uvx --from cyclonedx-bom==9.0.2 cyclonedx-py environment .venv --output-format JSON --output-file "${{ matrix.platform.sbom }}"
+        run: uvx --from cyclonedx-bom==9.0.2 cyclonedx-py environment --pyproject pyproject.toml --mc-type application .venv --output-format JSON --output-file "${{ matrix.platform.sbom }}"
 
       - name: Build executable
         env:
           SOURCE_DATE_EPOCH: ${{ steps.source-date.outputs.epoch }}
         run: uv run --python 3.14 pyinstaller --clean --noconfirm SC4PIMX.spec
 
-      - name: Bundle NOTICE, README and SBOM (Windows)
+      - name: Bundle notices, README and SBOM (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Copy-Item NOTICE, README.md, "${{ matrix.platform.sbom }}" dist/SC4PIMX/
+        run: Copy-Item NOTICE, THIRD_PARTY_NOTICES.txt, README.md, "${{ matrix.platform.sbom }}" dist/SC4PIMX/
 
-      - name: Bundle NOTICE, README and SBOM (macOS)
+      - name: Bundle notices, README and SBOM (macOS)
         if: runner.os == 'macOS'
-        run: cp NOTICE README.md "${{ matrix.platform.sbom }}" dist/SC4PIMX.app/Contents/Resources/
+        run: cp NOTICE THIRD_PARTY_NOTICES.txt README.md "${{ matrix.platform.sbom }}" dist/SC4PIMX.app/Contents/Resources/
 
       - name: Upload unsigned build (Windows)
         if: runner.os == 'Windows'

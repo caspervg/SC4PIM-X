@@ -49,8 +49,11 @@ Windows, zip it for distribution:
 Compress-Archive -Path dist/SC4PIMX -DestinationPath SC4PIMX-windows.zip
 ```
 
-Tagged releases (`vYYYY.MAJOR.PATCH`, e.g. `v2026.10.1`) are built automatically for
-Windows and macOS by GitHub Actions and published as a GitHub Release.
+A tag `vYYYY.MAJOR.PATCH` (e.g. `v2026.10.2`) starts the release workflow. The tag
+sets the version, so no version bump commit is needed. The workflow builds Windows
+and macOS, then signs `SC4PIMX.exe` and the installer with a Certum code signing
+certificate after a maintainer approves. It attests all files and creates a draft
+GitHub Release with the zips, the Windows installer and a CycloneDX SBOM per platform.
 
 ## User data location
 
@@ -85,6 +88,15 @@ This repository is a good-faith community preservation and modernization
 effort, provided as-is with no warranty. See the [`NOTICE`](NOTICE) file for
 the full provenance statement and takedown contact.
 
+## Credits
+
+- **wouanagaine** wrote the original SC4PIM-X (2009).
+- **CasperVg** did the decompilation and the Python 3 modernization.
+- Translations: **Andreas** (Deutsch), **hugues aroux** (Français), **nikoxlaux** (Español).
+- Code contributions: **TiepiNL**.
+
+Third-party software and its licenses are listed in [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt).
+
 ## Provenance
 
 The original SC4PIM-X was recovered by decompiling its `library.zip`:
@@ -102,5 +114,5 @@ The original SC4PIM-X was recovered by decompiling its `library.zip`:
    uncompyle6 SC4PIMApp.pyo > SC4PIMApp.py
    ```
 
-The recovered Python 2.4 sources were then modernized to Python 3.11+ and a number of performance and QoL improvements were made.
+The recovered Python 2.4 sources were then modernized to Python 3.14 and a number of performance and QoL improvements were made.
 The original decompilation is preserved in the `archive/decompiled-py24` branch and tag.
