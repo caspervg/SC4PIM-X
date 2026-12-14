@@ -6367,6 +6367,9 @@ class MainFrame(wx.Frame):
         info.SetName(appTitle)
         info.SetVersion(get_version())
         info.SetDescription(aboutDescription)
+        info.SetCopyright(aboutCopyright)
+        info.SetDevelopers(aboutDevelopers)
+        info.SetLicence(aboutLicence)
         info.SetWebSite('https://caspervg.github.io/SC4PIM-X/', 'User Guide')
         bundle = UITheme.app_icon_bundle()
         if bundle is not None:

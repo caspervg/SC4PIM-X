@@ -719,6 +719,25 @@ menuItem1_1 = "&Quit"
 helpMenuTitle = "&Help"
 aboutMenuItem = "About SC4PIM-X…"
 aboutDescription = "Plugin Manager Extended and Lot Editor for SimCity 4."
+aboutCopyright = "© 2009 wouanagaine. All rights reserved."
+aboutLicence = """
+SC4PIM-X has no license. wouanagaine wrote the original in 2009 and keeps all rights to it.
+This build is an unofficial community decompilation and modernization. It comes as-is, with no warranty.
+The NOTICE file has the full statement.
+
+This build includes third-party software under these licenses:
+- Python: PSF License 2.0
+- wxPython and wxWidgets: wxWindows Library Licence 3.1
+- NumPy: BSD 3-Clause
+- Pillow: MIT-CMU
+- PyOpenGL and PyOpenGL-accelerate: BSD
+- tomlkit: MIT
+- pywin32 (Windows only): PSF License 2.0
+- PyO3, in the native QFS extension: MIT or Apache 2.0
+- PyInstaller bootloader: GPL 2.0 with the bootloader exception
+- Tabler Icons: MIT, copyright Paweł Kuna
+
+Some of these packages include more libraries under their own licenses."""
 languageMenuLabel = "&Language"
 languageRestartMessage = "The language will change after SC4 PIM-X is restarted."
 appearanceMenuLabel = "&Appearance"
@@ -935,6 +954,7 @@ propEditDemandIdRange = "ID must be a 32-bit unsigned value."
 propEditDemandAmountRange = "Amount must be a 32-bit unsigned value."
 
 [lists]
+aboutDevelopers = ["wouanagaine: original SC4PIM-X (2009)", "CasperVg: decompilation and Python 3 modernization", "TiepiNL: contributor"]
 # Order must match SC4IconMakerDlg.ICON_STYLES.
 LEXTemplateIconStyleNames = ["Folder", "Solid", "Gradient", "Diagonal", "Radial", "Circle", "Ring", "Rounded", "Plate", "Bevel", "Stripes", "Banner"]
 # Order must match SC4IconMakerDlg.ICON_PRESETS.
