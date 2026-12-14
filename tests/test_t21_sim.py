@@ -179,7 +179,7 @@ def test_reasons_read_the_zone_and_wealth_labels():
                     flips=1, min_slope=5.0, max_slope=20.0)
     reasons = cfg.why_not_at(1, 0, 15, 2, 1, False)
     assert [why_not_text(r) for r in reasons] == [
-        "pattern off at (1, 0)", "zone Civic not listed", "wealth $$ not listed", "rotation 1 masked", "unflipped",
+        "pattern off at (1, 0)", "zone Plopped not listed", "wealth $$ not listed", "rotation 1 masked", "unflipped",
         "slope 0 out of range"]
 
 

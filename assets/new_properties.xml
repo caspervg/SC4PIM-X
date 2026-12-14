@@ -5108,7 +5108,7 @@ LotConfigPropertyZoneTypes
     </OPTION>
     <OPTION Value="0x0000000E" Name="Landfill">
     </OPTION>
-    <OPTION Value="0x0000000F" Name="Civic">
+    <OPTION Value="0x0000000F" Name="Plopped">
     </OPTION>
   </PROPERTY>
   <PROPERTY Name="LotConfigPropertyWealthTypes" ID="0x88edc795" Type="Uint8" Count="-3" Default="0x00" ShowAsHex="Y">

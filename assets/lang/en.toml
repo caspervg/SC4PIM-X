@@ -978,7 +978,7 @@ LEXT21ColWealth = "Wealth"
 LEXT21FlipShort = ["Any", "Flipped", "Unflipped"]
 LEXT21ColumnAll = "All"
 # Short zone names for the T21 list, by zone value 0x00..0x0F. L, M, H: low, medium, high density.
-LEXT21ZoneCodes = ["None", "R-L", "R-M", "R-H", "C-L", "C-M", "C-H", "Ag", "I-M", "I-H", "Military", "Airport", "Seaport", "Spaceport", "Landfill", "Civic"]
+LEXT21ZoneCodes = ["None", "R-L", "R-M", "R-H", "C-L", "C-M", "C-H", "Ag", "I-M", "I-H", "Military", "Airport", "Seaport", "Spaceport", "Landfill", "Plopped"]
 # Wealth names by wealth value 0..3.
 LEXT21WealthNames = ["None", "$", "$$", "$$$"]
 LEXColumnFilterAll = "All"
@@ -1115,7 +1115,7 @@ LEXT21PatternGridTip = "Pattern bytes: %s"
 LEXT21PatternPresets = ["All", "Checker", "Diagonal", "Invert", "Clear"]
 LEXT21GroupZones = "Zones next to the tile"
 LEXT21ZoneGroups = ["Unzoned", "Residential", "Commercial", "Industrial", "Other zones", "Civic and plopped buildings"]
-LEXT21ZoneLabels = ["None", "Low", "Medium", "High", "Low", "Medium", "High", "Agriculture", "Medium", "High", "Military", "Airport", "Seaport", "Spaceport", "Landfill", "Civic"]
+LEXT21ZoneLabels = ["None", "Low", "Medium", "High", "Low", "Medium", "High", "Agriculture", "Medium", "High", "Military", "Airport", "Seaport", "Spaceport", "Landfill", "Plopped"]
 LEXT21ZoneButtons = ["All zones", "No zones"]
 LEXT21GroupWealth = "Wealth next to the tile"
 LEXT21GroupSlope = "Slope"

@@ -57,14 +57,14 @@ def test_checked_rules_are_written(tmp_path):
 
 
 def test_zone_rows_cover_every_zone_value_once():
-    # 0x00 unzoned to 0x0F civic/plopped, as in the SC4 Evermore T21 tutorial.
+    # 0x00 unzoned to 0x0F plopped, as in the SC4 Evermore T21 tutorial.
     flat = [z for group in ZONE_GROUPS for z in group]
     assert sorted(flat) == list(range(16))
     assert len(translation.LEXT21ZoneGroups) == len(ZONE_GROUPS)
     assert len(translation.LEXT21ZoneLabels) == len(translation.LEXT21ZoneCodes) == len(ZONES) == 16
     assert [z.code for z in ZONES] == list(range(16))
-    # Zone 0x07 is agriculture and 0x0F is civic (plopped buildings), as in the game rules page.
-    assert translation.LEXT21ZoneCodes[7] == "Ag" and translation.LEXT21ZoneCodes[15] == "Civic"
+    # Zone 0x07 is agriculture and 0x0F is plopped buildings, as in cISC4ZoneManager::ZoneType.
+    assert translation.LEXT21ZoneCodes[7] == "Ag" and translation.LEXT21ZoneCodes[15] == "Plopped"
     assert ZONE_GROUPS[3][0] == 7
 
 

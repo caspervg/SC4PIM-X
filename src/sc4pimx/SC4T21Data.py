@@ -110,7 +110,7 @@ ZONES = (
     Zone(0x0C, ZONE_GROUP_OTHER, _GREY),  # seaport
     Zone(0x0D, ZONE_GROUP_OTHER, _GREY),  # spaceport
     Zone(0x0E, ZONE_GROUP_OTHER, _GREY, checks_diagonals=True),  # landfill
-    Zone(0x0F, ZONE_GROUP_CIVIC, _GREY),  # civic: plopped buildings
+    Zone(0x0F, ZONE_GROUP_CIVIC, _GREY),  # plopped buildings: civic buildings, parks and landmarks
 )
 # Zone values per group, in the order of LEXT21ZoneGroups.
 ZONE_GROUPS = tuple(tuple(z.code for z in ZONES if z.group == g) for g in range(ZONE_GROUP_CIVIC + 1))

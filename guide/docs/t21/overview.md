@@ -70,7 +70,7 @@ thousands of T21s of the NAM. [T21 Properties](./t21-properties) shows all the r
 
 The zone codes are `None`, `R-L`, `R-M`, `R-H` (residential low, medium, high density), `C-L`,
 `C-M`, `C-H` (commercial), `Ag` (agriculture), `I-M`, `I-H` (industry medium and high density),
-`Military`, `Airport`, `Seaport`, `Spaceport`, `Landfill` and `Civic` (plopped buildings).
+`Military`, `Airport`, `Seaport`, `Spaceport`, `Landfill` and `Plopped` (plopped buildings).
 
 Each T21 has a status that tells where it comes from. The **Status** column of
 [T21s per Tile](./tiles-and-picks) shows it, and the filter text field of the list finds it. The

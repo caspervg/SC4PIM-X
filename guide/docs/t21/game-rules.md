@@ -87,18 +87,18 @@ The zone of a network tile comes from the cells next to it:
 | 6 | R-H |
 | 7 | R-M |
 | 8 | Ag |
-| 9 | Military, Airport, Seaport, Spaceport, Civic |
+| 9 | Military, Airport, Seaport, Spaceport, Plopped |
 | 10 | Landfill |
 | 11 (lowest) | None |
 
-The zone is the zoning of the cell. The cell does not need a building. Civic (`0x0F`) is the
+The zone is the zoning of the cell. The cell does not need a building. Plopped (`0x0F`) is the
 zone value of plopped buildings, for example parks, schools and landmarks.
 
 Examples:
 
 - A road between R-M on the west and C-L on the east has the zone C-L.
 - A road between farms on one side and R-L on the other side has the zone R-L.
-- A road with only a park next to it has the zone Civic.
+- A road with only a park next to it has the zone Plopped.
 
 ## Wealth of a Tile
 
@@ -202,7 +202,7 @@ sidewalk:
 | No zone | None |
 | All zones except agriculture and landfill: `$` | `0x08100000`, worn paving |
 | All zones except agriculture and landfill: no wealth or `$$` | `0x08200000`, plain paving |
-| Residential, commercial, the other zones and civic: `$$$` | `0x08300000`, high-wealth paving |
+| Residential, commercial, the other zones and plopped buildings: `$$$` | `0x08300000`, high-wealth paving |
 | Industry: `$$$` | `0x08200000`, plain paving |
 | Agriculture and landfill | `0x08400000`, dirt |
 
