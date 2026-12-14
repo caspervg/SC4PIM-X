@@ -14,6 +14,7 @@ from .SC4T21Data import (
     FLIP_ANY,
     FLIP_FLIPPED_ONLY,
     FLIP_UNFLIPPED_ONLY,
+    PATTERN_PRESETS,
     WEALTH_NAMES,
     T21Config,
     apply_t21_config,
@@ -23,6 +24,7 @@ from .SC4T21Data import (
     parse_t21_config,
     parse_tile_id_text,
     pattern_cell_active,
+    preset_pattern,
     replace_tile_id,
     set_pattern_cell,
     t21_problems,
@@ -54,7 +56,7 @@ class PatternGridControl(wx.Panel):
         on_change: Optional[Callable[[Tuple[int, int, int, int], int], None]] = None,
     ):
         super().__init__(parent)
-        self._pattern = normalize_pattern(pattern, default_all=False)
+        self._pattern = normalize_pattern(pattern)
         self._grid_size = normalize_pattern_size(grid_size)
         self._on_change = on_change
         self._buttons = [[None] * 4 for _ in range(4)]
@@ -70,10 +72,11 @@ class PatternGridControl(wx.Panel):
         outer.Add(grid, 1, wx.EXPAND | wx.ALL, 4)
 
         presets = wx.BoxSizer(wx.HORIZONTAL)
-        for label, handler in zip(LEXT21PatternPresets, (self._preset_all, self._preset_checker, self._preset_diag,
-                                                         self._preset_invert, self._preset_clear)):
+        actions = [lambda name=name: preset_pattern(name, self._grid_size) for name in PATTERN_PRESETS]
+        actions += [lambda: invert_pattern(self._pattern, self._grid_size), lambda: (0, 0, 0, 0)]
+        for label, action in zip(LEXT21PatternPresets, actions):
             b = wx.Button(self, label=label, size=(-1, 24), style=wx.BU_EXACTFIT)
-            b.Bind(wx.EVT_BUTTON, handler)
+            b.Bind(wx.EVT_BUTTON, lambda _e, a=action: self.set_pattern(a()))
             presets.Add(b, 0, wx.RIGHT, 3)
         outer.Add(presets, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 4)
 
@@ -90,7 +93,7 @@ class PatternGridControl(wx.Panel):
 
     def load(self, pattern: Tuple[int, int, int, int], grid_size: int) -> None:
         """Show a pattern without calling on_change."""
-        self._pattern = normalize_pattern(pattern, default_all=False)
+        self._pattern = normalize_pattern(pattern)
         self._grid_size = normalize_pattern_size(grid_size)
         self._sync_ui()
 
@@ -100,7 +103,7 @@ class PatternGridControl(wx.Panel):
         self._notify()
 
     def set_pattern(self, pattern: Tuple[int, int, int, int]) -> None:
-        self._pattern = normalize_pattern(pattern, default_all=False)
+        self._pattern = normalize_pattern(pattern)
         self._sync_ui()
         self._notify()
 
@@ -108,30 +111,6 @@ class PatternGridControl(wx.Panel):
         self._pattern = set_pattern_cell(self._pattern, self._grid_size, gx, gz, bool(evt.IsChecked()))
         self._sync_ui()
         self._notify()
-
-    def _preset_all(self, _evt) -> None:
-        mask = (1 << self._grid_size) - 1
-        self.set_pattern(tuple(mask if r < self._grid_size else 0 for r in range(4)))
-
-    def _preset_checker(self, _evt) -> None:
-        vals = [0, 0, 0, 0]
-        for gz in range(self._grid_size):
-            for gx in range(self._grid_size):
-                if (gx + gz) % 2 == 0:
-                    vals[gz] |= 1 << gx
-        self.set_pattern(tuple(vals))
-
-    def _preset_diag(self, _evt) -> None:
-        vals = [0, 0, 0, 0]
-        for i in range(self._grid_size):
-            vals[i] = 1 << i
-        self.set_pattern(tuple(vals))
-
-    def _preset_invert(self, _evt) -> None:
-        self.set_pattern(invert_pattern(self._pattern, self._grid_size))
-
-    def _preset_clear(self, _evt) -> None:
-        self.set_pattern((0, 0, 0, 0))
 
     def _sync_ui(self) -> None:
         n = self._grid_size
@@ -159,7 +138,7 @@ class T21PropertiesDialog(sc.SizedDialog):
         self.virtual_dat = virtual_dat
         self.read_only = bool(read_only)
         self.cfg = parse_t21_config(exemplar)
-        self._tile_ids = tuple(t for t in self.cfg.tile_ids if t) or ()
+        self._tile_ids = tuple(t for t in self.cfg.tile_ids if t)
         self._resolver = virtual_dat.GetNetworkTileResolver() if virtual_dat is not None else None
 
         outer = self.GetContentsPane()
@@ -286,11 +265,12 @@ class T21PropertiesDialog(sc.SizedDialog):
             cb.SetValue(z in self.cfg.zones)
         zone_box.Add(zgrid, 0, wx.ALL, 4)
         z_btns = wx.BoxSizer(wx.HORIZONTAL)
+        self._zone_buttons = []
         for label, on in zip(LEXT21ZoneButtons, (True, False)):
             b = wx.Button(sb, label=label, size=(-1, 22), style=wx.BU_EXACTFIT)
             b.Bind(wx.EVT_BUTTON, lambda _e, v=on: self._set_zones(range(16), v))
             z_btns.Add(b, 0, wx.RIGHT, 3)
-            self._zone_heads.append((b, ()))
+            self._zone_buttons.append(b)
         zone_box.Add(z_btns, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 4)
         pane.GetSizer().Add(zone_box, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         self._sync_zone_heads()
@@ -331,7 +311,7 @@ class T21PropertiesDialog(sc.SizedDialog):
             for ctrl in (self.name_ctrl, self.size_choice, self.pattern_grid, self.slope_cb,
                          *self.tile_buttons, *self.rot_checks, *self.flip_radios.values(),
                          *self.wealth_checks.values(), *self.zone_checks.values(),
-                         *(h for h, _zones in self._zone_heads)):
+                         *(h for h, _zones in self._zone_heads), *self._zone_buttons):
                 ctrl.Enable(False)
 
         self.SetButtonSizer(dialog_button_sizer(self, wx.CANCEL if self.read_only else (wx.OK | wx.CANCEL)))
@@ -369,10 +349,11 @@ class T21PropertiesDialog(sc.SizedDialog):
 
     def _on_add_tile(self, _evt) -> None:
         tid = self._pick_tile(self._selected_tile())
-        if tid is not None and tid not in self._tile_ids:
+        if tid is None:
+            return
+        if tid not in self._tile_ids:
             self._tile_ids += (tid,)
-        if tid is not None:
-            self._fill_tile_list(self._tile_ids.index(tid))
+        self._fill_tile_list(self._tile_ids.index(tid))
 
     def _on_change_tile(self, _evt) -> None:
         old = self._selected_tile()
@@ -439,8 +420,6 @@ class T21PropertiesDialog(sc.SizedDialog):
 
     def _sync_zone_heads(self) -> None:
         for head, zones in self._zone_heads:
-            if not zones:
-                continue
             n = sum(self.zone_checks[z].IsChecked() for z in zones)
             head.Set3StateValue(
                 wx.CHK_CHECKED if n == len(zones) else wx.CHK_UNCHECKED if n == 0 else wx.CHK_UNDETERMINED
@@ -473,7 +452,7 @@ class T21PropertiesDialog(sc.SizedDialog):
         return T21Config(
             name=name,
             has_name_prop=bool(name),
-            tile_ids=tuple(self._tile_ids) or (0,),
+            tile_ids=self._tile_ids,
             pattern=self.pattern_grid.pattern,
             has_pattern_prop=True,
             pattern_size=grid_size,

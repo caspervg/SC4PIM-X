@@ -6,14 +6,14 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 import wx
 
 from . import UITheme
 from .SC4LETools import BitmapFromPIL
 from .SC4NetworkRules import tile_piece_names
-from .SC4T21Data import T21Desc, analyze_tile_conflicts, pattern_claims
+from .SC4T21Data import T21Desc, TileConflictReport, analyze_tile_conflicts, pattern_claims
 from .TablerIcons import dialog_button_sizer
 from .translation import *  # noqa: F401,F403
 
@@ -25,10 +25,20 @@ TILE_FILTER_ALL, TILE_FILTER_ERRORS, TILE_FILTER_SHARED = range(3)
 @dataclass
 class TileRow:
     tile_id: int
-    t21s: List[T21Desc]
-    max_odds: int
-    errors: int
+    report: TileConflictReport
     search_text: str
+
+    @property
+    def t21s(self) -> List[T21Desc]:
+        return self.report.active + self.report.shadowed
+
+    @property
+    def max_odds(self) -> int:
+        return self.report.max_odds
+
+    @property
+    def errors(self) -> int:
+        return self.report.problem_count
 
 
 def build_tile_rows(virtual_dat) -> List[TileRow]:
@@ -41,10 +51,10 @@ def build_tile_rows(virtual_dat) -> List[TileRow]:
     rows = []
     for tid in sorted(set(index) | set(shadowed)):
         active = list(index.get(tid, ()))
-        report = analyze_tile_conflicts(active, tile_id=tid, shadowed_list=shadowed.get(tid, ()))
+        report = analyze_tile_conflicts(active, shadowed_list=shadowed.get(tid, ()))
         t21s = report.active + report.shadowed
         text = " ".join(["0x%08x" % tid] + [f"{d.name} {os.path.basename(d.fileName)}" for d in t21s]).lower()
-        rows.append(TileRow(tid, t21s, report.max_odds, report.problem_count, text))
+        rows.append(TileRow(tid, report, text))
     return rows
 
 
@@ -236,9 +246,13 @@ class ConflictInspectorDlg(wx.Dialog):
         self.summary_lbl.SetLabel(LEXT21TilesSummary % (len(self._rows), errors))
         self._apply_filter(select_tile_id)
 
-    def _selected_tile_id(self) -> Optional[int]:
+    def _selected_row(self) -> Optional[TileRow]:
         idx = self.tile_list.GetFirstSelected()
-        return self.tile_list.rows[idx].tile_id if 0 <= idx < len(self.tile_list.rows) else None
+        return self.tile_list.rows[idx] if 0 <= idx < len(self.tile_list.rows) else None
+
+    def _selected_tile_id(self) -> Optional[int]:
+        row = self._selected_row()
+        return row.tile_id if row else None
 
     def _apply_filter(self, select_tile_id: Optional[int] = None) -> None:
         if select_tile_id is None:
@@ -255,12 +269,9 @@ class ConflictInspectorDlg(wx.Dialog):
 
     def _load_tile(self) -> None:
         self.t21_list.DeleteAllItems()
-        idx = self.tile_list.GetFirstSelected()
-        row = self.tile_list.rows[idx] if 0 <= idx < len(self.tile_list.rows) else None
-        self._descs = list(row.t21s) if row else []
-        report = analyze_tile_conflicts([d for d in self._descs if not d.is_shadowed],
-                                        shadowed_list=[d for d in self._descs if d.is_shadowed])
-        self._odds, self._problems = report.odds, report.problems
+        row = self._selected_row()
+        self._descs = row.t21s if row else []
+        self._odds, self._problems = (row.report.odds, row.report.problems) if row else ({}, {})
         for desc in self._descs:
             i = self.t21_list.InsertItem(self.t21_list.GetItemCount(), desc.name)
             n = self._odds.get(desc)
@@ -329,6 +340,19 @@ def copy_path_problem(mode: str, path: str, src_path: str, is_protected: Callabl
     if mode in (COPY_OVERRIDE, COPY_REMOVE) and same:
         return LEXT21CopySameFile
     return None
+
+
+def copy_iid_problem(text: str, in_use: Callable[[int], bool]) -> Tuple[Optional[int], Optional[str]]:
+    """(IID, None) for a free IID in *text*, else (None, the message for the user)."""
+    try:
+        iid = int(text.strip(), 0)
+    except ValueError:
+        iid = -1
+    if not 0 < iid <= 0xFFFFFFFF:
+        return None, LEXT21CopyBadIid
+    if in_use(iid):
+        return None, LEXT21CopyIidInUse % iid
+    return iid, None
 
 
 class CopyT21Dlg(wx.Dialog):
@@ -427,14 +451,7 @@ class CopyT21Dlg(wx.Dialog):
         if problem is None and not name:
             problem = LEXT21NewNoName
         if problem is None and self.mode in NEW_ID_MODES:
-            try:
-                iid = int(self.iid_ctrl.GetValue().strip(), 0)
-            except ValueError:
-                iid = -1
-            if not 0 < iid <= 0xFFFFFFFF:
-                problem = LEXT21CopyBadIid
-            elif self._iid_in_use(iid):
-                problem = LEXT21CopyIidInUse % iid
+            iid, problem = copy_iid_problem(self.iid_ctrl.GetValue(), self._iid_in_use)
         if problem:
             wx.MessageBox(problem, self.GetTitle(), wx.OK | wx.ICON_WARNING, self)
             return
@@ -535,7 +552,7 @@ class _LazyTileGrid(wx.VScrolledWindow):
                 self._bitmaps.pop(next(iter(self._bitmaps)))
             self.Refresh(False)
         except Exception:
-            pass
+            logger.debug("Thumbnail of tile 0x%08X failed", tile_id, exc_info=True)
 
     def _on_paint(self, _evt) -> None:
         dc = wx.AutoBufferedPaintDC(self)
@@ -613,6 +630,29 @@ class _LazyTileGrid(wx.VScrolledWindow):
         evt.Skip()
 
 
+PICKER_KINDS = (None, "fsh", "s3d")
+
+
+def filter_browse_tiles(items, query: str, kind: Optional[str], need_path: bool, need_t21: bool,
+                        names: Callable[[], Dict[int, List[str]]]) -> list:
+    """The picker tiles that pass the filters. *names* is called only for a text search, because it reads RUL0."""
+    query = query.strip().lower()
+    out = []
+    for item in items:
+        if kind is not None and item.kind != kind:
+            continue
+        if need_path and not item.has_sc4path:
+            continue
+        if need_t21 and item.t21_count == 0:
+            continue
+        if query and query not in f"0x{item.tile_id:08x}" \
+                and query not in os.path.basename(item.source_file).lower() \
+                and not any(query in n.lower() for n in names().get(item.tile_id, ())):
+            continue
+        out.append(item)
+    return out
+
+
 class NetworkTilePickerDlg(wx.Dialog):
     """Visual picker for network FSH / S3D tile IDs with lazy thumbnail decoding."""
 
@@ -665,29 +705,10 @@ class NetworkTilePickerDlg(wx.Dialog):
         UITheme.apply_app_icon(self)
 
     def _apply_filters(self, initial_tile_id: Optional[int] = None) -> None:
-        query = self.search_ctrl.GetValue().strip().lower()
-        kind_idx = self.kind_choice.GetSelection()
-        need_path = self.path_cb.IsChecked()
-        need_t21 = self.t21_cb.IsChecked()
-
-        filtered = []
-        for item in self._all_tiles:
-            if kind_idx == 1 and item.kind != "fsh":
-                continue
-            if kind_idx == 2 and item.kind != "s3d":
-                continue
-            if need_path and not item.has_sc4path:
-                continue
-            if need_t21 and item.t21_count == 0:
-                continue
-            if query:
-                hex_str = f"0x{item.tile_id:08x}"
-                if query not in hex_str and query not in os.path.basename(item.source_file).lower() and not any(
-                    query in n.lower() for n in self._names().get(item.tile_id, ())
-                ):
-                    continue
-            filtered.append(item)
-
+        filtered = filter_browse_tiles(
+            self._all_tiles, self.search_ctrl.GetValue(), PICKER_KINDS[self.kind_choice.GetSelection()],
+            self.path_cb.IsChecked(), self.t21_cb.IsChecked(), self._names,
+        )
         self.grid.set_items(filtered, initial_tile_id=initial_tile_id)
         self.status_lbl.SetLabel(LEXT21PickerCount % (len(filtered), len(self._all_tiles)))
 

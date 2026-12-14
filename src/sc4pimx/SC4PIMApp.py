@@ -52,9 +52,6 @@ from .SC4LotPreview import *
 from .SC4MenuScanner import EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP, invalidate_menu_cache
 from .SC4T21Data import (
     EXEMPLAR_TYPE_T21,
-    FLIP_ANY,
-    FLIP_FLIPPED_ONLY,
-    FLIP_UNFLIPPED_ONLY,
     PROP_PATTERN_SIZE,
     WEALTH_NAMES,
     T21_CATEGORY_ID,
@@ -69,8 +66,8 @@ from .SC4T21Data import (
     build_variant_t21,
     format_tile_ids,
     is_protected_archive,
+    T21_SCOPES,
     t21_display_name,
-    t21_problems,
 )
 from .settings import *
 from .TablerIcons import dialog_button, dialog_button_sizer, icon_bitmap, icon_button, set_button_icon
@@ -541,6 +538,15 @@ def _write_entries_atomic(file_name, entries, bRecompress=True):
         raise
 
 
+def _same_tab(a, b):
+    """A shadowed T21 shares the TGI of the active copy, but not its tab."""
+    if a is b:
+        return True
+    if getattr(a, 'is_shadowed', False) or getattr(b, 'is_shadowed', False):
+        return False
+    return a.exemplar.entry.tgi == b.exemplar.entry.tgi
+
+
 def _next_backup_path(file_name):
     """Return a non-destructive backup name next to *file_name*."""
     candidate = file_name + '.bak'
@@ -774,6 +780,15 @@ def _deduplicate_entries(entries):
             order.append(entry.tgi)
         by_tgi[entry.tgi] = entry
     return [by_tgi[tgi] for tgi in order]
+
+
+def _index_t21(virtual_dat, entry, maxis_folder):
+    desc = T21Desc(entry, virtual_dat, maxis_folder=maxis_folder, release_exemplar=True)
+    virtual_dat.RegisterT21Descriptor(desc)
+    t21_cat = virtual_dat.categories.get(T21_CATEGORY_ID)
+    if t21_cat is not None:
+        t21_cat.descriptors.append(desc)
+        desc.cats.append(t21_cat.ID)
 
 
 def publish_new_t21_entry(nb, virtual_dat, maxis_folder, entry, is_override=False):
@@ -2675,13 +2690,7 @@ class MyTreeCtrl(wx.TreeCtrl):
                 exemplar = entry.exemplar
             _0x10 = exemplar.GetProp(16)
             if _0x10 is not None and _0x10[0] == EXEMPLAR_TYPE_T21:
-                maxis_dir = getattr(self.parent, 'maxisFolder', None)
-                desc = T21Desc(entry, virtual_dat, maxis_folder=maxis_dir, release_exemplar=True)
-                virtual_dat.RegisterT21Descriptor(desc)
-                t21_cat = virtual_dat.categories.get(T21_CATEGORY_ID)
-                if t21_cat is not None:
-                    t21_cat.descriptors.append(desc)
-                    desc.cats.append(t21_cat.ID)
+                _index_t21(virtual_dat, entry, getattr(self.parent, 'maxisFolder', None))
             else:
                 entry.exemplar.free()
                 del entry.exemplar
@@ -2706,13 +2715,7 @@ class MyTreeCtrl(wx.TreeCtrl):
             desc = None
             _0x10 = exemplar.GetProp(16)
             if _0x10 is not None and _0x10[0] == EXEMPLAR_TYPE_T21:
-                maxis_dir = getattr(self.parent, 'maxisFolder', None)
-                desc = T21Desc(entry, virtual_dat, maxis_folder=maxis_dir, release_exemplar=True)
-                virtual_dat.RegisterT21Descriptor(desc)
-                t21_cat = virtual_dat.categories.get(T21_CATEGORY_ID)
-                if t21_cat is not None:
-                    t21_cat.descriptors.append(desc)
-                    desc.cats.append(t21_cat.ID)
+                _index_t21(virtual_dat, entry, getattr(self.parent, 'maxisFolder', None))
                 return
             if _0x10 is not None and _0x10[0] == 30:
                 desc = PropDesc(entry)
@@ -2739,42 +2742,26 @@ class MyTreeCtrl(wx.TreeCtrl):
         return
 
 
-_T21_RULE_COLUMNS = ('rot', 'flip', 'zones', 'wealth', 'size', 'props')
-_T21_FLIP_INDEX = {FLIP_ANY: 0, FLIP_FLIPPED_ONLY: 1, FLIP_UNFLIPPED_ONLY: 2}
+_T21_RULE_COLUMNS = ('zones', 'wealth')
 # Above this many values, a column filter list is too long to use. The search box is better there.
 _COLUMN_FILTER_MAX_VALUES = 60
 
 
 def _t21_column_tokens(desc, key):
     """The values of a T21 rule column. A row can have several, for example one per zone."""
-    if key == 'rot':
-        return {str(r) for r in range(4) if (desc.rotations >> r) & 1}
     if key == 'zones':
         return {LEXT21ZoneCodes[z] for z in desc.zones if 0 <= z < len(LEXT21ZoneCodes)}
-    if key == 'wealth':
-        return {WEALTH_NAMES.get(w, str(w)) for w in desc.wealths}
-    return {_t21_column_text(desc, key)}
+    return {WEALTH_NAMES.get(w, str(w)) for w in desc.wealths}
 
 
 def _t21_column_text(desc, key):
-    if key == 'rot':
-        return ''.join(sorted(_t21_column_tokens(desc, key))) or '-'
-    if key == 'flip':
-        idx = _T21_FLIP_INDEX.get(desc.flips)
-        return LEXT21FlipShort[idx] if idx is not None else str(desc.flips)
     if key == 'zones':
         if set(desc.zones) >= set(range(16)):
             return LEXT21ColumnAll
         return ' '.join(LEXT21ZoneCodes[z] for z in sorted(set(desc.zones)) if 0 <= z < len(LEXT21ZoneCodes))
-    if key == 'wealth':
-        if set(desc.wealths) >= set(WEALTH_NAMES):
-            return LEXT21ColumnAll
-        return ','.join(WEALTH_NAMES.get(w, str(w)) for w in sorted(set(desc.wealths)))
-    if key == 'size':
-        return '%dx%d' % (desc.pattern_size, desc.pattern_size)
-    if key == 'props':
-        return str(desc.prop_count)
-    return ''
+    if set(desc.wealths) >= set(WEALTH_NAMES):
+        return LEXT21ColumnAll
+    return ','.join(WEALTH_NAMES.get(w, str(w)) for w in sorted(set(desc.wealths)))
 
 
 def _column_token_sort_key(key, token):
@@ -2784,8 +2771,6 @@ def _column_token_sort_key(key, token):
         names = list(WEALTH_NAMES.values())
         if token in names:
             return (0, names.index(token), '')
-    if key in ('props', 'size') and token[:1].isdigit():
-        return (0, int(token.split('x')[0]), '')
     return (1, 0, token.casefold())
 
 
@@ -2972,8 +2957,6 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
                 return format_tile_ids(getattr(data, 'tile_ids', ()))
             if key in _T21_RULE_COLUMNS:
                 return _t21_column_text(data, key) if isinstance(data, T21Desc) else ''
-            if key == 'status':
-                return data.status_badge() if isinstance(data, T21Desc) else ''
             if key == 'tgi':
                 tgi = data.tgi if isinstance(data, T21Desc) else data.exemplar.entry.tgi
                 return '%08X-%08X-%08X' % (tgi[0], tgi[1], tgi[2])
@@ -3017,8 +3000,6 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
                     return entry.dateUpdated
                 except Exception:
                     return 0
-            if key in ('props', 'size') and isinstance(data, T21Desc):
-                return '%010d' % (data.prop_count if key == 'props' else data.pattern_size)
             return self._column_value(data, key).upper()
 
         try:
@@ -3029,7 +3010,7 @@ class VirtualListCtrl(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
         self._refilter()
 
     def _column_tokens(self, data, key):
-        if key in ('rot', 'zones', 'wealth') and isinstance(data, T21Desc):
+        if key in _T21_RULE_COLUMNS and isinstance(data, T21Desc):
             return _t21_column_tokens(data, key)
         return {self._column_value(data, key)}
 
@@ -3366,10 +3347,12 @@ class NoteBookPanel(wx.Panel):
         return
 
     def _safe_exemplar_name(self):
+        if self.exemplar.IsT21():
+            return t21_display_name(self.exemplar, self.exemplar.entry)
         name_prop = self.exemplar.GetProp(32)
-        if name_prop and len(name_prop) > 0 and str(name_prop[0]).strip():
+        if name_prop and str(name_prop[0]).strip():
             return name_prop[0]
-        return t21_display_name(self.exemplar, self.exemplar.entry)
+        return '0x%08X' % self.exemplar.entry.tgi[2]
 
     def UndoInCaseModified(self):
         instance_id = self.exemplar.entry.tgi[2]
@@ -3953,11 +3936,7 @@ class NoteBookPanel(wx.Panel):
         texEntry = self.virtual_dat.getEntry(2238569388, 1782082854, IID)
         if texEntry is not None:
             texEntry.content = texEntry.rawContent = None
-        name_prop = self.exemplar.GetProp(32)
-        if name_prop and len(name_prop) > 0 and str(name_prop[0]).strip():
-            self.descriptor.name = name_prop[0]
-        else:
-            self.descriptor.name = t21_display_name(self.exemplar, self.exemplar.entry)
+        self.descriptor.name = self._safe_exemplar_name()
         if isinstance(self.descriptor, T21Desc):
             self.virtual_dat.RefreshT21Descriptor(self.descriptor, self.exemplar)
         self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
@@ -5125,7 +5104,7 @@ class NoteBookPanel(wx.Panel):
         read_only = is_protected_archive(self.exemplar.entry.fileName, self._maxis_folder())
         dlg = T21PropertiesDialog(self, self.exemplar, self.virtual_dat, read_only=read_only)
         try:
-            if dlg.ShowModal() == wx.ID_OK and not read_only:
+            if dlg.ShowModal() == wx.ID_OK:
                 if dlg.apply_to_exemplar():
                     self.descriptor.name = self._safe_exemplar_name()
                     if isinstance(self.descriptor, T21Desc):
@@ -5142,44 +5121,24 @@ class NoteBookPanel(wx.Panel):
             dlg.Destroy()
 
     def _open_t21_desc_from_inspector(self, desc):
-        self.parent.AddNewDesc(desc, self.virtual_dat, False)
-        page = self.parent.GetPage(self.parent.GetSelection())
-        frame = LotEditorWin(page, -1, LEXT21EditorTitle + ' - ' + desc.name, size=(960, 820))
-        frame.descPage = page
-        frame.Display(desc.exemplar, self.virtual_dat)
-        frame.Show()
-        page.lotEditorWin = frame
-        return frame
-
-    def _publish_new_t21_entry(self, entry, is_override=False):
-        return publish_new_t21_entry(self.parent, self.virtual_dat, self._maxis_folder(), entry, is_override)
+        page = self.parent.AddNewDesc(desc, self.virtual_dat, False)
+        page.OnOpenT21Editor(None)
+        return page.lotEditorWin
 
     def copy_t21(self, desc, modes=None):
         """Ask how to copy *desc*, write the copy, and open it. Returns the new descriptor or None."""
-        from .T21ManagerDlg import COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT, CopyT21Dlg
+        from .T21ManagerDlg import COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT
 
         maxis = self._maxis_folder()
-        gid = desc.tgi[1]
-        tgis = self.virtual_dat.TGIIndex
-        dlg = CopyT21Dlg(
-            self,
-            name=desc.name,
-            src_path=desc.fileName,
-            src_protected=is_protected_archive(desc.fileName, maxis),
-            plugins_dir=getattr(self.parent.parent, 'rootFolder', '') or os.getcwd(),
-            stem=_safe_conversion_file_stem(desc.name),
-            suggested_iid=allocate_unique_t21_iid(self.virtual_dat, gid),
-            iid_in_use=lambda iid: (EXEMPLAR_TYPE_ID, gid, iid) in tgis,
-            is_protected=lambda path: is_protected_archive(path, maxis),
-            modes=modes or (COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE),
-        )
+        dlg = self.parent.parent.t21_copy_dialog(self, name=desc.name, src_path=desc.fileName, gid=desc.tgi[1],
+                                                 modes=modes or (COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE))
         try:
             if dlg.ShowModal() != wx.ID_OK:
                 return None
             mode, path, iid = dlg.mode, dlg.path, dlg.iid
         finally:
             dlg.Destroy()
-        kwargs = dict(append_existing=os.path.exists(path), maxis_folder=maxis)
+        kwargs = dict(maxis_folder=maxis)
         try:
             if mode == COPY_OVERRIDE:
                 entry, _ex = build_override_t21(desc.entry, self.virtual_dat, path, **kwargs)
@@ -5193,7 +5152,8 @@ class NoteBookPanel(wx.Panel):
             logger.exception('Copying T21 %s to %s failed', desc.name, path)
             wx.MessageBox(str(exc), LEXT21CopyFailedTitle, wx.OK | wx.ICON_ERROR, self)
             return None
-        return self._publish_new_t21_entry(entry, is_override=mode in (COPY_OVERRIDE, COPY_REMOVE))
+        return publish_new_t21_entry(self.parent, self.virtual_dat, maxis, entry,
+                                     is_override=mode in (COPY_OVERRIDE, COPY_REMOVE))
 
     def OnCopyT21(self, event):
         if isinstance(self.descriptor, T21Desc):
@@ -6122,7 +6082,7 @@ class SC4NoteBook(wx.Notebook):
             self.parent.viewer.s3d_mesh = None
             self.parent.viewer.refresh(False)
         for i, desc in enumerate(self.descriptors):
-            if descriptor.exemplar.entry.tgi == desc.exemplar.entry.tgi:
+            if _same_tab(descriptor, desc):
                 self.ChangeSelection(i)
                 self.RestorePage(i)
                 return
@@ -6183,7 +6143,7 @@ class SC4NoteBook(wx.Notebook):
             self.parent.viewer.s3d_mesh = None
             self.parent.viewer.refresh(False)
         for i, desc in enumerate(self.descriptors):
-            if descriptor.exemplar.entry.tgi == desc.exemplar.entry.tgi:
+            if _same_tab(descriptor, desc):
                 self.RefreshOpenDescriptor(descriptor, virtualDAT)
                 # Keep the visible title synchronized even when the tab was
                 # already refreshed earlier in the override commit path.
@@ -7552,7 +7512,7 @@ class MainFrame(wx.Frame):
     def new_t21(self, tile_id=None):
         """Ask for a tile, a name and a file, write a new T21 there, and open it in the T21 Editor.
         Returns the editor or None."""
-        from .T21ManagerDlg import COPY_NEW, CopyT21Dlg, NetworkTilePickerDlg
+        from .T21ManagerDlg import COPY_NEW, NetworkTilePickerDlg
 
         vdat = self.virtualDAT
         if tile_id is None:
@@ -7565,19 +7525,8 @@ class MainFrame(wx.Frame):
                 dlg.Destroy()
         # Piece LTEXTs are often hover sentences, so they make poor default names.
         default_name = "T21 0x%08X" % tile_id
-        maxis = getattr(self, 'maxisFolder', None)
-        dlg = CopyT21Dlg(
-            self,
-            name=default_name,
-            src_path="",
-            src_protected=False,
-            plugins_dir=getattr(self, 'rootFolder', '') or os.getcwd(),
-            stem=_safe_conversion_file_stem(default_name),
-            suggested_iid=allocate_unique_t21_iid(vdat, T21_GROUP_ID),
-            iid_in_use=lambda iid: (EXEMPLAR_TYPE_ID, T21_GROUP_ID, iid) in vdat.TGIIndex,
-            is_protected=lambda path: is_protected_archive(path, maxis),
-            modes=(COPY_NEW,),
-        )
+        maxis = self.maxisFolder
+        dlg = self.t21_copy_dialog(self, name=default_name, src_path="", gid=T21_GROUP_ID, modes=(COPY_NEW,))
         try:
             if dlg.ShowModal() != wx.ID_OK:
                 return None
@@ -7585,8 +7534,7 @@ class MainFrame(wx.Frame):
         finally:
             dlg.Destroy()
         try:
-            entry, _ex = build_new_t21([tile_id], vdat, path, name=name, new_iid=iid,
-                                       append_existing=os.path.exists(path), maxis_folder=maxis)
+            entry, _ex = build_new_t21([tile_id], vdat, path, name=name, new_iid=iid, maxis_folder=maxis)
         except Exception as exc:
             logger.exception('Writing a new T21 to %s failed', path)
             wx.MessageBox(str(exc), LEXT21NewTitle, wx.OK | wx.ICON_ERROR, self)
@@ -7596,17 +7544,28 @@ class MainFrame(wx.Frame):
         page.OnOpenT21Editor(None)
         return page.lotEditorWin
 
+    def t21_copy_dialog(self, parent, *, name, src_path, gid, modes):
+        from .T21ManagerDlg import CopyT21Dlg
+
+        maxis, tgis = self.maxisFolder, self.virtualDAT.TGIIndex
+        return CopyT21Dlg(
+            parent,
+            name=name,
+            src_path=src_path,
+            src_protected=bool(src_path) and is_protected_archive(src_path, maxis),
+            plugins_dir=self.rootFolder,
+            stem=_safe_conversion_file_stem(name),
+            suggested_iid=allocate_unique_t21_iid(self.virtualDAT, gid),
+            iid_in_use=lambda iid: (EXEMPLAR_TYPE_ID, gid, iid) in tgis,
+            is_protected=lambda path: is_protected_archive(path, maxis),
+            modes=modes,
+        )
+
     def OnOpenT21ConflictInspector(self, _event):
         from .T21ManagerDlg import ConflictInspectorDlg
 
         def _open_desc(desc):
-            self.nb.AddNewDesc(desc, self.virtualDAT, False)
-            page = self.nb.GetPage(self.nb.GetSelection())
-            frame = LotEditorWin(page, -1, LEXT21EditorTitle + ' - ' + desc.name, size=(960, 820))
-            frame.descPage = page
-            frame.Display(desc.exemplar, self.virtualDAT)
-            frame.Show()
-            page.lotEditorWin = frame
+            self.nb.AddNewDesc(desc, self.virtualDAT, False).OnOpenT21Editor(None)
 
         def _copy(desc):
             page = self.nb.AddNewDesc(desc, self.virtualDAT, False)
@@ -7619,17 +7578,8 @@ class MainFrame(wx.Frame):
             dlg.Destroy()
 
     def OnT21ScopeChange(self, _event):
-        idx = self.t21ScopeChoice.GetSelection()
-        if idx == 1:
-            self.listItems.scope_filter = lambda d: isinstance(d, T21Desc) and d.is_base_game
-        elif idx == 2:
-            self.listItems.scope_filter = lambda d: isinstance(d, T21Desc) and not d.is_base_game
-        elif idx == 3:
-            self.listItems.scope_filter = lambda d: isinstance(d, T21Desc) and (d.is_override or d.is_shadowed)
-        elif idx == 4:
-            self.listItems.scope_filter = lambda d: isinstance(d, T21Desc) and bool(t21_problems(d))
-        else:
-            self.listItems.scope_filter = None
+        rule = T21_SCOPES[max(0, self.t21ScopeChoice.GetSelection())]
+        self.listItems.scope_filter = rule and (lambda d: isinstance(d, T21Desc) and rule(d))
         if _event is not None:
             self.listItems._refilter()
 

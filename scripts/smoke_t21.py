@@ -190,7 +190,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
         def simulate():
             le._t21_sim_cb.SetValue(False)
             le._t21_layout_choice.SetSelection(0)
-            le._t21_sim_piece = None
+            le._t21_state.piece = None
             le._on_t21_sim_change(None)
             le._on_t21_rot_select(next(r for r in range(4) if (le._t21_cfg.rotations >> r) & 1))
             le._t21_flip_cb.SetValue(False)
@@ -198,12 +198,12 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
             le._t21_sim_cb.SetValue(True)
             le._on_t21_sim_change(None)
             le.SetZoom(5)
-            print("    sim default %s:" % le._t21_sim_layout, le._t21_sim_lbl.GetLabel(),
+            print("    sim default %s:" % le._t21_state.layout, le._t21_sim_lbl.GetLabel(),
                   le._t21_piece_choice.GetStringSelection())
-            if le._t21_sim_layout == "piece":
+            if le._t21_state.layout == "piece":
                 for turn in range(4):
                     shot("piece_t%d" % turn)
-                    print("    sim piece turn %d:" % turn, le._t21_sim_piece, le._t21_sim_lbl.GetLabel())
+                    print("    sim piece turn %d:" % turn, le._t21_state.piece, le._t21_sim_lbl.GetLabel())
                     le._on_t21_sim_turn(None)
                 for _ in range(3):
                     le._on_t21_sim_ring(None)
@@ -213,8 +213,8 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
                 le._t21_layout_choice.SetSelection(layout)
                 le._on_t21_sim_change(None)
                 le.on_draw()
-                shot(le._t21_sim_layout)
-                print("    sim %s:" % le._t21_sim_layout, le._t21_sim_lbl.GetLabel())
+                shot(le._t21_state.layout)
+                print("    sim %s:" % le._t21_state.layout, le._t21_sim_lbl.GetLabel())
             le._t21_flip_cb.SetValue(True)
             le._on_t21_flip_toggle(None)
             le.on_draw()
@@ -244,7 +244,7 @@ def run(maxis_dir: Path, keep_open: bool, plugins=(), pick=None, shots=None, lim
             le._t21_open_neighbour(cell)
             other = le.descPage.parent.GetPage(le.descPage.parent.GetSelection()).lotEditorWin
             _pump(app, 200)
-            if not (other._t21_sim and other._t21_tid() == cell.tile and other._t21_tile_rot == cell.rotation):
+            if not (other._t21_state.on and other._t21_tid() == cell.tile and other._t21_state.rotation == cell.rotation):
                 raise RuntimeError("neighbour editor did not keep the neighbourhood")
             print("    opened neighbour:", other._t21_cfg.name, other._t21_sim_text)
             other.Close()

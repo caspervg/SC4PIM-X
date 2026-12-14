@@ -63,8 +63,7 @@ from PIL import Image
 from . import FSHConverter, SC4IconMakerDlg, SC4Matrix, UITheme, treeDnD
 from .ATCReader import ATC
 from .config import load_lot_editor, save_lot_editor
-from .LotTextures import PREVIEW_ZOOM, load_lot_texture
-from .NetworkTileResolver import RAIL_TILE_EXEMPLAR_GROUP
+from .LotTextures import PREVIEW_ZOOM, load_lot_texture, texture_coords_for_flag
 from .paths import background_path
 from .S3DShaders import (
     DAY_PRESET,
@@ -128,6 +127,7 @@ from .SC4PathReader import (
     SC4PATH_GIDS,
     SC4PATH_TYPE,
     SC4PathParseError,
+    mirror_path_file,
     parse_sc4path,
 )
 from .SC4PropTiming import (
@@ -150,23 +150,25 @@ from .SC4T21Data import (
     is_protected_archive,
     normalize_pattern_size,
     parse_t21_config,
-    pattern_cell_active,
     pick_odds,
     replace_tile_id,
     t21_display_name,
     t21_problems,
+    t21_prop_warnings,
     t21_view_rotation,
 )
 from .SC4T21Sim import (
     LAYOUTS,
-    RAIL,
+    T21SimState,
     build_world,
     cell_texture_flag,
     default_layout,
+    is_rail_only,
     under_texture_for,
     view_rotation,
     view_to_view,
     why_not,
+    zone_colour,
 )
 from .SC4TransitLotTools import (
     DEFAULT_TRANSIT_SETTINGS,
@@ -352,20 +354,6 @@ def gl_texture_name(value):
 
 def delete_gl_texture(value):
     glDeleteTextures([gl_texture_name(value)])
-
-
-def texture_coords_for_flag(flag):
-    coords = [(0, 1), (0, 0), (1, 0), (1, 1)]
-    rotation = flag & 15
-    if rotation == 0:
-        coords = [coords[2], coords[3], coords[0], coords[1]]
-    elif rotation == 1:
-        coords = [coords[1], coords[2], coords[3], coords[0]]
-    elif rotation == 3:
-        coords = [coords[3], coords[0], coords[1], coords[2]]
-    if flag & 2147483648 == 2147483648:
-        coords = [(1 - u, v) for u, v in coords]
-    return coords
 
 
 def _atc_anchor_depth(mvp, x, y, z):
@@ -1153,23 +1141,12 @@ class LotEditorWin(wx.Frame):
         self._t21_tile_asset = None
         self._t21_tex_key = None
         self._t21_s3d_viewer = None
-        self._t21_tile_rot = 0
-        self._t21_tile_flip = False
+        self._t21_state = T21SimState()
         self._t21_variation = 0
         self._t21_show_paths = True
         self._t21_show_sidewalks = True
         self._t21_under_key = None
         self._t21_tex_keys = set()
-        self._t21_sim = False
-        self._t21_sim_layout = "run_ns"
-        self._t21_sim_sides = [(1, 1), (1, 1)]
-        self._t21_sim_origin = [0, 0]
-        self._t21_sim_seed = 0
-        self._t21_sim_piece = None
-        self._t21_sim_anchor = None  # (piece, piece cell) that the edited tile sits on
-        # (tile, rotation, flip, piece anchor, offset): the world of another editor, moved so this tile is at (0, 0)
-        self._t21_sim_base = None
-        self._t21_tile_id = None
         self._t21_piece_labels = {}
         self._t21_piece_ids = []
         self._t21_sim_cells = []
@@ -1825,7 +1802,7 @@ class LotEditorWin(wx.Frame):
 
     def _exemplar_lot_size(self):
         """Return (lot_x, lot_y) in tiles; T21 exemplars are implicitly 1x1."""
-        if getattr(self, "is_t21", False):
+        if self.is_t21:
             return (1, 1)
         if hasattr(self, "exemplar"):
             sz = self.exemplar.GetProp(2297284496)
@@ -1837,11 +1814,11 @@ class LotEditorWin(wx.Frame):
         if not hasattr(self, "exemplar"):
             self.lotContextLabel.SetLabel(LEXNoLotLoaded)
             return
-        if getattr(self, "is_t21", False) and self._t21_cfg is not None:
+        if self.is_t21 and self._t21_cfg is not None:
             name = t21_display_name(self.exemplar, self.exemplar.entry)
             tid = self._t21_tid()
             self.lotContextLabel.SetLabel(LEXT21ContextLabel % (
-                name, tid, self._t21_tile_rot, LEXT21ContextFlip[bool(self._t21_tile_flip)], self._t21_cfg.pattern_size
+                name, tid, self._t21_state.rotation, LEXT21ContextFlip[bool(self._t21_state.flipped)], self._t21_cfg.pattern_size
             ))
             return
         name = None
@@ -2338,24 +2315,16 @@ class LotEditorWin(wx.Frame):
         """Inspector text shown when nothing is selected: a lot overview."""
         if not hasattr(self, "exemplar"):
             return LEXInspectorPrompt
-        if getattr(self, "is_t21", False) and self._t21_cfg is not None:
+        if self.is_t21 and self._t21_cfg is not None:
             cfg = self._t21_cfg
             flips = (FLIP_ANY, FLIP_FLIPPED_ONLY, FLIP_UNFLIPPED_ONLY)
             flip_lbl = LEXT21FlipNames[flips.index(cfg.flips)] if cfg.flips in flips else str(cfg.flips)
             warnings = [LEXT21SummaryError % p for p in t21_problems(cfg)]
-            for p_rec in getattr(self, "props", ()):
-                p_desc = self.virtualDAT.FindPropFromID(p_rec[12]) if hasattr(self, "virtualDAT") else None
-                if p_desc is None:
-                    continue
-                p_ex = getattr(p_desc, "exemplar", None)
-                if p_ex is None:
-                    continue
-                if bin(cfg.rotations & 0x0F).count("1") > 1 and p_ex.GetProp(0x27812820) is not None:
-                    warnings.append(LEXT21SummaryWarning % (LEXT21Rkt0Warning, p_desc.name))
-                    break
-                if cfg.flips in (FLIP_ANY, FLIP_FLIPPED_ONLY) and p_ex.GetProp(0x27812824) is not None and p_ex.GetProp(0x27812825) is None:
-                    warnings.append(LEXT21SummaryWarning % (LEXT21Rkt4FlipWarning, p_desc.name))
-                    break
+            descs = (self.virtualDAT.FindPropFromID(p[12]) for p in self.props)
+            props = [(d.name, d.exemplar) for d in descs if d is not None and getattr(d, "exemplar", None) is not None]
+            for text, name in zip((LEXT21Rkt0Warning, LEXT21Rkt4FlipWarning), t21_prop_warnings(cfg, props)):
+                if name is not None:
+                    warnings.append(LEXT21SummaryWarning % (text, name))
             lines = [
                 LEXT21SummaryTitle,
                 "",
@@ -3336,7 +3305,7 @@ class LotEditorWin(wx.Frame):
     def _rotate_pane(self, pane, delta):
         attr = "rotation2D" if pane == "2d" else "rotation3D"
         setattr(self, attr, (getattr(self, attr) + delta) % 4)
-        if getattr(self, "is_t21", False) and pane == "2d":
+        if self.is_t21 and pane == "2d":
             self._t21_user_view_rot = (self._t21_user_view_rot + delta) % 4
         self.glCanvas2D.Refresh(False)
 
@@ -3793,7 +3762,7 @@ class LotEditorWin(wx.Frame):
         # Shift+B toggles the 3D city context; handled before the numeric
         # keymap so it isn't confused with plain 'b' (building mode).
         if event.ShiftDown() and not event.ControlDown() and event.GetKeyCode() in (ord("B"), ord("b")):
-            if getattr(self, "is_t21", False):
+            if self.is_t21:
                 return True
             self.OnToggleCityContext(event)
             return True
@@ -3873,7 +3842,7 @@ class LotEditorWin(wx.Frame):
             25: self.OnRedo,
             99: self.OnFitView,
         }
-        if getattr(self, "is_t21", False) and key in (98, 116, 118, 101, 119, 108, 109):
+        if self.is_t21 and key in (98, 116, 118, 101, 119, 108, 109):
             return True
         if key in func2call.keys():
             func2call[key](event)
@@ -3955,7 +3924,7 @@ class LotEditorWin(wx.Frame):
 
     def OnLotProperties(self, event=None):
         """Size, road access, foundation and elevation tolerance for this lot (or T21 properties)."""
-        if getattr(self, "is_t21", False):
+        if self.is_t21:
             from .T21PropertiesDlg import T21PropertiesDialog
 
             read_only = self._t21_is_read_only()
@@ -4015,7 +3984,7 @@ class LotEditorWin(wx.Frame):
                 continue
             if key == LAYER_CITY_CONTEXT:
                 continue
-            if getattr(self, "is_t21", False) and key in (
+            if self.is_t21 and key in (
                 LAYER_BUILDING, LAYER_BASE, LAYER_OVERLAY, LAYER_WATER, LAYER_LAND, LAYER_TRANSIT
             ):
                 continue
@@ -4833,7 +4802,7 @@ class LotEditorWin(wx.Frame):
 
         if self.LETools:
             self.LETools.ReBuildLot()
-        if not getattr(self, "is_t21", False):
+        if not self.is_t21:
             self._rebuild_city_context()
         self.RefreshAssetBrowser()
         return
@@ -5104,10 +5073,10 @@ class LotEditorWin(wx.Frame):
         self._t21_tile_choice.SetToolTip(LEXT21BarTileTip)
         self._t21_tile_choice.Bind(wx.EVT_CHOICE, self._on_t21_tile_select)
         sizer.Add(self._t21_tile_choice, 0, ctr, 4)
-        self._t21_pick_btn = wx.Button(bar, label=LEXT21BarPick, size=(-1, 24))
-        self._t21_pick_btn.SetToolTip(LEXT21BarPickTip)
-        self._t21_pick_btn.Bind(wx.EVT_BUTTON, self._on_t21_pick_tile)
-        sizer.Add(self._t21_pick_btn, 0, ctr, 14)
+        pick_btn = wx.Button(bar, label=LEXT21BarPick, size=(-1, 24))
+        pick_btn.SetToolTip(LEXT21BarPickTip)
+        pick_btn.Bind(wx.EVT_BUTTON, self._on_t21_pick_tile)
+        sizer.Add(pick_btn, 0, ctr, 14)
 
         sizer.Add(wx.StaticText(bar, label=LEXT21BarRot), 0, ctr, 4)
         self._t21_rot_btns = []
@@ -5137,9 +5106,9 @@ class LotEditorWin(wx.Frame):
         self._t21_sidewalks_cb.Bind(wx.EVT_CHECKBOX, self._on_t21_overlay_toggle)
         sizer.Add(self._t21_sidewalks_cb, 0, ctr, 14)
 
-        self._t21_props_btn = wx.Button(bar, label=LEXT21BarProps, size=(-1, 24))
-        self._t21_props_btn.Bind(wx.EVT_BUTTON, self.OnLotProperties)
-        sizer.Add(self._t21_props_btn, 0, ctr, 4)
+        props_btn = wx.Button(bar, label=LEXT21BarProps, size=(-1, 24))
+        props_btn.Bind(wx.EVT_BUTTON, self.OnLotProperties)
+        sizer.Add(props_btn, 0, ctr, 4)
         self._t21_conflicts_btn = wx.Button(bar, label=LEXT21BarConflicts % 0, size=(-1, 24))
         self._t21_conflicts_btn.Bind(wx.EVT_BUTTON, self._on_t21_conflicts_click)
         sizer.Add(self._t21_conflicts_btn, 0, ctr, 4)
@@ -5258,14 +5227,12 @@ class LotEditorWin(wx.Frame):
             self.iconBtn.Show(show_lot)
         if hasattr(self, "contextMenuHolder"):
             self.contextMenuHolder.Show(show_lot)
-        if hasattr(self, "t21Bar"):
-            self.t21Bar.Show(self.is_t21)
-            self.t21Panel.Show(self.is_t21)
-            self.inspector.Layout()
+        self.t21Bar.Show(self.is_t21)
+        self.t21Panel.Show(self.is_t21)
+        self.inspector.Layout()
         if self.is_t21 and self.modeEdit in lot_only_modes:
             self.modeEdit = MODE_EDIT_PROP
-            if hasattr(self, "_sync_mode_buttons"):
-                self._sync_mode_buttons()
+            self._sync_mode_buttons()
         self.Layout()
 
     def _release_t21_gl_textures(self):
@@ -5308,8 +5275,8 @@ class LotEditorWin(wx.Frame):
         return key if key in self.textures else None
 
     def RefreshT21State(self):
-        """Re-parse T21 config and reload backdrop/siblings after external property edits."""
-        if not getattr(self, "is_t21", False) or not hasattr(self, "exemplar"):
+        """Re-parse the T21 config and reload the backdrop after property edits."""
+        if not self.is_t21:
             return
         self._t21_cfg = parse_t21_config(self.exemplar)
         self._load_t21_backdrop()
@@ -5318,7 +5285,7 @@ class LotEditorWin(wx.Frame):
         self._request_draw()
 
     def _load_t21_backdrop(self):
-        """Resolve network tile FSH/S3D/SC4Path and sibling T21s for the current T21."""
+        """Resolve the network tile FSH, S3D and SC4Path for the tile under preview."""
         if not self.is_t21 or self._t21_cfg is None or not hasattr(self, "virtualDAT"):
             return
         resolver = self.virtualDAT.GetNetworkTileResolver()
@@ -5337,12 +5304,14 @@ class LotEditorWin(wx.Frame):
     def _t21_tid(self):
         """The tile ID under preview: the one picked in the toolbar, else the first tile ID of the T21."""
         ids = self._t21_cfg.tile_ids if self._t21_cfg else ()
-        return self._t21_tile_id if self._t21_tile_id in ids else (ids[0] if ids else 0)
+        return self._t21_state.tile_id if self._t21_state.tile_id in ids else (ids[0] if ids else 0)
+
+    def _t21_shown(self, rec):
+        """*rec* as the editor shows it: mirrored on a flipped T21 tile."""
+        return flip_lot_object_values(rec) if self.is_t21 and self._t21_state.flipped else rec
 
     def _t21_is_read_only(self):
-        maxis_dir = getattr(getattr(getattr(self, "descPage", None), "parent", None), "parent", None)
-        maxis_dir = getattr(maxis_dir, "maxisFolder", None)
-        return is_protected_archive(getattr(self.exemplar.entry, "fileName", ""), maxis_dir)
+        return is_protected_archive(self.exemplar.entry.fileName, self.descPage._maxis_folder())
 
     def _t21_tile_viewer(self, tid):
         """Preloaded S3D viewer of a network tile that is a 3D model, else None; cached."""
@@ -5397,7 +5366,7 @@ class LotEditorWin(wx.Frame):
         return None if rule is None else place_rule(rotated(rule, turns), 0, 0, rul1)
 
     def _t21_sync_camera(self):
-        eff = t21_view_rotation(self._t21_user_view_rot, self._t21_tile_rot, self._t21_tile_flip)
+        eff = t21_view_rotation(self._t21_user_view_rot, self._t21_state.rotation, self._t21_state.flipped)
         self.rotation2D = eff
         self.rotation3D = eff
 
@@ -5408,44 +5377,40 @@ class LotEditorWin(wx.Frame):
         self._t21_sim_zones = []
         self._t21_sim_text = ""
         cfg = self._t21_cfg
-        if not (self.is_t21 and self._t21_sim and cfg is not None):
+        if not (self.is_t21 and self._t21_state.on and cfg is not None):
             return
         tid = self._t21_tid()
         piece = ()
-        if self._t21_sim_layout == "piece" and self._t21_sim_piece is None:
+        if self._t21_state.layout == "piece" and self._t21_state.piece is None:
             found = self._t21_rules()[2].get(tid)
             if not found:
                 self._t21_sim_text = LEXT21SimNoPieceFor % tid
                 return
-            self._t21_sim_piece = (found[0], 0)
-        if self._t21_sim_layout == "piece" and self._t21_sim_piece is not None:
-            piece = self._t21_piece_cells(*self._t21_sim_piece)
+            self._t21_state.piece = (found[0], 0)
+        if self._t21_state.layout == "piece" and self._t21_state.piece is not None:
+            piece = self._t21_piece_cells(*self._t21_state.piece)
             if piece is None:
-                self._t21_sim_text = LEXT21SimNoPiece % self._t21_sim_piece[0]
+                self._t21_sim_text = LEXT21SimNoPiece % self._t21_state.piece[0]
                 return
-        anchor = self._t21_sim_anchor
-        base = self._t21_sim_base or (
-            tid, self._t21_tile_rot, self._t21_tile_flip,
-            anchor[1] if anchor and anchor[0] == self._t21_sim_piece else None, (0, 0),
-        )
-        world = build_world(self._t21_sim_layout, base[0], base[1], base[2], *self._t21_sim_sides,
+        base = self._t21_state.world_base(tid)
+        world = build_world(self._t21_state.layout, base[0], base[1], base[2], *self._t21_state.sides,
                             piece_cells=piece, anchor=base[3])
-        if world is not None and self._t21_sim_base is not None:
+        if world is not None and self._t21_state.base is not None:
             world.shift(-base[4][0], -base[4][1])
             if getattr(world.network.get((0, 0)), "tile_id", None) != tid:
-                self._t21_sim_base = None
+                self._t21_state.base = None
                 return self._t21_sim_rebuild()
         elif world is not None and world.anchor is not None:
-            self._t21_sim_anchor = (self._t21_sim_piece, world.anchor)
+            self._t21_state.anchor = (self._t21_state.piece, world.anchor)
         if world is None:
             self._t21_sim_text = LEXT21SimNoTile % tid
             return
         centre = world.network[(0, 0)]
-        if (centre.rotation, centre.flipped) != (self._t21_tile_rot, self._t21_tile_flip):
-            self._t21_tile_rot, self._t21_tile_flip = centre.rotation, centre.flipped
+        if (centre.rotation, centre.flipped) != (self._t21_state.rotation, self._t21_state.flipped):
+            self._t21_state.rotation, self._t21_state.flipped = centre.rotation, centre.flipped
             self._t21_sync_camera()
-        world.origin = tuple(self._t21_sim_origin)
-        world.seed = self._t21_sim_seed
+        world.origin = tuple(self._t21_state.origin)
+        world.seed = self._t21_state.seed
         res = world.resolve(self.virtualDAT, live=(tuple(self.exemplar.entry.tgi), cfg))
         here = res[(0, 0)]
         self._t21_under_key = self._t21_under_key_for(here, centre)
@@ -5455,7 +5420,7 @@ class LotEditorWin(wx.Frame):
             if asset is not None and asset.fsh_entries:
                 self._t21_tex_key = self._t21_fsh_key(tid, self._t21_variation)
 
-        v = self._t21_view = view_rotation(self._t21_tile_rot, self._t21_tile_flip)
+        v = self._t21_view = view_rotation(self._t21_state.rotation, self._t21_state.flipped)
 
         def tile_at(dx, dz, cv):
             pts = [view_to_view(x, z, cv, dx, dz, v) for x, z in ((0, 0), (16, 16))]
@@ -5477,10 +5442,8 @@ class LotEditorWin(wx.Frame):
                 model=self._t21_tile_viewer(c.tile_id) if c.tile_id is not None else None,
                 props=None if live or r.pick is None else self._t21_desc_props_for(r.pick),
             ))
-        colours = {1: (0.3, 0.8, 0.3), 2: (0.3, 0.8, 0.3), 3: (0.3, 0.8, 0.3), 4: (0.3, 0.5, 0.95),
-                   5: (0.3, 0.5, 0.95), 6: (0.3, 0.5, 0.95), 7: (0.85, 0.75, 0.3), 8: (0.9, 0.8, 0.2), 9: (0.9, 0.8, 0.2)}
         for (dx, dz), (zone, _w) in world.zones.items():
-            self._t21_sim_zones.append((*tile_at(dx, dz, v), colours.get(zone, (0.6, 0.6, 0.6))))
+            self._t21_sim_zones.append((*tile_at(dx, dz, v), zone_colour(zone)))
 
         ox, oz = world.origin
         if cfg.pattern_size == 0:
@@ -5488,7 +5451,7 @@ class LotEditorWin(wx.Frame):
         elif cfg in here.candidates:
             verdict = LEXT21SimHere % len(here.candidates)
         else:
-            reasons = why_not(cfg, ox, oz, here.zone, here.wealth, self._t21_tile_rot, self._t21_tile_flip)
+            reasons = why_not(cfg, ox, oz, here.zone, here.wealth, self._t21_state.rotation, self._t21_state.flipped)
             verdict = LEXT21SimNotHere % "; ".join(reasons or ["-"])
         placed = sum(1 for r in res.values() if r.pick is cfg)
         self._t21_sim_text = "%s %s, var %d \u00b7 %s \u00b7 %s" % (
@@ -5498,7 +5461,7 @@ class LotEditorWin(wx.Frame):
 
     def _t21_draw_cells(self):
         centre = SimpleNamespace(tx=0, tz=0, centre=True, has_pick=True,
-                                 flag=0x80000000 if self._t21_tile_flip else 0, key=self._t21_tex_key,
+                                 flag=0x80000000 if self._t21_state.flipped else 0, key=self._t21_tex_key,
                                  under=self._t21_under_key)
         return [centre] + self._t21_sim_cells
 
@@ -5509,11 +5472,8 @@ class LotEditorWin(wx.Frame):
         asset = self.virtualDAT.GetNetworkTileResolver().resolve(cell.tile_id)
         if asset.kind != "fsh":
             return None
-        if cell.nets:
-            rail_only = RAIL in cell.nets and not set(cell.nets) & {0, 2, 3}  # road, highway, street
-        else:
-            ex = asset.tile_exemplar_entry
-            rail_only = ex is not None and ex.tgi[1] == RAIL_TILE_EXEMPLAR_GROUP
+        ex = asset.tile_exemplar_entry
+        rail_only = is_rail_only(cell.nets, ex.tgi[1] if ex is not None else None)
         tex = under_texture_for(result.zone, result.wealth, rail_only)
         return self._t21_fsh_key(tex, 0) if tex else None
 
@@ -5540,8 +5500,8 @@ class LotEditorWin(wx.Frame):
         """(rule ID, label) of the RUL0 pieces that lay the tile under preview, and of the piece on view."""
         rul0, _rul1, index = self._t21_rules()
         ids = list(index.get(self._t21_tid(), ()))
-        if self._t21_sim_piece is not None and self._t21_sim_piece[0] not in ids:
-            ids.append(self._t21_sim_piece[0])
+        if self._t21_state.piece is not None and self._t21_state.piece[0] not in ids:
+            ids.append(self._t21_state.piece[0])
         out = []
         for rid in ids:
             if rid not in self._t21_piece_labels:
@@ -5561,10 +5521,10 @@ class LotEditorWin(wx.Frame):
         self._t21_tile_choice.SetSelection(cfg.tile_ids.index(tid) if tid in cfg.tile_ids else wx.NOT_FOUND)
         for r, btn in enumerate(self._t21_rot_btns):
             allowed = bool((cfg.rotations >> r) & 1)
-            btn.SetValue(r == self._t21_tile_rot)
+            btn.SetValue(r == self._t21_state.rotation)
             btn.SetFont(self._t21_rot_fonts[0 if allowed else 1])
             btn.SetToolTip((LEXT21RotTip if allowed else LEXT21RotDisallowedTip) % r)
-        self._t21_flip_cb.SetValue(bool(self._t21_tile_flip))
+        self._t21_flip_cb.SetValue(bool(self._t21_state.flipped))
         variations = self._t21_variations()
         self._t21_var_choice.Set([str(v) for v in variations])
         asset = self._t21_tile_asset
@@ -5585,24 +5545,24 @@ class LotEditorWin(wx.Frame):
         )
         self.t21Bar.Layout()
 
-        self._t21_sim_cb.SetValue(bool(self._t21_sim))
+        self._t21_sim_cb.SetValue(bool(self._t21_state.on))
         for ctrl in self._t21_sim_ctrls:
-            ctrl.Enable(bool(self._t21_sim))
-        self._t21_layout_choice.SetSelection(LAYOUTS.index(self._t21_sim_layout))
-        for (zc, wc), (zone, wealth) in zip(self._t21_side_ctrls, self._t21_sim_sides):
+            ctrl.Enable(bool(self._t21_state.on))
+        self._t21_layout_choice.SetSelection(LAYOUTS.index(self._t21_state.layout))
+        for (zc, wc), (zone, wealth) in zip(self._t21_side_ctrls, self._t21_state.sides):
             zc.SetSelection(zone)
             wc.SetSelection(wealth)
-        for sp, val in zip(self._t21_origin_spins, self._t21_sim_origin):
+        for sp, val in zip(self._t21_origin_spins, self._t21_state.origin):
             sp.SetValue(val)
-        pieces = self._t21_piece_options() if self._t21_sim else []
+        pieces = self._t21_piece_options() if self._t21_state.on else []
         self._t21_piece_ids = [rid for rid, _label in pieces]
         self._t21_piece_choice.Set([label for _rid, label in pieces])
-        current = self._t21_sim_piece[0] if self._t21_sim_piece is not None else None
+        current = self._t21_state.piece[0] if self._t21_state.piece is not None else None
         self._t21_piece_choice.SetSelection(
             self._t21_piece_ids.index(current) if current in self._t21_piece_ids else wx.NOT_FOUND
         )
-        rul0 = self._t21_rules()[0] if self._t21_sim and current is not None else None
-        self._t21_ring_btn.Enable(bool(self._t21_sim and rul0 and next_in_ring(rul0, current) is not None))
+        rul0 = self._t21_rules()[0] if self._t21_state.on and current is not None else None
+        self._t21_ring_btn.Enable(bool(self._t21_state.on and rul0 and next_in_ring(rul0, current) is not None))
         read_only = self._t21_is_read_only()
         self._t21_size_choice.SetSelection(normalize_pattern_size(cfg.pattern_size) - 1)
         self._t21_size_choice.Enable(not read_only)
@@ -5613,8 +5573,8 @@ class LotEditorWin(wx.Frame):
         self.t21Panel.Layout()
 
     def _on_t21_rot_select(self, rot):
-        self._t21_sim_base = None
-        self._t21_tile_rot = int(rot) % 4
+        self._t21_state.base = None
+        self._t21_state.rotation = int(rot) % 4
         self._t21_sync_camera()
         self._t21_sim_rebuild()
         self._sync_t21_bar()
@@ -5622,8 +5582,8 @@ class LotEditorWin(wx.Frame):
         self._request_draw()
 
     def _on_t21_flip_toggle(self, evt):
-        self._t21_sim_base = None
-        self._t21_tile_flip = self._t21_flip_cb.IsChecked()
+        self._t21_state.base = None
+        self._t21_state.flipped = self._t21_flip_cb.IsChecked()
         self._t21_sync_camera()
         self._t21_sim_rebuild()
         self._sync_t21_bar()
@@ -5638,16 +5598,16 @@ class LotEditorWin(wx.Frame):
         self._request_draw()
 
     def _on_t21_tile_select(self, _evt):
-        self._t21_sim_base = None
+        self._t21_state.base = None
         idx = self._t21_tile_choice.GetSelection()
         ids = self._t21_cfg.tile_ids
         if not 0 <= idx < len(ids) or ids[idx] == self._t21_tid():
             return
-        self._t21_tile_id = ids[idx]
-        self._t21_sim_piece = None
-        self._t21_sim_layout = default_layout(self._t21_tile_id)
+        self._t21_state.tile_id = ids[idx]
+        self._t21_state.piece = None
+        self._t21_state.layout = default_layout(self._t21_state.tile_id)
         resolver = self.virtualDAT.GetNetworkTileResolver()
-        self._t21_variation = resolver.suggest_variation_for_t21(resolver.resolve(self._t21_tile_id), self._t21_cfg.wealths)
+        self._t21_variation = resolver.suggest_variation_for_t21(resolver.resolve(self._t21_state.tile_id), self._t21_cfg.wealths)
         self._load_t21_backdrop()
         self._update_lot_context()
         self._request_draw()
@@ -5658,42 +5618,42 @@ class LotEditorWin(wx.Frame):
         self._request_draw()
 
     def _on_t21_sim_change(self, _evt):
-        turned_on = self._t21_sim_cb.IsChecked() and not self._t21_sim
-        self._t21_sim = self._t21_sim_cb.IsChecked()
+        turned_on = self._t21_sim_cb.IsChecked() and not self._t21_state.on
+        self._t21_state.on = self._t21_sim_cb.IsChecked()
         layout = LAYOUTS[max(0, self._t21_layout_choice.GetSelection())]
-        if layout != self._t21_sim_layout:
-            self._t21_sim_base = None
-        self._t21_sim_layout = layout
-        if turned_on and self._t21_sim_layout == "single" and self._t21_rules()[2].get(self._t21_tid()):
-            self._t21_sim_layout = "piece"
-        self._t21_sim_sides = [(max(0, zc.GetSelection()), max(0, wc.GetSelection())) for zc, wc in self._t21_side_ctrls]
-        self._t21_sim_origin = [sp.GetValue() for sp in self._t21_origin_spins]
+        if layout != self._t21_state.layout:
+            self._t21_state.base = None
+        self._t21_state.layout = layout
+        if turned_on and self._t21_state.layout == "single" and self._t21_rules()[2].get(self._t21_tid()):
+            self._t21_state.layout = "piece"
+        self._t21_state.sides = [(max(0, zc.GetSelection()), max(0, wc.GetSelection())) for zc, wc in self._t21_side_ctrls]
+        self._t21_state.origin = [sp.GetValue() for sp in self._t21_origin_spins]
         self._t21_sim_refresh()
 
     def _on_t21_piece_select(self, _evt):
-        self._t21_sim_base = None
+        self._t21_state.base = None
         idx = self._t21_piece_choice.GetSelection()
         if 0 <= idx < len(self._t21_piece_ids):
-            self._t21_sim_piece = (self._t21_piece_ids[idx], 0)
-            self._t21_sim_layout = "piece"
+            self._t21_state.piece = (self._t21_piece_ids[idx], 0)
+            self._t21_state.layout = "piece"
             self._t21_sim_refresh()
 
     def _on_t21_sim_turn(self, _evt):
-        self._t21_sim_base = None
-        if self._t21_sim_piece is not None:
-            self._t21_sim_piece = (self._t21_sim_piece[0], (self._t21_sim_piece[1] + 1) % 4)
+        self._t21_state.base = None
+        if self._t21_state.piece is not None:
+            self._t21_state.piece = (self._t21_state.piece[0], (self._t21_state.piece[1] + 1) % 4)
             self._t21_sim_refresh()
 
     def _on_t21_sim_ring(self, _evt):
-        self._t21_sim_base = None
+        self._t21_state.base = None
         rul0 = self._t21_rules()[0]
-        nxt = next_in_ring(rul0, self._t21_sim_piece[0]) if rul0 and self._t21_sim_piece else None
+        nxt = next_in_ring(rul0, self._t21_state.piece[0]) if rul0 and self._t21_state.piece else None
         if nxt is not None:
-            self._t21_sim_piece = (nxt, 0)
+            self._t21_state.piece = (nxt, 0)
             self._t21_sim_refresh()
 
     def _on_t21_sim_reroll(self, _evt):
-        self._t21_sim_seed += 1
+        self._t21_state.seed += 1
         self._t21_sim_refresh()
 
     def _t21_sim_refresh(self):
@@ -5703,7 +5663,7 @@ class LotEditorWin(wx.Frame):
         self._request_draw()
 
     def _on_t21_pick_tile(self, _evt):
-        self._t21_sim_base = None
+        self._t21_state.base = None
         from .T21ManagerDlg import NetworkTilePickerDlg
 
         tid = self._t21_tid()
@@ -5715,8 +5675,8 @@ class LotEditorWin(wx.Frame):
         finally:
             dlg.Destroy()
         cfg = dataclasses.replace(self._t21_cfg, tile_ids=replace_tile_id(self._t21_cfg.tile_ids, tid, new_tid))
-        self._t21_tile_id = new_tid
-        self._t21_sim_piece = None
+        self._t21_state.tile_id = new_tid
+        self._t21_state.piece = None
         self._t21_write_config(cfg)
 
     def _on_t21_pattern_change(self, pattern, size):
@@ -5733,18 +5693,13 @@ class LotEditorWin(wx.Frame):
         self._t21_config_changed()
 
     def _t21_config_changed(self):
-        self._t21_cfg = parse_t21_config(self.exemplar)
-        self._load_t21_backdrop()
-        self._update_lot_context()
-        self.UpdateSelectionInspector()
-        self._request_draw()
+        self.RefreshT21State()
         page = getattr(self, "descPage", None)
         desc = getattr(page, "descriptor", None)
         if desc is None:
             return
         desc.name = t21_display_name(self.exemplar, self.exemplar.entry)
-        if hasattr(self.virtualDAT, "RefreshT21Descriptor"):
-            self.virtualDAT.RefreshT21Descriptor(desc, self.exemplar)
+        self.virtualDAT.RefreshT21Descriptor(desc, self.exemplar)
         try:
             nb = page.parent
             nb.SetPageText(nb.currentPage, desc.name)
@@ -5756,7 +5711,7 @@ class LotEditorWin(wx.Frame):
     def _on_t21_dclick(self, evt):
         """Open the T21 that the game picks on the double-clicked neighbouring tile."""
         evt.Skip()
-        if not (self.is_t21 and self._t21_sim):
+        if not (self.is_t21 and self._t21_state.on):
             return
         x, y = evt.GetPosition()
         if self._pane_at_x(x, self.glCanvas2D.GetClientSize()[0]) != "2d":
@@ -5783,21 +5738,7 @@ class LotEditorWin(wx.Frame):
 
     def t21_adopt_neighbourhood(self, other, cell):
         """Show the neighbourhood of editor *other*, centred on its neighbouring *cell*."""
-        self._t21_sim = True
-        self._t21_sim_layout = other._t21_sim_layout
-        self._t21_sim_piece = other._t21_sim_piece
-        self._t21_sim_sides = list(other._t21_sim_sides)
-        self._t21_sim_seed = other._t21_sim_seed
-        # Pattern sizes are 1 to 4, so every pattern repeats within 12 cells.
-        self._t21_sim_origin = [(o + d) % 12 for o, d in zip(other._t21_sim_origin, (cell.dx, cell.dz))]
-        anchor = other._t21_sim_anchor
-        base = other._t21_sim_base or (
-            other._t21_tid(), other._t21_tile_rot, other._t21_tile_flip,
-            anchor[1] if anchor and anchor[0] == other._t21_sim_piece else None, (0, 0),
-        )
-        self._t21_sim_base = base[:4] + ((base[4][0] + cell.dx, base[4][1] + cell.dz),)
-        self._t21_tile_id = cell.tile
-        self._t21_tile_rot, self._t21_tile_flip = cell.rotation, cell.flipped
+        self._t21_state = other._t21_state.moved_to(cell, other._t21_tid())
         self._t21_sync_camera()
         self._load_t21_backdrop()
         self._update_lot_context()
@@ -5812,23 +5753,20 @@ class LotEditorWin(wx.Frame):
     def _on_t21_conflicts_click(self, _evt):
         from .T21ManagerDlg import ConflictInspectorDlg
 
-        tid = self._t21_tid() if self._t21_cfg else None
-        desc_page = getattr(self, "descPage", None)
         dlg = ConflictInspectorDlg(
             self,
             self.virtualDAT,
-            initial_tile_id=tid,
-            on_open_t21=getattr(desc_page, "_open_t21_desc_from_inspector", None),
-            on_copy=getattr(desc_page, "copy_t21", None),
+            initial_tile_id=self._t21_tid(),
+            on_open_t21=self.descPage._open_t21_desc_from_inspector,
+            on_copy=self.descPage.copy_t21,
         )
         try:
             dlg.ShowModal()
         finally:
             dlg.Destroy()
-        if self.is_t21:
-            self._t21_sim_rebuild()
-            self._sync_t21_bar()
-            self._request_draw()
+        self._t21_sim_rebuild()
+        self._sync_t21_bar()
+        self._request_draw()
 
     def _t21_path_tex_data(self):
         """Build synthetic tex_data for SC4TransitLotTools path overlay (mirrored if flipped)."""
@@ -5837,22 +5775,9 @@ class LotEditorWin(wx.Frame):
         path_info = self._t21_tile_asset.sc4path_info
         if not path_info or path_info.get("path_file") is None:
             return None
-        if not self._t21_tile_flip:
-            return [0, 0, 0, (0, 0), 0, -1, 0, self._t21_tid(), path_info]
-        # Mirror point.x_east -> -point.x_east for flipped tile preview
-        import copy
-
-        pf = copy.deepcopy(path_info["path_file"])
-        for p in getattr(pf, "paths", ()):
-            for pt in getattr(p, "points", ()):
-                object.__setattr__(pt, "x_east", -pt.x_east)
-        for sp in getattr(pf, "stop_paths", ()):
-            pt = getattr(sp, "point", None)
-            if pt is not None:
-                object.__setattr__(pt, "x_east", -pt.x_east)
-        mirrored_info = dict(path_info)
-        mirrored_info["path_file"] = pf
-        return [0, 0, 0, (0, 0), 0, -1, 0, self._t21_tid(), mirrored_info]
+        if self._t21_state.flipped:
+            path_info = dict(path_info, path_file=mirror_path_file(path_info["path_file"]))
+        return [0, 0, 0, (0, 0), 0, -1, 0, self._t21_tid(), path_info]
 
     def _t21_draw_backdrop_2d(self):
         """Draw the network tile(s) under the T21, simulated zones and props, and SC4Path lanes in 2D."""
@@ -5926,7 +5851,7 @@ class LotEditorWin(wx.Frame):
                 continue
             o = 0 if c.centre else (c.view - self._t21_view) & 3
             anchor = (c.tx * 16.0, -0.02, c.tz * 16.0)
-            flipped = self._t21_tile_flip if c.centre else c.flipped
+            flipped = self._t21_state.flipped if c.centre else c.flipped
             # Like the game, mirror a flipped tile on x after its turn: turn(o) then mirror = mirror then turn(-o).
             # A network model faces the other way from a lot object of the same turn: add a half turn.
             o = ((-o if flipped else o) + 2) & 3
@@ -5987,6 +5912,11 @@ class LotEditorWin(wx.Frame):
         # context; regenerated variations are deliberately not persisted.
         self._contextNonce = None
         self._icon_render = bool(bForIcon)
+        if exemplar is not getattr(self, "exemplar", None):
+            # The snapshots hold the lot objects of the previous exemplar.
+            self._undo_stack = []
+            self._redo_stack = []
+            self._update_undo_buttons()
         self.exemplar = exemplar
         self.virtualDAT = virtualDAT
         self.is_t21 = bool(getattr(exemplar, "IsT21", None) and exemplar.IsT21())
@@ -6002,10 +5932,8 @@ class LotEditorWin(wx.Frame):
         self.PreCache()
         if self.is_t21:
             self._t21_cfg = parse_t21_config(exemplar)
-            # Pick first allowed rotation (0..3) and default flip state from 0xCC3E4755
-            self._t21_tile_rot = next((r for r in range(4) if (self._t21_cfg.rotations >> r) & 1), 0)
-            self._t21_tile_flip = self._t21_cfg.flips == FLIP_FLIPPED_ONLY
-            self._t21_tile_id = None
+            old = self._t21_state
+            self._t21_state = dataclasses.replace(T21SimState.for_t21(self._t21_cfg), on=old.on, seed=old.seed)
             self._t21_piece_labels = {}
             resolver = virtualDAT.GetNetworkTileResolver()
             asset = resolver.resolve(self._t21_tid())
@@ -6014,18 +5942,6 @@ class LotEditorWin(wx.Frame):
             self._t21_sync_camera()
             self._t21_desc_props = {}
             self._t21_tile_viewers = {}
-            self._t21_sim_layout = default_layout(self._t21_tid())
-            self._t21_sim_piece = None
-            self._t21_sim_base = None
-            self._t21_sim_anchor = None
-            cfg, n = self._t21_cfg, normalize_pattern_size(self._t21_cfg.pattern_size)
-            self._t21_sim_origin = next(
-                ([x, z] for z in range(n) for x in range(n) if pattern_cell_active(cfg.pattern, n, x, z)), [0, 0]
-            )
-            # Prefer a zoned, wealthy neighbour: Maxis T21s list "None" first.
-            zones, wealths = self._t21_cfg.zones, self._t21_cfg.wealths
-            self._t21_sim_sides = [(next((z for z in zones if z), zones[0] if zones else 1),
-                                    next((w for w in wealths if w), wealths[0] if wealths else 1))] * 2
             self._load_t21_backdrop()
             self._apply_t21_toolbar_visibility()
             self._context_cache_key = None
@@ -6728,7 +6644,7 @@ class LotEditorWin(wx.Frame):
         bUnderMouse = False
         self.highlighted = []
         self.quadHighs = []
-        if getattr(self, "is_t21", False):
+        if self.is_t21:
             self._t21_draw_backdrop_2d()
         if self.modeDisplay & MODE_BASETEX_ONLY and self._is_layer_visible("2d", LAYER_BASE):
             if self.modeEdit == MODE_EDIT_BASETEX:
@@ -6901,9 +6817,8 @@ class LotEditorWin(wx.Frame):
             selected_ids = set(self.selected)
             markers = []
             labels = []
-            t21_flip = getattr(self, "is_t21", False) and self._t21_tile_flip
             for prop, propViewer in zip(self.props, self.propViewers):
-                rv = flip_lot_object_values(prop) if t21_flip else prop
+                rv = self._t21_shown(prop)
                 minx = ToCoord(rv[6])
                 miny = ToCoord(rv[7])
                 maxx = ToCoord(rv[8])
@@ -6935,9 +6850,8 @@ class LotEditorWin(wx.Frame):
             selected_ids = set(self.selected)
             markers = []
             labels = []
-            t21_flip = getattr(self, "is_t21", False) and self._t21_tile_flip
             for prop in self.floras:
-                rv = flip_lot_object_values(prop) if t21_flip else prop
+                rv = self._t21_shown(prop)
                 minx = ToCoord(rv[6])
                 miny = ToCoord(rv[7])
                 maxx = ToCoord(rv[8])
@@ -7003,7 +6917,7 @@ class LotEditorWin(wx.Frame):
         if not x or not y:
             return
         margin = 6.0
-        if getattr(self, "is_t21", False):
+        if self.is_t21:
             # In T21 exemplar space, NW sits at (lx=16, lz=16) so North is +y and West is +x
             cardinal_pts = (
                 (LEXFacingNorth, -1.0, y + margin),
@@ -7582,10 +7496,8 @@ class LotEditorWin(wx.Frame):
         half_y = lotSizeYOver * 0.5
         zero_offset = (0, 0, 0)
 
-        t21_flip = getattr(self, "is_t21", False) and self._t21_tile_flip
-
         def cast(record, viewer):
-            rv = flip_lot_object_values(record) if t21_flip else record
+            rv = self._t21_shown(record)
             offsetX = ToCoord(rv[3]) - half_x
             origin_y = ToCoord(rv[4])
             offsetZ = ToCoord(rv[5]) - half_y
@@ -7801,14 +7713,14 @@ class LotEditorWin(wx.Frame):
         }
         try:
             # Draw T21 FSH ground backdrop BEFORE shadows so shadows darken the road
-            if getattr(self, "is_t21", False):
+            if self.is_t21:
                 self._t21_draw_fsh_backdrop_3d()
             # Cast shadows onto the ground before the models so the models occlude
             # their own shadows. Optional, driven by the 3D "Shadows" layer toggle.
             if self._is_layer_visible("3d", LAYER_SHADOWS):
                 self._draw_shadow_pass(rot2D, rotation, rotMapping, assetZoom, viewZoom, lotSizeXOver, lotSizeYOver)
             model_batches = {}
-            if getattr(self, "is_t21", False):
+            if self.is_t21:
                 self._t21_draw_s3d_backdrop_3d(rot2D, rotation, rotMapping, assetZoom, viewZoom, model_batches)
             if self._is_layer_visible("3d", LAYER_BUILDING):
                 try:
@@ -7835,7 +7747,7 @@ class LotEditorWin(wx.Frame):
             transparent_atcs = []
 
             def defer_atc(record, viewer):
-                rv = flip_lot_object_values(record) if getattr(self, "is_t21", False) and self._t21_tile_flip else record
+                rv = self._t21_shown(record)
                 x = ToCoord(rv[3]) - half_x
                 y = ToCoord(rv[4])
                 z = ToCoord(rv[5]) - half_y
@@ -7854,7 +7766,7 @@ class LotEditorWin(wx.Frame):
                     if what.__class__ == ATC:
                         defer_atc(prop, tempViewer)
                     else:
-                        rv = flip_lot_object_values(prop) if getattr(self, "is_t21", False) and self._t21_tile_flip else prop
+                        rv = self._t21_shown(prop)
                         offsetX = ToCoord(rv[3]) - half_x
                         origin_y = ToCoord(rv[4])
                         offsetZ = ToCoord(rv[5]) - half_y
@@ -7883,7 +7795,7 @@ class LotEditorWin(wx.Frame):
                     if what.__class__ == ATC:
                         defer_atc(prop, tempViewer)
                     else:
-                        rv = flip_lot_object_values(prop) if getattr(self, "is_t21", False) and self._t21_tile_flip else prop
+                        rv = self._t21_shown(prop)
                         offsetX = ToCoord(rv[3]) - half_x
                         origin_y = ToCoord(rv[4])
                         offsetZ = ToCoord(rv[5]) - half_y
@@ -7899,7 +7811,7 @@ class LotEditorWin(wx.Frame):
                             anchor=(offsetX, origin_y, offsetZ),
                         )
 
-            if getattr(self, "is_t21", False):
+            if self.is_t21:
                 self._t21_submit_sim_props_3d(
                     rot2D, rotation, rotMapping, assetZoom, viewZoom, half_x, half_y, zero_offset, model_batches
                 )
@@ -7917,7 +7829,7 @@ class LotEditorWin(wx.Frame):
         finally:
             self._frame_sc4model_cache = None
 
-        if getattr(self, "is_t21", False):
+        if self.is_t21:
             glClear(GL_DEPTH_BUFFER_BIT)
             self._t21_draw_paths_3d()
         elif self.modeDisplay & MODE_TE_ONLY and self._is_layer_visible("3d", LAYER_SC4PATHS):
@@ -8120,7 +8032,7 @@ class LotEditorWin(wx.Frame):
         return [xCenter, 0, yCenter, xMin, yMin, xMax, yMax]
 
     def MoveByAmount(self, dx, dy, dz):
-        if getattr(self, "is_t21", False) and self._t21_tile_flip:
+        if self.is_t21 and self._t21_state.flipped:
             dx = -dx
         lotSizeXOver, lotSizeYOver = self._exemplar_lot_size()
         bbox = []
@@ -8154,7 +8066,7 @@ class LotEditorWin(wx.Frame):
                     oldValues = values[:]
                     if dz != 0:
                         new_y = ToCoord(values[4]) + dz * 0.1
-                        if not getattr(self, "is_t21", False) and new_y < 0.0:
+                        if not self.is_t21 and new_y < 0.0:
                             new_y = 0.0
                         values[4] = ToUnsigned(int(round(new_y * 65536)))
                     values[3] = ToUnsigned(int((ToCoord(values[3]) + dx) * 65536))
@@ -8191,7 +8103,7 @@ class LotEditorWin(wx.Frame):
                             v[9] = ToUnsigned(q[3] * 65536)
                             self.building[:-1] = v[:]
                     elif values[0] == 1 or values[0] == 4:
-                        if not getattr(self, "is_t21", False):
+                        if not self.is_t21:
                             if ToTile(values[3]) < 0:
                                 values[:] = oldValues
                                 q[:] = oldq

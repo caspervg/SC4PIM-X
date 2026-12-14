@@ -3,6 +3,7 @@ import pytest
 from sc4pimx.SC4PathReader import (
     SC4PathParseError,
     SC4PathPoint,
+    mirror_path_file,
     parse_sc4path,
     point_to_lot_2d,
     point_to_lot_3d,
@@ -170,3 +171,11 @@ def test_point_transforms_and_orientation():
     assert rotate_local_point(point, 3).y_north == pytest.approx(2.0)
     assert point_to_lot_2d(1, 2, 0, point) == pytest.approx((22.0, 32.0))
     assert point_to_lot_3d(1, 2, 0, point) == pytest.approx((22.0, 3.65, 32.0))
+
+
+def test_mirror_path_file_mirrors_paths_and_stops():
+    path_file = parse_sc4path(SAMPLE_V11)
+    mirrored = mirror_path_file(path_file)
+    assert [pt.x_east for pt in mirrored.paths[0].points] == [-pt.x_east for pt in path_file.paths[0].points]
+    assert [s.point.x_east for s in mirrored.stops] == [-s.point.x_east for s in path_file.stops]
+    assert [s.point.y_north for s in mirrored.stops] == [s.point.y_north for s in path_file.stops]

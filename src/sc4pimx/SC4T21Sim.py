@@ -7,11 +7,22 @@ World cells: x east, z south. Tile placement follows cSC4NetworkLotManager
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from .LotTextures import texture_coords_for_flag
+from .NetworkTileResolver import RAIL_TILE_EXEMPLAR_GROUP
 from .SC4NetworkRules import AVENUE, BASE_STRAIGHT, NET_INDEX, PlacedCell
-from .SC4T21Data import WEALTH_NAMES, ZONE_NAMES, cell_candidates, network_wealth, network_zone, pattern_cell_active
+from .SC4T21Data import (
+    FLIP_FLIPPED_ONLY,
+    WEALTH_NAMES,
+    ZONE_NAMES,
+    cell_candidates,
+    network_wealth,
+    network_zone,
+    normalize_pattern_size,
+    pattern_cell_active,
+)
 
 Cell = Tuple[int, int]
 
@@ -55,6 +66,25 @@ def under_texture_for(zone: int, wealth: int, rail_only: bool = False) -> int:
     return 0x08000000 + n * 0x00100000 if n else 0
 
 
+_ROAD_NETS = {NET_INDEX[n] for n in ("road", "highway", "street")}
+
+
+def is_rail_only(nets: Sequence[int], tile_group: Optional[int]) -> bool:
+    """True for a rail tile without road. Without RUL0 networks, the group of the tile exemplar decides."""
+    if nets:
+        return RAIL in nets and not set(nets) & _ROAD_NETS
+    return tile_group == RAIL_TILE_EXEMPLAR_GROUP
+
+
+# Residential green, commercial blue, industrial yellow. Other zones are grey.
+ZONE_COLOURS = {1: (0.3, 0.8, 0.3), 2: (0.3, 0.8, 0.3), 3: (0.3, 0.8, 0.3), 4: (0.3, 0.5, 0.95),
+                5: (0.3, 0.5, 0.95), 6: (0.3, 0.5, 0.95), 7: (0.85, 0.75, 0.3), 8: (0.9, 0.8, 0.2), 9: (0.9, 0.8, 0.2)}
+
+
+def zone_colour(zone: int) -> Tuple[float, float, float]:
+    return ZONE_COLOURS.get(zone, (0.6, 0.6, 0.6))
+
+
 def lot_to_world(ox: float, oz: float, rot: int, flipped: bool) -> Tuple[float, float]:
     """T21 lot coordinates -> metres inside the tile (x east, z south)."""
     x, z = ((16 - ox, 16 - oz), (oz, 16 - ox), (ox, oz), (16 - oz, ox))[rot & 3]
@@ -65,10 +95,6 @@ def world_to_lot(x: float, z: float, rot: int, flipped: bool) -> Tuple[float, fl
     if flipped:
         x = 16 - x
     return ((16 - x, 16 - z), (16 - z, x), (x, z), (z, 16 - x))[rot & 3]
-
-
-def world_facing(o: int, rot: int, flipped: bool) -> int:
-    return (-(o + rot) if flipped else (o + rot)) & 3
 
 
 def view_rotation(rot: int, flipped: bool) -> int:
@@ -88,8 +114,6 @@ _QUAD = ((0, 16), (0, 0), (16, 0), (16, 16))
 
 def cell_texture_flag(view_rot: int, flipped: bool, to_rot: int) -> int:
     """DrawQuad flag for a tile shown in its own view frame with flag 0 / mirror, redrawn in to_rot."""
-    from .SC4LotPreview import texture_coords_for_flag
-
     own = texture_coords_for_flag(0x80000000 if flipped else 0)
     uv_at = {tuple(round(v) for v in view_to_view(x, z, view_rot, 0, 0, to_rot)): uv for (x, z), uv in zip(_QUAD, own)}
     want = [uv_at[c] for c in _QUAD]
@@ -108,6 +132,8 @@ def why_not(cfg, x: int, z: int, zone: int, wealth: int, rotation: int, flipped:
         out.append("rotation %d masked" % rotation)
     if not cfg.matches_scenario(flipped=flipped):
         out.append("flipped" if flipped else "unflipped")
+    if not cfg.matches_scenario(slope=0.0):
+        out.append("needs slope %g-%g" % (cfg.min_slope, cfg.max_slope))
     return out
 
 
@@ -258,3 +284,60 @@ def build_world(layout: str, tile: int, rot: int, flipped: bool, side_a: Tuple[i
         for z in range(min(zs) - 2, max(zs) + 3):
             world.paint_zone((x, z), *(side_a if 2 * (x, z)[axis] < lo + hi else side_b))
     return world
+
+
+@dataclass
+class T21SimState:
+    """The edited tile and the world that the T21 Editor simulates around it.
+
+    moved_to() gives the same world seen from a neighbour cell. A piece editor can use it to step
+    through the cells of one puzzle piece and keep one world."""
+
+    tile_id: Optional[int] = None  # None: the first tile ID of the T21
+    rotation: int = 0
+    flipped: bool = False
+    on: bool = False
+    layout: str = "single"
+    sides: List[Tuple[int, int]] = field(default_factory=lambda: [(1, 1), (1, 1)])  # (zone, wealth) per side
+    origin: List[int] = field(default_factory=lambda: [0, 0])
+    seed: int = 0
+    piece: Optional[Tuple[int, int]] = None  # (RUL0 rule ID, rotation)
+    anchor: Optional[Tuple[Tuple[int, int], Cell]] = None  # (piece, piece cell) that the edited tile sits on
+    # (tile, rotation, flip, piece anchor, offset): the world of another editor, moved so this tile is at (0, 0)
+    base: Optional[tuple] = None
+
+    @classmethod
+    def for_t21(cls, cfg) -> "T21SimState":
+        """The first allowed rotation and flip, the first pattern cell, and zoned, wealthy sides.
+        Maxis T21s list "None" first, so the sides skip it."""
+        n = normalize_pattern_size(cfg.pattern_size)
+        zones, wealths = cfg.zones, cfg.wealths
+        side = (next((z for z in zones if z), zones[0] if zones else 1),
+                next((w for w in wealths if w), wealths[0] if wealths else 1))
+        return cls(
+            rotation=next((r for r in range(4) if (cfg.rotations >> r) & 1), 0),
+            flipped=cfg.flips == FLIP_FLIPPED_ONLY,
+            layout=default_layout(cfg.tile_ids[0] if cfg.tile_ids else 0),
+            sides=[side, side],
+            origin=next(([x, z] for z in range(n) for x in range(n) if pattern_cell_active(cfg.pattern, n, x, z)),
+                        [0, 0]),
+        )
+
+    def world_base(self, tile_id: int) -> tuple:
+        """(tile, rotation, flip, piece anchor, offset) to build the world from. *tile_id* is the tile on view."""
+        if self.base is not None:
+            return self.base
+        anchor = self.anchor
+        return (tile_id, self.rotation, self.flipped,
+                anchor[1] if anchor and anchor[0] == self.piece else None, (0, 0))
+
+    def moved_to(self, cell, tile_id: int) -> "T21SimState":
+        """This world seen from its neighbour *cell* (a sim cell with dx, dz, tile, rotation and flipped)."""
+        base = self.world_base(tile_id)
+        return replace(
+            self, tile_id=cell.tile, rotation=cell.rotation, flipped=cell.flipped, on=True, anchor=None,
+            sides=list(self.sides),
+            # Pattern sizes are 1 to 4, so every pattern repeats within 12 cells.
+            origin=[(o + d) % 12 for o, d in zip(self.origin, (cell.dx, cell.dz))],
+            base=base[:4] + ((base[4][0] + cell.dx, base[4][1] + cell.dz),),
+        )

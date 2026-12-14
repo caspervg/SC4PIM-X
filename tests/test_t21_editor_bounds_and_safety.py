@@ -185,6 +185,8 @@ def test_model_tile_has_no_wealth_variations():
 
 
 def test_tile_picker_lists_only_tiles():
+    from sc4pimx.SC4Data import RKT3
+
     vdat = VirtualDat.__new__(VirtualDat)
     for name, value in (("allEntries", []), ("shadowed", {}), ("shadowed_entries", {}), ("t21TileIndex", {}),
                         ("t21Descriptors", []), ("t21ShadowedDescriptors", []), ("_networkTileResolver", None),
@@ -210,6 +212,11 @@ def test_tile_picker_lists_only_tiles():
     tiles = {t.tile_id: t for t in NetworkTileResolver(vdat).list_browseable_tiles()}
     assert sorted(tiles) == [0x5C572D10, 0x5C572D20, 0x5D540000, 0x5D540005, 0x5D54001A, 0x5D541090]
     assert tiles[0x5C572D10].variations == (0,)
+    # The kind is the one resolve() gives: a tile exemplar without an RKT still draws its FSH.
+    assert tiles[0x5C572D10].kind == "fsh"
+    resolver = NetworkTileResolver(vdat)
+    resolver._resolve_tile_exemplar_s3d = lambda tid: (None, (RKT3, (0x5AD0E817, 0xBADB57F1, tid)))
+    assert {t.tile_id: t.kind for t in resolver.list_browseable_tiles()}[0x5C572D10] == "s3d"
 
 
 def test_read_only_message_names_the_copy_command():

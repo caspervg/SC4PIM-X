@@ -1,14 +1,13 @@
 """Lazy resolver & LRU cache for SimCity 4 network tile backdrops (FSH, S3D, SC4Path).
 
 Zero startup cost: indexes are built lazily on first query from the already-loaded
-VirtualDat.allEntries TGI list (no disk I/O), and FSH/S3D/SC4Path payloads are
+VirtualDat.allEntries TGI list, and FSH/S3D/SC4Path payloads are
 decoded on demand with bounded LRU caches.
 """
 
 from __future__ import annotations
 
 import logging
-import os
 import struct
 import threading
 from collections import OrderedDict
@@ -63,7 +62,6 @@ class NetworkTileAsset:
     s3d_rkt: Optional[Tuple[int, Tuple[int, ...]]] = None
     sc4path_info: Dict[str, object] = field(default_factory=dict)
     source_file: str = ""
-    label: str = ""
 
     def drawn_variation(self, variation: int) -> int:
         """The variation that is drawn for *variation*: a missing one falls back to 0."""
@@ -287,15 +285,8 @@ class NetworkTileResolver:
         elif fsh_entries:
             first_entry = next(iter(fsh_entries.values()))
             source_file = getattr(first_entry, "fileName", "") or ""
-        elif s3d_tgi is not None:
-            s3d_entry = self.virtual_dat.getEntry(*s3d_tgi)
-            if s3d_entry is not None:
-                source_file = getattr(s3d_entry, "fileName", "") or ""
 
         sc4path_info = self._resolve_sc4path(tid)
-        label = "0x%08X" % tid
-        if source_file:
-            label = f"{label} ({os.path.basename(source_file)})"
 
         asset = NetworkTileAsset(
             tile_id=tid,
@@ -307,7 +298,6 @@ class NetworkTileResolver:
             s3d_rkt=s3d_rkt,
             sc4path_info=sc4path_info,
             source_file=source_file,
-            label=label,
         )
 
         with self._lock:
@@ -467,15 +457,14 @@ class NetworkTileResolver:
                     rec["variations"].add(var_slot)
 
             for iid, entry in self._tile_exemplars.items():
-                rec = bases.get(iid)
-                if rec is None:
-                    bases[iid] = {
-                        "kind": "s3d",
-                        "source_file": getattr(entry, "fileName", "") or "",
-                        "variations": set(),
-                    }
+                if self._resolve_tile_exemplar_s3d(iid)[1] is not None:
+                    kind = "s3d"
+                elif iid in bases:
+                    continue
                 else:
-                    rec["kind"] = "s3d"
+                    kind = "fsh" if self._lookup_fsh(iid) is not None else "missing"
+                rec = bases.setdefault(iid, {"source_file": getattr(entry, "fileName", "") or "", "variations": set()})
+                rec["kind"] = kind
 
             items: List[BrowseableNetworkTile] = []
             for tid in sorted(bases.keys()):

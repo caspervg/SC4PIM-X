@@ -145,7 +145,7 @@ def test_odds_follow_every_rule_dimension_and_the_pattern_lcm():
     assert claims[0][3] == [p3, p4]
     assert claims[0][0] == [p3] and claims[0][7] == [p4]
 
-    rep = analyze_tile_conflicts([a, b_overlap], tile_id=0x4B00)
+    rep = analyze_tile_conflicts([a, b_overlap])
     assert rep.problem_count == 0
     assert rep.odds == {a: 2, b_overlap: 2}
 
@@ -177,7 +177,7 @@ def test_clone_override_variant_complement_and_cancellation(tmp_path):
         build_override_t21(src_entry, vdat, src_path)
 
     # 2. Variant allocates new IID and syncs 0x00000021, preserving sibling when appended
-    var_entry, var_ex = build_variant_t21(src_entry, vdat, ov_path, new_iid=0x5EC4B101, append_existing=True)
+    var_entry, var_ex = build_variant_t21(src_entry, vdat, ov_path, new_iid=0x5EC4B101)
     assert var_entry.tgi[2] == 0x5EC4B101
     assert var_ex.GetProp(PROP_EXEMPLAR_ID) == [0x5EC4B101]
 
@@ -216,10 +216,29 @@ def test_append_existing_preserves_unloaded_and_shadowed_disk_entries(tmp_path):
 
     # Append e3 with virtual_dat=None (simulating shadowed/unloaded entries in pack.dat)
     e3, _ = _make_t21(vdat, 0x9003, name="NewEntry", file_name=dat_path)
-    write_t21_entries_to_dat(dat_path, [e3], None, append_existing=True)
+    write_t21_entries_to_dat(dat_path, [e3], None)
 
     disk_iids = {e.tgi[2] for e in DatFile(dat_path, None, True).entries}
     assert disk_iids == {0x9001, 0x9002, 0x9003}
+
+
+def test_rewrite_moves_the_loaded_siblings_to_their_new_offsets(tmp_path):
+    vdat = _make_vdat()
+    dat_path = str(tmp_path / "pack.dat")
+    e1, _ = _make_t21(vdat, 0x9001, name="Short", file_name=dat_path)
+    e2, _ = _make_t21(vdat, 0x9002, name="Sibling2", file_name=dat_path)
+    write_t21_entries_to_dat(dat_path, [e1, e2], None, compress=False)
+    loaded = DatFile(dat_path, None, True).entries
+    vdat.allEntries = list(loaded)
+
+    # A larger copy of the first entry pushes the second entry further into the file.
+    big, _ = _make_t21(vdat, 0x9001, name="A much longer name " * 20, file_name=dat_path)
+    write_t21_entries_to_dat(dat_path, [big], vdat, compress=False)
+
+    sibling = next(e for e in loaded if e.tgi[2] == 0x9002)
+    sibling.rawContent = sibling.content = None
+    sibling.read_file(None, True, True)
+    assert SC4Exemplar(sibling, vdat).GetProp(PROP_EXEMPLAR_NAME) == ["Sibling2"]
 
 
 def test_cancellation_and_flatten_cohort_do_not_leak_cohort_props(tmp_path):
@@ -273,7 +292,7 @@ def test_shadowed_t21_is_reported_as_replaced():
     _, winner = _make_t21(vdat, 0x3001, name="New")
     _, old = _make_t21(vdat, 0x3001, name="Old", file_name="old.dat")
     old.is_shadowed = True
-    rep = analyze_tile_conflicts([winner], tile_id=0x4B00, shadowed_list=[old])
+    rep = analyze_tile_conflicts([winner], shadowed_list=[old])
     assert rep.odds == {winner: 1}
     assert rep.problems == {old: ["a file that loads later has the same TGI"]}
 
@@ -305,7 +324,7 @@ def test_problems_flag_t21s_that_never_appear_or_crash():
     assert t21_problems(masked) == ["no rotation is permitted"]
     assert t21_problems(empty) == ["pattern is empty"]
     assert t21_problems(size0) == ["pattern size 0 causes the game to crash"]
-    rep = analyze_tile_conflicts([ok, no_zone, masked, empty, size0], tile_id=0x4B00)
+    rep = analyze_tile_conflicts([ok, no_zone, masked, empty, size0])
     assert rep.problem_count == 4
     assert rep.odds[ok] == 1 and rep.odds[size0] == 0
 
@@ -356,3 +375,64 @@ def test_new_t21_has_the_property_set_of_a_maxis_t21(tmp_path):
     assert cfg.tile_ids == (0x5C500000, 0x5C500100) and cfg.zones == tuple(range(16)) and cfg.wealths == (0, 1, 2, 3)
     assert t21_problems(cfg) == []
     assert len(DatFile(path, None, True).entries) == 1
+
+
+def test_copy_default_path_and_path_problem(tmp_path):
+    from sc4pimx.T21ManagerDlg import (
+        COPY_OVERRIDE,
+        COPY_REMOVE,
+        COPY_VARIANT,
+        copy_default_path,
+        copy_path_problem,
+    )
+
+    src = str(tmp_path / "net" / "Roads.dat")
+    plugins = str(tmp_path / "Plugins")
+    assert copy_default_path(COPY_VARIANT, "Roads", src, False, plugins) == src
+    assert copy_default_path(COPY_OVERRIDE, "Roads", src, False, plugins) == str(tmp_path / "net" / "zzz_Roads_Override.dat")
+    assert copy_default_path(COPY_VARIANT, "Roads", src, True, plugins) == str(tmp_path / "Plugins" / "Roads_Variant.dat")
+
+    def never(_path):
+        return False
+
+    assert copy_path_problem(COPY_OVERRIDE, " ", src, never) is not None
+    assert copy_path_problem(COPY_OVERRIDE, src, src, never) is not None
+    assert copy_path_problem(COPY_REMOVE, src, src, never) is not None
+    assert copy_path_problem(COPY_VARIANT, src, src, never) is None
+    assert copy_path_problem(COPY_VARIANT, src, src, lambda _p: True) is not None
+
+
+def test_copy_iid_problem():
+    from sc4pimx.T21ManagerDlg import copy_iid_problem
+
+    def used(iid):
+        return iid == 0x1234
+
+    assert copy_iid_problem(" 0x5EC4B101 ", used) == (0x5EC4B101, None)
+    assert copy_iid_problem("4660", used)[0] is None
+    for bad in ("", "zz", "0", "0x100000000"):
+        assert copy_iid_problem(bad, used)[0] is None
+
+
+def test_filter_browse_tiles():
+    from types import SimpleNamespace
+
+    from sc4pimx.T21ManagerDlg import filter_browse_tiles
+
+    a = SimpleNamespace(tile_id=0x5C572D10, kind="fsh", has_sc4path=True, t21_count=0, source_file="C:/x/NAM.dat")
+    b = SimpleNamespace(tile_id=0x00004B00, kind="s3d", has_sc4path=False, t21_count=2, source_file="")
+    calls = []
+
+    def names():
+        calls.append(1)
+        return {0x00004B00: ["Road straight"]}
+
+    items = [a, b]
+    assert filter_browse_tiles(items, "", None, False, False, names) == items
+    assert not calls
+    assert filter_browse_tiles(items, "", "s3d", False, False, names) == [b]
+    assert filter_browse_tiles(items, "", None, True, False, names) == [a]
+    assert filter_browse_tiles(items, "", None, False, True, names) == [b]
+    assert filter_browse_tiles(items, " 5C57 ", None, False, False, names) == [a]
+    assert filter_browse_tiles(items, "nam.dat", None, False, False, names) == [a]
+    assert filter_browse_tiles(items, "STRAIGHT", None, False, False, names) == [b]

@@ -6,7 +6,7 @@ keeping parser warnings non-fatal so broken custom files can still be inspected.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 SC4PATH_TYPE = 0x296678F7
 SC4PATH_MODEL_GID = 0xA966883F
@@ -297,6 +297,19 @@ def rotate_local_point(point: SC4PathPoint, orientation: int) -> SC4PathPoint:
     for _idx in range(int(orientation) & 3):
         x, y = -y, x
     return SC4PathPoint(x, y, point.z_height, point.line_no)
+
+
+def mirror_path_file(path_file: SC4PathFile) -> SC4PathFile:
+    """*path_file* mirrored east to west, as the game shows it on a flipped tile."""
+
+    def mirror(point: SC4PathPoint) -> SC4PathPoint:
+        return replace(point, x_east=-point.x_east)
+
+    return replace(
+        path_file,
+        paths=tuple(replace(p, points=tuple(mirror(pt) for pt in p.points)) for p in path_file.paths),
+        stops=tuple(replace(s, point=mirror(s.point)) for s in path_file.stops),
+    )
 
 
 def point_to_lot_2d(tile_x: int, tile_y: int, orientation: int, point: SC4PathPoint) -> tuple[float, float]:

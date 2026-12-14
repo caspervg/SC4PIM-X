@@ -47,6 +47,8 @@ def test_resolve_picks_and_reasons():
     res = world.resolve(FakeDat([odd, plain]), live=(plain.tgi, live))
     assert res[(0, 0)].candidates == [odd]
     assert S.why_not(live, 1, 0, 5, 2, 0, False) == ["wealth $$ not listed"]
+    steep = T21Config(tile_ids=(tile,), zones=(5,), wealths=(2,), min_slope=2.0, max_slope=10.0)
+    assert S.why_not(steep, 1, 0, 5, 2, 0, False) == ["needs slope 2-10"]
 
     assert S.build_world("piece", tile, 0, False, (0, 0), (0, 0), ()) is None
     assert S.variation_for(5, 2) == 5 and S.variation_for(0, 0) == 0
@@ -113,3 +115,41 @@ def test_under_texture_follows_the_game_table():
     # A rail tile without road gets dirt next to any zone, and nothing next to no zone.
     assert under_texture_for(6, 3, rail_only=True) == 0x08400000
     assert under_texture_for(0, 0, rail_only=True) == 0
+
+
+def test_rail_only_tiles():
+    road, rail, street = (S.NET_INDEX[n] for n in ("road", "rail", "street"))
+    assert S.is_rail_only((rail,), None)
+    assert not S.is_rail_only((rail, street), None)
+    assert not S.is_rail_only((road,), None)
+    assert S.is_rail_only((), S.RAIL_TILE_EXEMPLAR_GROUP)
+    assert not S.is_rail_only((), None)
+    assert not S.is_rail_only((road,), S.RAIL_TILE_EXEMPLAR_GROUP)  # the RUL0 networks win
+
+
+def test_sim_state_defaults_for_a_t21():
+    cfg = T21Config(tile_ids=(0x00004B00,), rotations=0b1100, flips=1, zones=(0, 5), wealths=(0, 2),
+                    pattern=(0, 0x04, 0, 0), pattern_size=4)
+    state = S.T21SimState.for_t21(cfg)
+    assert (state.rotation, state.flipped, state.layout) == (2, True, "run")
+    assert state.origin == [2, 1]  # the first active pattern cell
+    assert state.sides == [(5, 2), (5, 2)]  # Maxis T21s list "None" first
+    assert S.T21SimState.for_t21(T21Config(tile_ids=(0x1234,), zones=(), wealths=())).sides == [(1, 1), (1, 1)]
+
+
+def test_sim_state_moved_to_a_neighbour_keeps_the_world():
+    from types import SimpleNamespace
+
+    state = S.T21SimState(rotation=1, flipped=True, on=True, layout="piece", origin=[11, 0], seed=3,
+                          piece=(0x500, 2), anchor=((0x500, 2), (1, 0)))
+    assert state.world_base(0x4B00) == (0x4B00, 1, True, (1, 0), (0, 0))
+    cell = SimpleNamespace(dx=1, dz=-1, tile=0x5D540000, rotation=3, flipped=False)
+    moved = state.moved_to(cell, 0x4B00)
+    assert (moved.tile_id, moved.rotation, moved.flipped, moved.on) == (0x5D540000, 3, False, True)
+    assert (moved.layout, moved.piece, moved.seed) == ("piece", (0x500, 2), 3)
+    assert moved.origin == [0, 11]
+    assert moved.base == (0x4B00, 1, True, (1, 0), (1, -1))
+    assert moved.world_base(0) == moved.base
+    # A second step adds to the offset of the first one.
+    assert moved.moved_to(cell, 0x5D540000).base[4] == (2, -2)
+    assert moved.sides is not state.sides

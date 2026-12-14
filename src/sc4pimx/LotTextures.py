@@ -124,3 +124,17 @@ def lot_texture_is_overlay(virtual_dat, tex_id) -> bool:
 def clear_lot_texture_cache(virtual_dat):
     with _cache_lock:
         _overlay_cache(virtual_dat).clear()
+
+
+def texture_coords_for_flag(flag):
+    coords = [(0, 1), (0, 0), (1, 0), (1, 1)]
+    rotation = flag & 15
+    if rotation == 0:
+        coords = [coords[2], coords[3], coords[0], coords[1]]
+    elif rotation == 1:
+        coords = [coords[1], coords[2], coords[3], coords[0]]
+    elif rotation == 3:
+        coords = [coords[3], coords[0], coords[1], coords[2]]
+    if flag & 2147483648 == 2147483648:
+        coords = [(1 - u, v) for u, v in coords]
+    return coords

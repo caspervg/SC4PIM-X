@@ -33,7 +33,6 @@ from sc4pimx.SC4T21Data import (
     T21Desc,
     apply_t21_config,
     flip_lot_object_values,
-    flip_prop_coords,
     invert_pattern,
     parse_t21_config,
     parse_tile_id_text,
@@ -41,6 +40,7 @@ from sc4pimx.SC4T21Data import (
     replace_tile_id,
     set_pattern_cell,
     t21_display_name,
+    t21_prop_warnings,
     t21_view_rotation,
 )
 from sc4pimx.SC4VirtualDat import VirtualDat
@@ -200,15 +200,6 @@ def test_coordinate_and_flip_involution():
     assert t21_view_rotation(0, 2) == 0
     assert t21_view_rotation(0, 3) == 3
 
-    # Self-inverse flip transform (16 - lx, lz, (-o) & 3)
-    for o in range(4):
-        fx, fz, fo = flip_prop_coords(4.25, 11.5, o)
-        assert fx == 11.75
-        assert fz == 11.5
-        assert fo == (-o) & 3
-        bx, bz, bo = flip_prop_coords(fx, fz, fo)
-        assert (bx, bz, bo) == (4.25, 11.5, o)
-
     # LotObject row flip involution
     row = [
         1, 0, 1,
@@ -333,3 +324,38 @@ def test_engine_cell_rules():
     bare = T21Desc(entry2, vdat)
     assert bare.pattern == (0x0F,) * 4  # non-4-byte pattern is ignored by the game
     assert not bare.applies_at(0, 0, zone=0, wealth=0, rotation=0, flipped=False)  # no zones/wealth: never
+
+
+def test_prop_warnings_report_each_kind_once():
+    from types import SimpleNamespace
+
+    def prop(*rkts):
+        return SimpleNamespace(GetProp=lambda pid: [0] if pid in rkts else None)
+
+    props = [("lamp", prop(0x27812820)), ("tree", prop(0x27812824)), ("bench", prop(0x27812820))]
+    # An RKT0 prop once hid every RKT4 warning after it.
+    assert t21_prop_warnings(T21Config(), props) == ("lamp", "tree")
+    assert t21_prop_warnings(T21Config(rotations=0x01, flips=FLIP_UNFLIPPED_ONLY), props) == (None, None)
+    assert t21_prop_warnings(T21Config(), [("tree", prop(0x27812824, 0x27812825))]) == (None, None)
+
+
+def test_pattern_presets():
+    from sc4pimx.SC4T21Data import preset_pattern
+
+    assert preset_pattern("all", 4) == (0x0F, 0x0F, 0x0F, 0x0F)
+    assert preset_pattern("all", 2) == (0x03, 0x03, 0, 0)
+    assert preset_pattern("checker", 4) == (0x05, 0x0A, 0x05, 0x0A)
+    assert preset_pattern("diagonal", 3) == (0x01, 0x02, 0x04, 0)
+
+
+def test_t21_scopes_follow_the_scope_choice():
+    from types import SimpleNamespace
+
+    from sc4pimx.SC4T21Data import T21_SCOPES
+
+    base = SimpleNamespace(is_base_game=True, is_override=False, is_shadowed=True, tile_ids=(0,))
+    mine = SimpleNamespace(is_base_game=False, is_override=False, is_shadowed=False, tile_ids=(0,))
+    assert T21_SCOPES[0] is None
+    assert [bool(rule(base)) for rule in T21_SCOPES[1:4]] == [True, False, True]
+    assert [bool(rule(mine)) for rule in T21_SCOPES[1:4]] == [False, True, False]
+    assert not T21_SCOPES[4](mine)  # a removal has no problems
