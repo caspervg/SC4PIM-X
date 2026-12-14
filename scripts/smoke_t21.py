@@ -298,13 +298,16 @@ def _run(tmp: Path, maxis_dir: Path, keep_open: bool, plugins, pick, shots, limi
         def switch_in_place():
             # Same as a double-click without Ctrl: this editor and its tab show the neighbour T21.
             page, nb = le.descPage, le.descPage.parent
+            # The steps before change the flip, origin and zones. Start again from the defaults of the T21,
+            # so that it lands on its own tile and the switch back can find it there.
+            le.Display(le.exemplar, le.virtualDAT)
             pieces = le._t21_piece_choice.GetCount()
             le._t21_layout_choice.SetSelection(SIM.LAYOUTS.index("piece" if pieces else "block"))
             le._on_t21_sim_change(None)
             if pieces:
                 le._t21_piece_choice.SetSelection(0)
                 le._on_t21_piece_select(None)
-            print("    layout:", le._t21_sim_layout, le._t21_piece_choice.GetStringSelection())
+            print("    layout:", le._t21_sim_layout, le._t21_piece_choice.GetStringSelection(), le._t21_sim_text)
             cell = next((c for c in le._t21_sim_cells if c.pick is not None and not c.live and c.pick.tgi != desc.tgi),
                         None)
             if cell is None:
