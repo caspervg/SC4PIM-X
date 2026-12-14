@@ -254,6 +254,8 @@ def build_world(layout: str, tile: int, rot: int, flipped: bool, side_a: Tuple[i
     None when a piece has no cell of *tile*."""
     world = SimWorld()
     along = _lot_dir(8, 16, rot, flipped)  # straight tiles run along lot z
+    # Avenue halves pair up across the median: the lot x = 0 edge. The sidewalk with the Sim path is at lot x = 16.
+    median = _lot_dir(0, 8, rot, flipped)
     if layout == "piece":
         cells = [c for c in piece_cells if c.tile_id == tile]
         at = next((c for c in cells if (c.x, c.z) == anchor), cells[0] if cells else None)
@@ -263,18 +265,22 @@ def build_world(layout: str, tile: int, rot: int, flipped: bool, side_a: Tuple[i
         world.place([PlacedCell(c.x - at.x, c.z - at.z, c.tile_id, c.rotation, c.flipped, c.nets, c.from_piece)
                      for c in piece_cells])
     elif layout == "block":
-        for c in ((x, z) for x in range(4) for z in range(4)):
-            world.network[c] = SimCell(tile, rot, flipped)
+        # An avenue tile gives two avenues side by side.
+        avenue = tile == AVENUE_STRAIGHT
+        for a in range(4):
+            for k in range(4):
+                c = (along[0] * a + median[0] * k, along[1] * a + median[1] * k)
+                world.network[c] = SimCell(tile, (rot + 2 * (k % 2 if avenue else 0)) & 3, flipped,
+                                           (AVENUE,) if avenue else ())
     else:
         run = [(along[0] * i, along[1] * i) for i in range(-2, 3)] if layout in ("run", "avenue") else [(0, 0)]
         nets = (AVENUE,) if layout == "avenue" else ()
         for c in run:
             world.network[c] = SimCell(tile, rot, flipped, nets)
         if layout == "avenue":
-            # The other half is the same tile turned round, across the median (the FSH's u = 0 edge).
-            mx, mz = _lot_dir(16, 8, rot, flipped)
+            # The other half is the same tile turned round.
             for x, z in run:
-                world.network[(x + mx, z + mz)] = SimCell(tile, (rot + 2) & 3, flipped, nets)
+                world.network[(x + median[0], z + median[1])] = SimCell(tile, (rot + 2) & 3, flipped, nets)
     axis = 0 if along[0] == 0 else 1
     lo = min(c[axis] for c in world.network)
     hi = max(c[axis] for c in world.network)

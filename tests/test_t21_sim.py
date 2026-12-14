@@ -60,7 +60,7 @@ def test_layouts_follow_the_tile():
     assert run.zones[(0, -1)] == (1, 1) and run.zones[(0, 1)] == (4, 2)
 
     ave = S.build_world("avenue", S.AVENUE_STRAIGHT, 0, False, (1, 3), (1, 1))
-    assert ave.network[(-1, 0)].rotation == 2 and ave.network[(0, 0)].rotation == 0  # median west at R0
+    assert ave.network[(1, 0)].rotation == 2 and ave.network[(0, 0)].rotation == 0  # median east at R0
     assert all(S.AVENUE in c.nets for c in ave.network.values())
     # Majority zone/wealth floods the whole avenue: west lots are $$$, east lots $.
     res = ave.resolve(FakeDat([]))
@@ -125,6 +125,23 @@ def test_rail_only_tiles():
     assert S.is_rail_only((), S.RAIL_TILE_EXEMPLAR_GROUP)
     assert not S.is_rail_only((), None)
     assert not S.is_rail_only((road,), S.RAIL_TILE_EXEMPLAR_GROUP)  # the RUL0 networks win
+
+
+def test_block_layout_pairs_avenue_halves():
+    side = (1, 1)
+    road = S.build_world("block", 0x00004B00, 1, False, side, side)
+    assert len(road.network) == 16 and {(c.rotation, c.nets) for c in road.network.values()} == {(1, ())}
+    for rot, flipped in ((0, False), (1, True), (3, False)):
+        block = S.build_world("block", S.AVENUE_STRAIGHT, rot, flipped, side, side).network
+        avenue = S.build_world("avenue", S.AVENUE_STRAIGHT, rot, flipped, side, side).network
+        assert len(block) == 16 and all(c.nets == (S.AVENUE,) for c in block.values())
+        # The other half sits where the avenue layout puts it, so each median faces a median.
+        partner = next(xz for xz, c in avenue.items() if c.rotation != rot and abs(xz[0]) + abs(xz[1]) == 1)
+        assert block[partner].rotation == (rot + 2) & 3 and block[(0, 0)].rotation == rot
+        assert sum(c.rotation == rot for c in block.values()) == 8
+    # The halves meet at their medians, not at the sidewalks with the Sim paths.
+    assert S.build_world("avenue", S.AVENUE_STRAIGHT, 0, False, side, side).network[(1, 0)].rotation == 2
+    assert S.build_world("avenue", S.AVENUE_STRAIGHT, 0, True, side, side).network[(-1, 0)].rotation == 2
 
 
 def test_sim_state_defaults_for_a_t21():

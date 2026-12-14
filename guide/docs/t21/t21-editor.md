@@ -109,7 +109,7 @@ yellow for agriculture and industry, and grey for the other zones.
 | **Single tile** | Only the edited tile | The props on one tile |
 | **Straight run** | Five tiles in a line, along the tile | Props that must line up from tile to tile, and patterns along a road |
 | **Avenue (both halves)** | Five tiles of each half of an avenue | Avenue T21s. Both halves use the zone and wealth of the whole run. |
-| **Block 4x4** | A 4x4 block of the same tile | The full pattern. Each pattern cell is on one tile of the block. |
+| **Block 4x4** | A 4x4 block of the same tile. An avenue tile shows two avenues side by side. | The full pattern. Each pattern cell is on one tile of the block. |
 | **Puzzle piece** | The puzzle piece from **Piece:** | Intersections and other tiles that only a puzzle piece puts in the city |
 
 When you turn on the neighbourhood for a tile that only a puzzle piece puts in the city, the
