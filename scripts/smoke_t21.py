@@ -104,7 +104,8 @@ def _run(tmp: Path, maxis_dir: Path, keep_open: bool, plugins, pick, shots, limi
     empty_plugins = tmp / "Plugins"
     empty_plugins.mkdir()
     _stage_plugins(plugins, empty_plugins)
-    out_dir = tmp / "out"
+    # Copy T21 refuses a file that the app does not load, so the copies go in the Plugins folder.
+    out_dir = empty_plugins / "out"
     out_dir.mkdir()
     if shots:
         shots = Path(shots)
@@ -351,7 +352,8 @@ def _run(tmp: Path, maxis_dir: Path, keep_open: bool, plugins, pick, shots, limi
     counter = iter(range(1000))
 
     def copy_as(page, desc, mode):
-        path = out_dir / f"{next(counter)}_{mode}.dat"
+        # Padded, so that the files load in the order of the copies.
+        path = out_dir / f"{next(counter):03d}_{mode}.dat"
         with accept_copy(path, mode):
             new_desc = page.copy_t21(desc, modes=(mode,))
         check(new_desc is not None, "copy %s did not publish a T21" % mode)
