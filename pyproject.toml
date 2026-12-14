@@ -18,7 +18,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "wxPython>=4.3.2",
+    "wxPython~=4.3.2",
     "pillow>=12.3.0",
     "numpy>=1.24.0,!=2.4.0",
     "PyOpenGL>=3.1.0",
