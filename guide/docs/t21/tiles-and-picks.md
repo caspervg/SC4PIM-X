@@ -47,7 +47,8 @@ Overlap is not an error. Maxis uses it on purpose for variety.
 ### Pattern Cells
 
 The grid shows the city cells of one full repeat of all patterns of the tile. For 4x4 patterns,
-this is a 4x4 grid. When a 3x3 and a 4x4 pattern are on the same tile, the grid is 12x12.
+this is a 4x4 grid. When a 3x3 and a 4x4 pattern are on the same tile, the grid is 12x12. A T21
+with errors is not in the grid, because the game never places it.
 
 - The number in a cell is the number of T21s whose pattern includes the cell.
 - Grey: no T21. Green: one T21. Blue: two or more T21s.
@@ -65,7 +66,9 @@ A T21 has an error when the game never places it, or when it crashes the game:
 
 | Error | Cause | Fix |
 |---|---|---|
+| `tile ID 0 removes the T21 from the game` | One of the tile IDs (`0xC9A5A1BE`) is 0. The game does not load the T21. | Open **T21 Properties** and click **OK**. The dialog removes tile ID 0. |
 | `pattern size 0 causes the game to crash` | Pattern size (`0xCA81B8D4`) is 0. The game divides by it. | Set **Repeats every** to a size from 1x1 to 4x4 |
+| `pattern size larger than 4 does not work` | Pattern size (`0xCA81B8D4`) is larger than 4. The pattern has only four rows. | Set **Repeats every** to a size from 1x1 to 4x4 |
 | `a file that loads later has the same TGI` | Another file has a T21 with the same type, group and instance. The game uses only the copy that loads last. | Remove one copy, or give this T21 a new instance ID |
 | `zone list is empty` | No zone is selected | Select one or more zones |
 | `wealth list is empty` | No wealth is selected | Select one or more wealths |

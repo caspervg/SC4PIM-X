@@ -8,17 +8,20 @@ Ported in part from sc4-plop-and-paint (Turn, PieceLayout, SolveCrossing, base t
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from .textutil import decode_sc4_text
+from .SC4Constants import LTEXT_TYPE
+from .textutil import read_ltext
+
+logger = logging.getLogger(__name__)
 
 RUL_TYPE = 0x0A5BCF4B
 RUL_GROUP = 0xAA5BCF57
 RUL0_IID = 0x10000000
 RUL1_IID = 0x10000001
-LTEXT_TYPE = 0x2026960B
 PIECE_NAME_GROUP = 0x2A592FD1
 
 NETWORKS = (
@@ -363,15 +366,12 @@ def rotated(rule: Rule, quarter_turns: int) -> Rule:
     return r
 
 
-def piece_name(virtual_dat, rule: Rule) -> Optional[str]:
-    """In-game name of a piece: the LTEXT of its PlaceQueryID."""
+def piece_name(virtual_dat, rule: Rule) -> str:
+    """In-game name of a piece: the first line of the LTEXT of its PlaceQueryID, or ""."""
     if rule.place_query_id is None:
-        return None
-    entry = virtual_dat.getEntry(LTEXT_TYPE, PIECE_NAME_GROUP, rule.place_query_id)
-    if entry is None:
-        return None
-    entry.read_file(None, True, True)
-    return decode_sc4_text(entry.content[4:])
+        return ""
+    lines = (read_ltext(virtual_dat.getEntry(LTEXT_TYPE, PIECE_NAME_GROUP, rule.place_query_id)) or "").strip()
+    return lines.splitlines()[0].strip() if lines else ""
 
 
 def next_in_ring(rul0: Rul0, rule_id: int) -> Optional[int]:
@@ -381,46 +381,54 @@ def next_in_ring(rul0: Rul0, rule_id: int) -> Optional[int]:
 
 
 def load_rul_text(virtual_dat, instance: int) -> Optional[str]:
+    """Text of the RUL file *instance*, or None when it is missing or cannot be read."""
     entry = virtual_dat.getEntry(RUL_TYPE, RUL_GROUP, instance)
     if entry is None:
         return None
-    entry.read_file(None, True, True)
+    try:
+        entry.read_file(None, True, True)
+    except Exception:
+        logger.warning("Cannot read RUL 0x%08X in %s", instance, getattr(entry, "fileName", "?"), exc_info=True)
+        return None
     content = entry.content
     return content.decode("latin-1") if isinstance(content, (bytes, bytearray)) else content
 
 
+def load_network_rules(virtual_dat):
+    """(RUL0, RUL1, tile ID -> IDs of the RUL0 pieces that lay it) of the loaded plugins.
+    Parses the RUL files each time; network_rules keeps the result."""
+    t0 = load_rul_text(virtual_dat, RUL0_IID)
+    t1 = load_rul_text(virtual_dat, RUL1_IID)
+    rul0 = parse_rul0(t0) if t0 else None
+    index: Dict[int, List[int]] = {}
+    for rid, rule in (rul0.rules.items() if rul0 else ()):
+        if rule.auto_tile_base is not None:
+            for off, _rf in rule.cells.values():
+                index.setdefault(rule.auto_tile_base + off, []).append(rid)
+    return (rul0, parse_rul1(t1) if t1 else {}, index)
+
+
+def load_tile_piece_names(virtual_dat) -> Dict[int, List[str]]:
+    """Tile ID -> in-game names of the RUL0 pieces that lay it. Reads the LTEXTs each time."""
+    rul0, _rul1, index = network_rules(virtual_dat)
+    by_rule: Dict[int, str] = {}
+    names: Dict[int, List[str]] = {}
+    for tid, rids in index.items():
+        found: List[str] = []
+        for rid in rids:
+            if rid not in by_rule:
+                by_rule[rid] = piece_name(virtual_dat, rul0.rules[rid])
+            if by_rule[rid] and by_rule[rid] not in found:
+                found.append(by_rule[rid])
+        names[tid] = found
+    return names
+
+
 def network_rules(virtual_dat):
     """(RUL0, RUL1, tile ID -> IDs of the RUL0 pieces that lay it) of the loaded plugins, parsed once."""
-    rules = getattr(virtual_dat, "_t21_network_rules", None)
-    if rules is None:
-        t0 = load_rul_text(virtual_dat, RUL0_IID)
-        t1 = load_rul_text(virtual_dat, RUL1_IID)
-        rul0 = parse_rul0(t0) if t0 else None
-        index: Dict[int, List[int]] = {}
-        for rid, rule in (rul0.rules.items() if rul0 else ()):
-            if rule.auto_tile_base is not None:
-                for off, _rf in rule.cells.values():
-                    index.setdefault(rule.auto_tile_base + off, []).append(rid)
-        rules = (rul0, parse_rul1(t1) if t1 else {}, index)
-        virtual_dat._t21_network_rules = rules
-    return rules
+    return virtual_dat.GetNetworkRules()
 
 
 def tile_piece_names(virtual_dat) -> Dict[int, List[str]]:
     """Tile ID -> in-game names of the RUL0 pieces that lay it, read once."""
-    names = getattr(virtual_dat, "_t21_tile_piece_names", None)
-    if names is None:
-        rul0, _rul1, index = network_rules(virtual_dat)
-        by_rule: Dict[int, str] = {}
-        names = {}
-        for tid, rids in index.items():
-            found: List[str] = []
-            for rid in rids:
-                if rid not in by_rule:
-                    text = piece_name(virtual_dat, rul0.rules[rid]) or ""
-                    by_rule[rid] = text.strip().splitlines()[0].strip() if text.strip() else ""
-                if by_rule[rid] and by_rule[rid] not in found:
-                    found.append(by_rule[rid])
-            names[tid] = found
-        virtual_dat._t21_tile_piece_names = names
-    return names
+    return virtual_dat.GetTilePieceNames()

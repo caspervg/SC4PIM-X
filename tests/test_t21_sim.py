@@ -1,5 +1,7 @@
+from types import SimpleNamespace
+
 from sc4pimx import SC4T21Sim as S
-from sc4pimx.SC4T21Data import T21Config, t21_view_rotation
+from sc4pimx.SC4T21Data import T21Config, lot_to_world, t21_view_rotation, view_rotation, world_to_lot
 
 
 class FakeDesc(T21Config):
@@ -13,19 +15,32 @@ class FakeDesc(T21Config):
 class FakeDat:
     def __init__(self, descs):
         self.t21TileIndex = {}
+        self.entries = {}
         for d in descs:
+            self.entries[d.tgi] = SimpleNamespace(tgi=d.tgi)
             for t in d.tile_ids:
                 self.t21TileIndex.setdefault(t, []).append(d)
 
+    def FindT21sByTileId(self, tile_id):
+        return list(self.t21TileIndex.get(tile_id, ()))
+
+    def getEntry(self, t, g, i):
+        return self.entries.get((t, g, i))
+
 
 def test_frames():
+    # Game positions of lot point (x, z) = (2, 5) in the city cell (game-rules.md, Position, Height and Facing).
+    assert [lot_to_world(2, 5, r, False) for r in range(4)] == [(14, 11), (5, 14), (2, 5), (11, 2)]
+    # A flipped tile mirrors east-west.
+    assert [lot_to_world(2, 5, r, True) for r in range(4)] == [(2, 11), (11, 14), (14, 5), (5, 2)]
     for r in range(4):
         for lx, lz in ((1, 2), (15, 3), (8, 8)):
             # A flipped tile at R is the mirrored lot frame at -R: what the editor shows.
-            assert S.lot_to_world(16 - lx, lz, S.view_rotation(r, True), False) == S.lot_to_world(lx, lz, r, True)
-            assert S.world_to_lot(*S.lot_to_world(lx, lz, r, True), r, True) == (lx, lz)
+            assert lot_to_world(16 - lx, lz, view_rotation(r, True), False) == lot_to_world(lx, lz, r, True)
+            for f in (False, True):
+                assert world_to_lot(*lot_to_world(lx, lz, r, f), r, f) == (lx, lz)
         for f in (False, True):
-            v = S.view_rotation(r, f)
+            v = view_rotation(r, f)
             assert S.cell_texture_flag(v, f, v) == (0x80000000 if f else 0)
     assert S.view_to_view(0, 0, 2, 1, 0, 2) == (16, 0)  # R2 lot frame is the world frame
     assert t21_view_rotation(0, 1, True) == 3 and t21_view_rotation(0, 1) == 1
@@ -36,19 +51,35 @@ def test_resolve_picks_and_reasons():
     every = dict(tile_ids=(tile,), zones=(5,), wealths=(2,))
     odd = FakeDesc(1, pattern=(0x0A, 0x0A, 0x0A, 0x0A), **every)  # columns 1 and 3
     plain = FakeDesc(2, **every)
-    world = S.build_world("run", tile, 0, False, (5, 2), (5, 2))
-    res = world.resolve(FakeDat([odd, plain]))
+    dat = FakeDat([odd, plain])
+    world = S.build_world("run", tile, 0, False, (5, 2), (5, 2))  # along z, at world x = 0
+    res = world.resolve(dat)
     assert res[(0, 0)].zone == 5 and res[(0, 0)].wealth == 2
-    assert res[(0, 0)].candidates == [plain]
+    assert res[(0, 0)].candidates == [plain] and res[(0, 0)].pick is plain
     world.origin = (1, 0)
-    assert len(world.resolve(FakeDat([odd, plain]))[(0, 0)].candidates) == 2
+    assert world.resolve(dat)[(0, 0)].candidates == [odd, plain]
+    # The pick is random, but the same for the same seed.
+    picks = set()
+    for seed in range(20):
+        world.seed = seed
+        pick = world.resolve(dat)[(0, 0)].pick
+        assert world.resolve(dat)[(0, 0)].pick is pick
+        picks.add(pick)
+    assert picks == {odd, plain}
 
-    live = T21Config(tile_ids=(tile,), zones=(5,), wealths=(3,))
-    res = world.resolve(FakeDat([odd, plain]), live=(plain.tgi, live))
-    assert res[(0, 0)].candidates == [odd]
-    assert S.why_not(live, 1, 0, 5, 2, 0, False) == ["wealth $$ not listed"]
-    steep = T21Config(tile_ids=(tile,), zones=(5,), wealths=(2,), min_slope=2.0, max_slope=10.0)
-    assert S.why_not(steep, 1, 0, 5, 2, 0, False) == ["needs slope 2-10"]
+    # The edited copy of plain is on column 0 only, so at world x = 1 the game can pick only odd.
+    edited = T21Config(tile_ids=(tile,), pattern=(0x01, 0x01, 0x01, 0x01), zones=(5,), wealths=(2,))
+    assert world.resolve(dat, live=(dat.entries[plain.tgi], edited))[(0, 0)].candidates == [odd]
+    world.origin = (0, 0)
+    assert world.resolve(dat, live=(dat.entries[plain.tgi], edited))[(0, 0)].candidates == [edited]
+    # A shadowed copy with the same TGI does not replace the copy that the game loads.
+    shadowed = SimpleNamespace(tgi=plain.tgi)
+    assert world.resolve(dat, live=(shadowed, edited))[(0, 0)].candidates == [plain]
+
+    assert edited.why_not_at(1, 0, 5, 2, 0, False) == [("pattern", (1, 0))]
+    assert edited.why_not_at(0, 0, 4, 1, 0, False) == [("zone", 4), ("wealth", 1)]
+    rules = T21Config(tile_ids=(tile,), zones=(5,), wealths=(2,), rotations=0b0101, flips=2, max_slope=10.0)
+    assert rules.why_not_at(0, 0, 5, 2, 1, True, 12.0) == [("rotation", 1), ("flip", True), ("slope", 12.0)]
 
     assert S.build_world("piece", tile, 0, False, (0, 0), (0, 0), ()) is None
     assert S.variation_for(5, 2) == 5 and S.variation_for(0, 0) == 0
@@ -62,6 +93,11 @@ def test_layouts_follow_the_tile():
     ave = S.build_world("avenue", S.AVENUE_STRAIGHT, 0, False, (1, 3), (1, 1))
     assert ave.network[(1, 0)].rotation == 2 and ave.network[(0, 0)].rotation == 0  # median east at R0
     assert all(S.AVENUE in c.nets for c in ave.network.values())
+    # The median turns with the tile: south at R1, north at R3, west for a flipped tile at R0.
+    for rot, flipped, side in ((1, False, (0, 1)), (3, False, (0, -1)), (0, True, (-1, 0))):
+        turned = S.build_world("avenue", S.AVENUE_STRAIGHT, rot, flipped, (1, 3), (1, 1))
+        assert turned.network[side].rotation == (rot + 2) & 3
+        assert (-side[0], -side[1]) not in turned.network
     # Majority zone/wealth floods the whole avenue: west lots are $$$, east lots $.
     res = ave.resolve(FakeDat([]))
     assert len({(r.zone, r.wealth) for r in res.values()}) == 1
@@ -117,14 +153,34 @@ def test_under_texture_follows_the_game_table():
     assert under_texture_for(0, 0, rail_only=True) == 0
 
 
-def test_rail_only_tiles():
-    road, rail, street = (S.NET_INDEX[n] for n in ("road", "rail", "street"))
-    assert S.is_rail_only((rail,), None)
-    assert not S.is_rail_only((rail, street), None)
-    assert not S.is_rail_only((road,), None)
-    assert S.is_rail_only((), S.RAIL_TILE_EXEMPLAR_GROUP)
-    assert not S.is_rail_only((), None)
-    assert not S.is_rail_only((road,), S.RAIL_TILE_EXEMPLAR_GROUP)  # the RUL0 networks win
+def test_t21_engine_does_not_load_the_lot_editor_or_opengl():
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import sc4pimx
+
+    code = (
+        "import sys\n"
+        "from sc4pimx import NetworkTileResolver, SC4T21Sim\n"
+        "SC4T21Sim.cell_texture_flag(1, True, 2)\n"
+        "print(sorted(m for m in ('OpenGL', 'sc4pimx.SC4Data', 'sc4pimx.SC4LotPreview') if m in sys.modules))\n"
+    )
+    env = dict(os.environ, PYTHONPATH=str(Path(sc4pimx.__file__).parents[1]))
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, check=True)
+    assert out.stdout.strip() == "[]"
+
+
+def test_reasons_read_the_zone_and_wealth_labels():
+    from sc4pimx.SC4T21Labels import why_not_text
+
+    cfg = T21Config(tile_ids=(0x4B00,), pattern=(0x01, 0, 0, 0), zones=(5,), wealths=(3,), rotations=0b0001,
+                    flips=1, min_slope=5.0, max_slope=20.0)
+    reasons = cfg.why_not_at(1, 0, 15, 2, 1, False)
+    assert [why_not_text(r) for r in reasons] == [
+        "pattern off at (1, 0)", "zone Civic not listed", "wealth $$ not listed", "rotation 1 masked", "unflipped",
+        "slope 0 out of range"]
 
 
 def test_block_layout_pairs_avenue_halves():
@@ -144,67 +200,27 @@ def test_block_layout_pairs_avenue_halves():
     assert S.build_world("avenue", S.AVENUE_STRAIGHT, 0, True, side, side).network[(-1, 0)].rotation == 2
 
 
-def test_sim_state_defaults_for_a_t21():
-    cfg = T21Config(tile_ids=(0x00004B00,), rotations=0b1100, flips=1, zones=(0, 5), wealths=(0, 2),
-                    pattern=(0, 0x04, 0, 0), pattern_size=4)
-    state = S.T21SimState.for_t21(cfg)
-    assert (state.rotation, state.flipped, state.layout) == (2, True, "run")
-    assert state.origin == [2, 1]  # the first active pattern cell
-    assert state.sides == [(5, 2), (5, 2)]  # Maxis T21s list "None" first
-    assert S.T21SimState.for_t21(T21Config(tile_ids=(0x1234,), zones=(), wealths=())).sides == [(1, 1), (1, 1)]
+
+def test_a_t21_that_fails_only_on_slope_has_a_reason():
+    cfg = T21Config(tile_ids=(0x4B00,), zones=(5,), wealths=(2,), min_slope=5.0, max_slope=20.0)
+    assert not cfg.applies_at(0, 0, 5, 2, 0, False)
+    assert cfg.why_not_at(0, 0, 5, 2, 0, False) == [("slope", 0.0)]
+    assert cfg.applies_at(0, 0, 5, 2, 0, False, slope=10.0)
+    assert cfg.why_not_at(0, 0, 5, 2, 0, False, slope=10.0) == []
 
 
-def test_sim_state_moved_to_a_neighbour_keeps_the_world():
-    from types import SimpleNamespace
+def test_lots_of_the_other_zones_have_no_wealth():
+    from sc4pimx.SC4T21Data import ZONES
 
-    state = S.T21SimState(rotation=1, flipped=True, on=True, layout="piece", origin=[11, 0], seed=3,
-                          piece=(0x500, 2), anchor=((0x500, 2), (1, 0)))
-    assert state.world_base(0x4B00) == (0x4B00, 1, True, (1, 0), (0, 0))
-    cell = SimpleNamespace(dx=1, dz=-1, tile=0x5D540000, rotation=3, flipped=False)
-    moved = state.moved_to(cell, 0x4B00)
-    assert (moved.tile_id, moved.rotation, moved.flipped, moved.on) == (0x5D540000, 3, False, True)
-    assert (moved.layout, moved.piece, moved.seed) == ("piece", (0x500, 2), 3)
-    assert moved.origin == [0, 11]
-    assert moved.base == (0x4B00, 1, True, (1, 0), (1, -1))
-    assert moved.world_base(0) == moved.base
-    # A second step adds to the offset of the first one.
-    assert moved.moved_to(cell, 0x5D540000).base[4] == (2, -2)
-    assert moved.sides is not state.sides
+    assert [z.code for z in ZONES if z.wealthless] == list(range(10, 16))
+    world = S.build_world("single", 0x4B00, 0, False, (10, 0), (10, 0))  # military on all sides
+    world.paint_zone((-1, 0), 2, 3)
+    assert world.resolve(FakeDat([]))[(0, 0)].wealth == 0
 
 
-def test_editor_switches_to_a_neighbour_in_place(monkeypatch):
-    from types import SimpleNamespace
+def test_every_layout_has_its_own_label():
+    from sc4pimx.SC4T21Labels import layout_label
 
-    import wx
-
-    from sc4pimx.SC4LotPreview import LotEditorWin
-
-    def t21(iid, modified=False):
-        ex = SimpleNamespace(entry=SimpleNamespace(tgi=(0x6534284A, 0x89AC5643, iid)), modified=modified)
-        return SimpleNamespace(exemplar=ex, name="T21 %X" % iid, fileName="C:/Plugins/b.dat", is_shadowed=False)
-
-    a, b = t21(1, modified=True), t21(2)
-    calls = []
-    nb = SimpleNamespace(descriptors=[a], currentPage=None, FindPage=lambda p: 0, ChangeSelection=calls.append,
-                         ReplaceCurrentPage=lambda d, v: nb.descriptors.__setitem__(0, d), RestorePage=calls.append)
-    page = SimpleNamespace(parent=nb, descriptor=a, _maxis_folder=lambda: "C:/Maxis", OnSaveTab=calls.append,
-                           bSave=SimpleNamespace(Enable=calls.append))
-    state = S.T21SimState(on=True, seed=3, layout="piece", piece=(0x500, 0))
-    editor = SimpleNamespace(descPage=page, exemplar=a.exemplar, virtualDAT=None, _t21_state=state,
-                             _t21_tid=lambda: 0x4B00, SetTitle=calls.append,
-                             Display=lambda ex, vdat: calls.append(ex),
-                             t21_adopt_neighbourhood=lambda st: calls.append(st))
-    cell = SimpleNamespace(live=False, pick=b, dx=1, dz=0, tile=0x5D540000, rotation=1, flipped=False)
-
-    monkeypatch.setattr(wx, "MessageBox", lambda *a, **k: wx.CANCEL)
-    LotEditorWin._t21_switch_to(editor, SimpleNamespace(**{**vars(cell), "pick": a}))
-    assert len(calls) == 1 and calls[0].tile_id == cell.tile  # the same T21: only the view moves
-    calls.clear()
-    LotEditorWin._t21_switch_to(editor, cell)
-    assert calls == [] and nb.descriptors == [a]  # Cancel keeps the unsaved T21
-
-    monkeypatch.setattr(wx, "MessageBox", lambda *a, **k: wx.NO)  # discard the edits
-    LotEditorWin._t21_switch_to(editor, cell)
-    assert nb.descriptors == [b] and b.exemplar in calls
-    assert calls[-1] == state.moved_to(cell, 0x4B00)  # the same world, seen from the neighbour
-    assert (calls[-1].on, calls[-1].seed) == (True, 3)
+    labels = [layout_label(k) for k in S.LAYOUTS]
+    assert all(labels) and len(set(labels)) == len(S.LAYOUTS)
+    assert layout_label("piece") == "Puzzle piece"

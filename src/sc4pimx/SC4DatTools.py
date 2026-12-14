@@ -3,17 +3,21 @@
 This module provides classes and functions for reading, parsing, and writing
 SimCity 4 .dat files, including compressed entries and property handling.
 """
+import datetime
 import io
 import logging
 import os
 import os.path
+import random
 import re
 import struct
+import tempfile
 import time
 
 import wx
 
 from . import QFS
+from .SC4Constants import T21_EXEMPLAR_KIND
 from .translation import compactingMegaPackMsg, genDirectoryMsg
 
 logger = logging.getLogger(__name__)
@@ -74,13 +78,17 @@ generic_saveValue = 3
 COMPRESSED_SIG = 64272
 translationTable = bytes([35] * 32 + list(range(32, 128)) + [35] * 128)
 
-def snapshot_entry_content(entry):
+def snapshot_entry_content(entry, fh=None, keep_qfs=False):
     """Read and decompress an entry's bytes without mutating the entry.
 
     Safe to call from worker threads. Entry objects are shared across the app and
     ``read_file`` caches content on the entry, so instead we read straight
     from the backing file with a private handle — no shared state, so any
     number of decode jobs can snapshot concurrently.
+
+    *fh* is an open handle of the entry's file, so that many entries need one open.
+    With *keep_qfs*, a compressed entry stays a QFS stream, so the caller can decode
+    only its head.
     """
     if entry is None:
         return None
@@ -88,11 +96,13 @@ def snapshot_entry_content(entry):
         if entry.rawContent is not None and entry.content is not None:
             # In-memory entry (e.g. freshly written); already decompressed.
             return bytes(entry.content)
-        with open(entry.fileName, 'rb') as fh:
-            fh.seek(entry.initialFileLocation)
-            raw = fh.read(entry.filesize)
+        if fh is None:
+            with open(entry.fileName, 'rb') as own:
+                return snapshot_entry_content(entry, own, keep_qfs)
+        fh.seek(entry.initialFileLocation)
+        raw = fh.read(entry.filesize)
         if len(raw) >= 8 and struct.unpack('H', raw[4:6])[0] == COMPRESSED_SIG:
-            return QFS.decode(raw[4:])
+            return raw[4:] if keep_qfs else QFS.decode(raw[4:])
         return raw
     except Exception:
         return None
@@ -130,7 +140,6 @@ def hex2str(v, size=32, upper=False):
 # parent/order/name props to build the submenu tree, and there are only ever a
 # handful of them. 0x21 (Type 21 / Network Lot) is parsed for T21Desc metadata
 # extraction (with heavy Prop trees released immediately after indexing).
-T21_EXEMPLAR_KIND = 0x21
 PARSED_EXEMPLAR_KINDS = (30, 2, 17, 15, 16, T21_EXEMPLAR_KIND, 0x28)
 SUBMENU_BUTTON_KIND = 0x28
 
@@ -433,7 +442,10 @@ class SC4Exemplar():
     __slots__ = ('modified', 'entry', 'virtualDAT', 'buffer', 'props',
                  'parentCohort', 'sig', 'nbrProp', 'link')
 
-    def __init__(self, entry, virtualDAT):
+    def __init__(self, entry, virtualDAT, detached=False):
+        """With *detached*, every property is parsed whatever the exemplar type, and the parent link uses only a
+        cohort that is loaded already. So a worker thread can parse its own copy without a change to shared
+        entries."""
         self.modified = False
         self.entry = entry
         self.virtualDAT = virtualDAT
@@ -448,7 +460,7 @@ class SC4Exemplar():
         self.props = []
         self.parentCohort = (0, 0, 0)
         if entry:
-            self.DecodeBuffer(False)
+            self.DecodeBuffer(False, detached)
         self.buffer = None
         return
 
@@ -457,14 +469,11 @@ class SC4Exemplar():
         return bool(kind is not None and len(kind) > 0 and kind[0] == T21_EXEMPLAR_KIND)
 
     def ReindexLotConfig(self, renum=False):
-        lotObjects = []
-        removeIds = []
+        # Use only the local lot objects. GetProp also reads the cohort, and its objects became local copies.
+        local = sorted((p for p in self.props if 2297284864 <= p.id < 2297286144), key=lambda p: p.id)
+        lotObjects = [p.values[:] for p in local]
+        removeIds = [p.id for p in local]
         objectID = 0
-        for id in range(2297284864, 2297286144):
-            values = self.GetProp(id)
-            if values is not None:
-                lotObjects.append(values[:])
-                removeIds.append(id)
 
         for id in removeIds:
             self.RemoveProp(id)
@@ -519,7 +528,7 @@ class SC4Exemplar():
 
         return newBuff
 
-    def DecodeBinary(self, bLazy=True):
+    def DecodeBinary(self, bLazy=True, detached=False):
         # Hot path: this runs ~67k times during a warm Finalize and parses
         # ~440k Prop records. The previous implementation wrapped the buffer
         # in a BytesIO and went through ``Prop.__init__`` via ``map(lambda
@@ -532,12 +541,12 @@ class SC4Exemplar():
         unpack_from = struct.unpack_from
         self.sig = bytes(buf[:8]).decode("latin-1")
         self.parentCohort = unpack_from('III', buf, 8)
-        self.LinkToParent()
+        self.LinkToParent(detached)
         nbrProp = unpack_from('I', buf, 20)[0]
         self.nbrProp = nbrProp
         # self.props is still empty here, so GetProp(16) resolves via the
         # parent cohort -- exactly what each Prop would compute individually.
-        kind = self.GetProp(16)
+        kind = None if detached else self.GetProp(16)
         if kind is not None and kind[0] not in PARSED_EXEMPLAR_KINDS:
             # Whole-exemplar skip: every Prop would no-op with id=0 anyway.
             # Synthesise minimal stubs without parsing the buffer.
@@ -613,19 +622,19 @@ class SC4Exemplar():
             props[i] = p
         self.props = props
 
-    def DecodeBuffer(self, bLazy=True):
+    def DecodeBuffer(self, bLazy=True, detached=False):
         self.props = []
         magic = self.buffer[:4]
         if isinstance(magic, bytes):
             if magic in (b'CQZB', b'EQZB'):
-                return self.DecodeBinary(bLazy)
+                return self.DecodeBinary(bLazy, detached)
             if magic in (b'EQZT', b'CQZT'):
-                return self.DecodeText(bLazy)
+                return self.DecodeText(bLazy, detached)
         else:
             if magic in ('CQZB', 'EQZB'):
-                return self.DecodeBinary(bLazy)
+                return self.DecodeBinary(bLazy, detached)
             if magic in ('EQZT', 'CQZT'):
-                return self.DecodeText(bLazy)
+                return self.DecodeText(bLazy, detached)
         self.LogUndecodable(magic)
 
     def LogUndecodable(self, magic):
@@ -643,7 +652,7 @@ class SC4Exemplar():
         if record is not None:
             record(entry, 'unrecognized body (%d bytes, magic %r)' % (size, magic))
 
-    def DecodeText(self, bLazy=True):
+    def DecodeText(self, bLazy=True, detached=False):
         global textEx
         textEx += 1
         text = self.buffer
@@ -660,14 +669,15 @@ class SC4Exemplar():
             self.parentCohort = key
         else:
             self.parentCohort = (key[2], key[0], key[1])
-        self.LinkToParent()
+        self.LinkToParent(detached)
         self.nbrProp = int(lines[2].split('=')[1], 16)
         lines = lines[3:]
         self.props = []
+        kind = None if detached else _KIND_UNSET
         for x in lines:
             if x != '':
                 try:
-                    prop = Prop(x, False, self)
+                    prop = Prop(x, False, self, kind=kind)
                     self.props.append(prop)
                 except Exception:
                     pass
@@ -715,11 +725,14 @@ class SC4Exemplar():
             ex = getattr(link, 'exemplar', None)
         return result
 
-    def LinkToParent(self):
+    def LinkToParent(self, detached=False):
         self.link = None
         if self.parentCohort != (0, 0, 0):
             self.link = self.virtualDAT.getEntry(self.parentCohort[0], self.parentCohort[1], self.parentCohort[2])
-            if self.link is not None:
+            if detached:
+                if self.link is not None and 'exemplar' not in self.link.__dict__:
+                    self.link = None
+            elif self.link is not None:
                 if 'exemplar' not in self.link.__dict__:
                     logger.debug('Loading required cohort 0x%08X 0x%08X 0x%08X',
                                  self.parentCohort[0], self.parentCohort[1], self.parentCohort[2])
@@ -1152,6 +1165,8 @@ def WriteADat(fileName, allEntries, dlg, bRecompress):
         if dlg:
             dlg.g2.SetValue(i)
         wx.Yield()
+        # A loaded entry with an unsaved edit can have the size of its copy on disk.
+        entry.filesize = len(entry.rawContent)
         entry.fileLocation = pos
         entry.initialFileLocation = entry.fileLocation
         newbuffer = entry.buffer[0:12] + struct.pack('<II', entry.fileLocation, entry.filesize) + entry.buffer[12 + 8:]
@@ -1188,6 +1203,58 @@ def WriteADat(fileName, allEntries, dlg, bRecompress):
 
     sc4.close()
     return
+
+
+def write_entries_atomic(file_name, entries, bRecompress=True):
+    """Write *entries* to a temporary file next to *file_name*, then replace *file_name* with it.
+    A failed write leaves *file_name* unchanged."""
+    directory = os.path.dirname(file_name) or os.curdir
+    fd, temporary = tempfile.mkstemp(prefix='.sc4pimx-write-', suffix='.tmp', dir=directory)
+    os.close(fd)
+    try:
+        for entry in entries:
+            entry.fileName = file_name
+        WriteADat(temporary, entries, None, bRecompress)
+        os.replace(temporary, file_name)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+class NoFreeIIDError(RuntimeError):
+    """No unused Instance ID was found."""
+
+
+def candidate_iid():
+    """A random Instance ID: a random top digit, then the seconds since 2005-05-05."""
+    init = datetime.datetime(2005, 5, 5, 21, 24, 15)
+    elapsed = datetime.datetime.today() - init
+    seconds = elapsed.days * 24 * 3600 + elapsed.seconds
+    return random.randrange(1, 16) * 0x10000000 + (seconds & 0x0FFFFFFF)
+
+
+def allocate_free_iid(virtual_dat, tgi_prefixes, candidate_factory=None, forbidden_ids=None):
+    """An Instance ID that no loaded entry uses with any (type, group) of *tgi_prefixes*.
+    Raises NoFreeIIDError when no free ID is found."""
+    forbidden_ids = {
+        int(value) & 0xFFFFFFFF for value in (forbidden_ids or ())
+    }
+    get_entry = virtual_dat.getEntry if virtual_dat is not None else (lambda _t, _g, _i: None)
+    for attempt in range(256):
+        if candidate_factory is not None:
+            candidate = int(candidate_factory()) & 0xFFFFFFFF
+        else:
+            candidate = candidate_iid()
+        if attempt and candidate_factory is None:
+            candidate = (candidate + attempt * 0x00100001) & 0xFFFFFFFF
+        if (candidate and candidate not in forbidden_ids
+                and all(get_entry(t, g, candidate) is None for t, g in tgi_prefixes)):
+            return candidate
+    raise NoFreeIIDError('No free Instance ID for %s' % ', '.join(
+        '0x%08X-0x%08X' % (t, g) for t, g in tgi_prefixes))
 
 
 def breadthFirstFileScan(root, bRecurse=True):

@@ -530,6 +530,7 @@ def test_shadow_pass_builds_one_stencil_union_then_composites_once(monkeypatch):
             "Canvas", (), {"stencil_bits": 8, "renderer": type("Renderer", (), {"primitives": Primitives()})()}
         )()
         lightingProfile = None
+        is_t21 = False
         SHADOW_COLOR = (0.08, 0.06, 0.23)
         SHADOW_STRENGTH = 0.4
         SHADOW_DEPTH_BIAS_FACTOR = preview.LotEditorWin.SHADOW_DEPTH_BIAS_FACTOR
@@ -544,6 +545,8 @@ def test_shadow_pass_builds_one_stencil_union_then_composites_once(monkeypatch):
 
         def DrawCityContextShadows(self, _flatten):
             calls.append(("context", ()))
+
+        _lot_objects_visible = preview.LotEditorWin._lot_objects_visible
 
         def _is_layer_visible(self, _view, _layer):
             return False

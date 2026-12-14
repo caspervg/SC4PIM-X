@@ -1,7 +1,7 @@
 """Type 21 (T21) Network Lot data model, pattern/conflict engine, and builders.
 
-Pure Python + DBPF structs (zero wx/OpenGL dependency) so all engine math,
-conflict detection, and the copy builders can be unit-tested headlessly.
+No UI code and no OpenGL, so the tests run the engine, the conflict checks and the builders without a window.
+SC4DatTools imports wx, so this module needs wx installed.
 """
 
 from __future__ import annotations
@@ -9,12 +9,20 @@ from __future__ import annotations
 import logging
 import math
 import os
-import random
 import struct
-import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+from .SC4BaseGame import is_base_game_entry, is_protected_archive
+from .SC4Constants import EXEMPLAR_TYPE as EXEMPLAR_TYPE_ID
+from .SC4Constants import (
+    PROP_EXEMPLAR_ID,
+    PROP_EXEMPLAR_NAME,
+    PROP_EXEMPLAR_TYPE,
+    T21_EXEMPLAR_KIND,
+    T21_GROUP_ID,
+)
+from .SC4Constants import T21_CATEGORY_ID as T21_CATEGORY_ID
 from .SC4DataFunctions import (
     LOT_CONFIG_PROPERTY_FIRST,
     LOT_CONFIG_PROPERTY_LAST,
@@ -22,26 +30,19 @@ from .SC4DataFunctions import (
     ToUnsigned,
 )
 from .SC4DatTools import (
-    T21_EXEMPLAR_KIND,
     CreateAProp,
     DatFile,
     SC4Entry,
     SC4Exemplar,
-    WriteADat,
+    allocate_free_iid,
+    write_entries_atomic,
 )
 
 logger = logging.getLogger(__name__)
 
-# TGI & Category constants
-EXEMPLAR_TYPE_ID = 0x6534284A  # 1697917002
-EXEMPLAR_TYPE_T21 = T21_EXEMPLAR_KIND  # 0x21 (33)
-T21_GROUP_ID = 0x89AC5643
-T21_CATEGORY_ID = 0x7A21C001
+EXEMPLAR_TYPE_T21 = T21_EXEMPLAR_KIND
 
 # T21 Property IDs
-PROP_EXEMPLAR_TYPE = 0x00000010
-PROP_EXEMPLAR_NAME = 0x00000020
-PROP_EXEMPLAR_ID = 0x00000021
 PROP_LOT_CONFIG_VERSION = 0x88EDC789
 PROP_NETWORK_TILE_ID = 0xC9A5A1BE
 PROP_PATTERN = 0x49D55951
@@ -52,9 +53,6 @@ PROP_ZONES = 0x88EDC793
 PROP_WEALTH = 0x88EDC795
 PROP_NET_MIN_SLOPE = 0xAA120972
 PROP_NET_MAX_SLOPE = 0xAA120973
-PROP_RKT0 = 0x27812820
-PROP_RKT4 = 0x27812824
-PROP_RKT4XM = 0x27812825
 
 # kPropertyID_FlipsAllowed (0xCC3E4755) values:
 #   0 = Any tile (both flipped & unflipped)
@@ -63,80 +61,102 @@ PROP_RKT4XM = 0x27812825
 FLIP_ANY = 0
 FLIP_FLIPPED_ONLY = 1
 FLIP_UNFLIPPED_ONLY = 2
+# In the order of LEXT21FlipNames and LEXT21FlipShort.
+FLIP_VALUES = (FLIP_ANY, FLIP_FLIPPED_ONLY, FLIP_UNFLIPPED_ONLY)
 
-PROTECTED_BASE_ARCHIVES = frozenset({
-    "simcity_1.dat",
-    "simcity_2.dat",
-    "simcity_3.dat",
-    "simcity_4.dat",
-    "simcity_5.dat",
-    "ep1.dat",
-    "sound.dat",
-    "sounds.dat",
-    "intro.dat",
-    "loteditor.dat",
-    "simcitylocale.dat",
-})
+# Rules that the game uses when the exemplar does not set them.
+DEFAULT_PATTERN = (0x0F, 0x0F, 0x0F, 0x0F)
+DEFAULT_PATTERN_SIZE = 4
+MAX_PATTERN_SIZE = 4  # the pattern has four bytes
+ALL_ROTATIONS = 0x0F
+DEFAULT_MAX_SLOPE = 64.0
+# A missing zone or wealth list never matches. New T21s list all values, as Maxis T21s do.
+ALL_ZONES = tuple(range(16))
+ALL_WEALTHS = tuple(range(4))
 
-# Zone labels (matching new_properties.xml 0x88EDC793 options)
-ZONE_NAMES = {
-    0x00: "None",
-    0x01: "R-Low",
-    0x02: "R-Med",
-    0x03: "R-High",
-    0x04: "C-Low",
-    0x05: "C-Med",
-    0x06: "C-High",
-    0x07: "Ag",
-    0x08: "I-Med",
-    0x09: "I-High",
-    0x0A: "Military",
-    0x0B: "Airport",
-    0x0C: "Seaport",
-    0x0D: "Spaceport",
-    0x0E: "Landfill",
-    0x0F: "Civic",
-}
+# Zone groups of 0x88EDC793, in the order of LEXT21ZoneGroups.
+ZONE_GROUP_NONE, ZONE_GROUP_R, ZONE_GROUP_C, ZONE_GROUP_I, ZONE_GROUP_OTHER, ZONE_GROUP_CIVIC = range(6)
 
-WEALTH_NAMES = {
-    0x00: "None",
-    0x01: "$",
-    0x02: "$$",
-    0x03: "$$$",
-}
 
-def is_protected_archive(file_path: Optional[str], maxis_folder: Optional[str] = None) -> bool:
-    """True if *file_path* is a read-only Maxis base-game archive."""
-    if not file_path:
-        return False
-    base = os.path.basename(file_path).lower()
-    if base in PROTECTED_BASE_ARCHIVES:
-        return True
-    if maxis_folder:
-        try:
-            abs_file = os.path.abspath(file_path)
-            abs_maxis = os.path.abspath(maxis_folder)
-            if os.path.commonpath([abs_file, abs_maxis]).lower() == abs_maxis.lower():
-                return True
-        except ValueError:
-            # Different drives on Windows
-            pass
-    return False
+@dataclass(frozen=True)
+class Zone:
+    """A zone value of 0x88EDC793. Its labels are LEXT21ZoneCodes[code] and LEXT21ZoneLabels[code]."""
+
+    code: int
+    group: int
+    colour: Tuple[float, float, float]  # of the zoned cells in the T21 Editor
+    checks_diagonals: bool = False  # when the edge cells give this zone, the diagonal cells also count
+
+    @property
+    def wealthless(self) -> bool:
+        """A lot in this zone has no wealth, but it counts as a lot (the other zones and civic)."""
+        return self.group in (ZONE_GROUP_OTHER, ZONE_GROUP_CIVIC)
+
+
+_GREEN, _BLUE, _AG, _YELLOW, _GREY = (0.3, 0.8, 0.3), (0.3, 0.5, 0.95), (0.85, 0.75, 0.3), (0.9, 0.8, 0.2), (0.6, 0.6, 0.6)
+ZONES = (
+    Zone(0x00, ZONE_GROUP_NONE, _GREY, checks_diagonals=True),
+    Zone(0x01, ZONE_GROUP_R, _GREEN),
+    Zone(0x02, ZONE_GROUP_R, _GREEN),
+    Zone(0x03, ZONE_GROUP_R, _GREEN),
+    Zone(0x04, ZONE_GROUP_C, _BLUE),
+    Zone(0x05, ZONE_GROUP_C, _BLUE),
+    Zone(0x06, ZONE_GROUP_C, _BLUE),
+    Zone(0x07, ZONE_GROUP_I, _AG, checks_diagonals=True),  # agriculture
+    Zone(0x08, ZONE_GROUP_I, _YELLOW),
+    Zone(0x09, ZONE_GROUP_I, _YELLOW),
+    Zone(0x0A, ZONE_GROUP_OTHER, _GREY),  # military
+    Zone(0x0B, ZONE_GROUP_OTHER, _GREY),  # airport
+    Zone(0x0C, ZONE_GROUP_OTHER, _GREY),  # seaport
+    Zone(0x0D, ZONE_GROUP_OTHER, _GREY),  # spaceport
+    Zone(0x0E, ZONE_GROUP_OTHER, _GREY, checks_diagonals=True),  # landfill
+    Zone(0x0F, ZONE_GROUP_CIVIC, _GREY),  # civic: plopped buildings
+)
+# Zone values per group, in the order of LEXT21ZoneGroups.
+ZONE_GROUPS = tuple(tuple(z.code for z in ZONES if z.group == g) for g in range(ZONE_GROUP_CIVIC + 1))
 
 
 # ---------------------------------------------------------------------------
-# Coordinate & Flip Transform Helpers
+# Coordinate & Flip Transform Helpers (Involution)
 # ---------------------------------------------------------------------------
+
+
+# In rotation 2, the lot frame and the city cell are the same (game-rules.md, Position, Height and Facing).
+WORLD_FRAME_ROTATION = 2
+
+
+def lot_to_world(ox: float, oz: float, rot: int, flipped: bool) -> Tuple[float, float]:
+    """T21 lot coordinates -> metres inside the tile (x east, z south).
+    This flip model mirrors the position in the world frame."""
+    x, z = ox, oz
+    for _ in range((int(rot) - WORLD_FRAME_ROTATION) & 3):
+        x, z = 16 - z, x
+    return (16 - x, z) if flipped else (x, z)
+
+
+def world_to_lot(x: float, z: float, rot: int, flipped: bool) -> Tuple[float, float]:
+    """The inverse of lot_to_world."""
+    if flipped:
+        x = 16 - x
+    for _ in range((int(rot) - WORLD_FRAME_ROTATION) & 3):
+        x, z = z, 16 - x
+    return x, z
+
+
+def view_rotation(rot: int, flipped: bool) -> int:
+    """Rotation of the unflipped lot frame the editor shows a (rot, flipped) tile in:
+    a flipped tile at R is the mirrored lot frame at -R."""
+    return (-rot if flipped else rot) & 3
 
 
 def t21_view_rotation(user_view_rot: int, tile_rot: int, flipped: bool = False) -> int:
-    """Effective LotEditorWin view rotation aligning FSH North, SC4Path, and RKT1.
-    The editor shows a flipped tile mirrored, which turns the other way round."""
-    return (int(user_view_rot) + 2 + (int(tile_rot) if flipped else -int(tile_rot))) % 4
+    """LotEditorWin view rotation that shows the tile (tile_rot, flipped) in the world frame, turned by the user."""
+    return (int(user_view_rot) + WORLD_FRAME_ROTATION - view_rotation(int(tile_rot), flipped)) % 4
 
 
 def flip_lot_object_values(values: Sequence[int]) -> List[int]:
     """Return a copy of a LotConfigPropertyLotObject row mirrored for a flipped tile.
+    This flip model mirrors in the lot frame; shown at view_rotation, it gives the positions of lot_to_world.
 
     Mirrors X center (values[3]), swaps/mirrors X bounds (values[6], values[8]),
     and transforms facing orientation (values[2] -> (-o) & 3). Self-inverse.
@@ -160,10 +180,8 @@ def flip_lot_object_values(values: Sequence[int]) -> List[int]:
 
 
 def normalize_pattern(raw_pattern: Optional[Sequence[int]]) -> Tuple[int, int, int, int]:
-    """Normalize a 0x49D55951 value to a 4-tuple of Uint8 bytes."""
-    if not raw_pattern:
-        return (0x00, 0x00, 0x00, 0x00)
-    vals = [int(b) & 0xFF for b in raw_pattern[:4]]
+    """Normalize a 0x49D55951 value to a 4-tuple of Uint8 bytes. No value gives no cells."""
+    vals = [int(b) & 0xFF for b in (raw_pattern or ())[:4]]
     while len(vals) < 4:
         vals.append(0)
     return (vals[0], vals[1], vals[2], vals[3])
@@ -172,18 +190,19 @@ def normalize_pattern(raw_pattern: Optional[Sequence[int]]) -> Tuple[int, int, i
 def normalize_pattern_size(raw_size: Optional[Sequence[int] | int]) -> int:
     """Normalize 0xCA81B8D4 grid dimension N into [1..4] (default 4)."""
     if raw_size is None:
-        return 4
+        return DEFAULT_PATTERN_SIZE
     if isinstance(raw_size, (list, tuple)):
         if not raw_size:
-            return 4
+            return DEFAULT_PATTERN_SIZE
         val = int(raw_size[0])
     else:
         val = int(raw_size)
-    if val < 1:
-        return 4
-    if val > 4:
-        return 4
-    return val
+    return val if valid_pattern_size(val) else DEFAULT_PATTERN_SIZE
+
+
+def valid_pattern_size(size: int) -> bool:
+    """True for a 0xCA81B8D4 value that the game uses correctly: 1 to 4."""
+    return 1 <= int(size) <= MAX_PATTERN_SIZE
 
 
 def pattern_cell_active(pattern: Sequence[int], grid_size: int, gx: int, gz: int) -> bool:
@@ -221,19 +240,37 @@ def invert_pattern(pattern: Sequence[int], grid_size: int = 4) -> Tuple[int, int
     return (out[0], out[1], out[2], out[3])
 
 
-PATTERN_PRESETS = {
+def complement_pattern(cfg) -> Optional[Tuple[int, int, int, int]]:
+    """The pattern of a complement of *cfg*: its inverted pattern.
+    None when the pattern size is not valid or the pattern uses every cell."""
+    if not valid_pattern_size(cfg.pattern_size):
+        return None
+    inverted = invert_pattern(cfg.pattern, cfg.pattern_size)
+    return inverted if any(inverted) else None
+
+
+PATTERN_PRESETS = ("all", "checker", "diagonal", "invert", "clear")
+_PRESET_CELLS = {
     "all": lambda x, z: True,
     "checker": lambda x, z: (x + z) % 2 == 0,
     "diagonal": lambda x, z: x == z,
+    "clear": lambda x, z: False,
 }
 
 
-def preset_pattern(name: str, grid_size: int) -> Tuple[int, int, int, int]:
-    """The N×N pattern of preset *name* from PATTERN_PRESETS."""
+def pattern_preset(preset: str, pattern: Sequence[int], grid_size: int) -> Tuple[int, int, int, int]:
+    """The pattern that the preset *preset* (one of PATTERN_PRESETS) makes from *pattern* in the N×N grid."""
     n = normalize_pattern_size(grid_size)
-    on = PATTERN_PRESETS[name]
-    rows = [sum(1 << x for x in range(n) if on(x, z)) if z < n else 0 for z in range(4)]
+    if preset == "invert":
+        return invert_pattern(pattern, n)
+    cell = _PRESET_CELLS[preset]
+    rows = [sum(1 << x for x in range(n) if cell(x, z)) if z < n else 0 for z in range(4)]
     return (rows[0], rows[1], rows[2], rows[3])
+
+
+def allowed_rotations(mask: int) -> Tuple[int, ...]:
+    """The tile rotations 0..3 that a 0xEC3BD470 mask permits."""
+    return tuple(r for r in range(4) if (int(mask) >> r) & 1)
 
 
 def flips_to_states(flip_value: int) -> Set[int]:
@@ -251,12 +288,31 @@ def flips_to_states(flip_value: int) -> Set[int]:
 # ---------------------------------------------------------------------------
 
 
-class _T21Rules:
-    """The placement test, shared by T21Config and T21Desc."""
+@dataclass(eq=False, slots=True)
+class T21Config:
+    """Structured representation of a T21 exemplar's applicability properties.
+    Equality is identity, so a config can be a dict key, as a T21Desc can."""
 
-    __slots__ = ()
+    name: str = ""
+    has_name_prop: bool = True
+    tile_ids: Tuple[int, ...] = (0,)
+    pattern: Tuple[int, int, int, int] = DEFAULT_PATTERN
+    has_pattern_prop: bool = True
+    pattern_size: int = DEFAULT_PATTERN_SIZE
+    has_pattern_size_prop: bool = False
+    rotations: int = ALL_ROTATIONS
+    flips: int = FLIP_ANY
+    zones: Tuple[int, ...] = ()
+    wealths: Tuple[int, ...] = ()
+    min_slope: float = 0.0
+    max_slope: float = DEFAULT_MAX_SLOPE
+    slope_kind: str = "none"  # "network" (0xAA120972/3 present) | "none" (game default 0..64)
 
-    def matches_scenario(
+    @property
+    def primary_tile_id(self) -> int:
+        return self.tile_ids[0] if self.tile_ids else 0
+
+    def failed_tests(
         self,
         *,
         zone: Optional[int] = None,
@@ -264,47 +320,33 @@ class _T21Rules:
         rotation: Optional[int] = None,
         flipped: Optional[bool] = None,
         slope: Optional[float] = None,
-    ) -> bool:
-        """True if this T21 applies to the given preview scenario filters."""
+    ) -> List[Tuple[str, object]]:
+        """The rule tests that this T21 fails, as (kind, value) pairs. A test without a value is skipped.
+        SC4T21Labels.why_not_text gives the text of a pair."""
+        out: List[Tuple[str, object]] = []
         if zone is not None and zone not in self.zones:
-            return False
+            out.append(("zone", zone))
         if wealth is not None and wealth not in self.wealths:
-            return False
-        if rotation is not None and not ((self.rotations >> (rotation % 4)) & 1):
-            return False
-        if flipped is not None:
-            flip_state = 1 if flipped else 0
-            if flip_state not in flips_to_states(self.flips):
-                return False
-        if slope is not None:
-            if not (self.min_slope <= slope <= self.max_slope):
-                return False
-        return True
+            out.append(("wealth", wealth))
+        if rotation is not None and rotation % 4 not in allowed_rotations(self.rotations):
+            out.append(("rotation", rotation))
+        if flipped is not None and (1 if flipped else 0) not in flips_to_states(self.flips):
+            out.append(("flip", flipped))
+        if slope is not None and not self.min_slope <= slope <= self.max_slope:
+            out.append(("slope", slope))
+        return out
+
+    def why_not_at(self, x: int, z: int, zone: int, wealth: int, rotation: int, flipped: bool,
+                   slope: float = 0.0) -> List[Tuple[str, object]]:
+        """The game tests (cSC4NetworkLotManager::IsLotCompatible) that this T21 fails at world cell (x, z)."""
+        out: List[Tuple[str, object]] = []
+        if not pattern_cell_active(self.pattern, self.pattern_size, x, z):
+            out.append(("pattern", (x, z)))
+        return out + self.failed_tests(zone=zone, wealth=wealth, rotation=rotation, flipped=flipped, slope=slope)
 
     def applies_at(self, x: int, z: int, zone: int, wealth: int, rotation: int, flipped: bool, slope: float = 0.0) -> bool:
-        """Game test (cSC4NetworkLotManager::IsLotCompatible) for world cell (x, z)."""
-        return pattern_cell_active(self.pattern, self.pattern_size, x, z) and self.matches_scenario(
-            zone=zone, wealth=wealth, rotation=rotation, flipped=flipped, slope=slope)
-
-
-@dataclass
-class T21Config(_T21Rules):
-    """Structured representation of a T21 exemplar's applicability properties."""
-
-    name: str = ""
-    has_name_prop: bool = True
-    tile_ids: Tuple[int, ...] = (0,)
-    pattern: Tuple[int, int, int, int] = (0x0F, 0x0F, 0x0F, 0x0F)
-    has_pattern_prop: bool = True
-    pattern_size: int = 4
-    has_pattern_size_prop: bool = False
-    rotations: int = 0x0F
-    flips: int = FLIP_ANY
-    zones: Tuple[int, ...] = ()
-    wealths: Tuple[int, ...] = ()
-    min_slope: float = 0.0
-    max_slope: float = 64.0
-    slope_kind: str = "none"  # "network" (0xAA120972/3 present) | "none" (game default 0..64)
+        """True if the game can place this T21 at world cell (x, z)."""
+        return not self.why_not_at(x, z, zone, wealth, rotation, flipped, slope)
 
 
 def t21_display_name(exemplar, entry=None) -> str:
@@ -335,29 +377,29 @@ def parse_t21_config(exemplar) -> T21Config:
     raw_pat = exemplar.GetProp(PROP_PATTERN)
     has_pat = raw_pat is not None and len(raw_pat) > 0
     # The game only honours an exactly-4-byte pattern; anything else means every cell.
-    pattern = tuple(int(b) & 0xFF for b in raw_pat) if raw_pat is not None and len(raw_pat) == 4 else (0x0F,) * 4
+    pattern = tuple(int(b) & 0xFF for b in raw_pat) if raw_pat is not None and len(raw_pat) == 4 else DEFAULT_PATTERN
 
     raw_size = exemplar.GetProp(PROP_PATTERN_SIZE)
     has_size = raw_size is not None and len(raw_size) > 0
-    # Kept as 0 so it can be flagged: the game divides by it.
-    pattern_size = 0 if has_size and int(raw_size[0]) == 0 else normalize_pattern_size(raw_size)
+    # Kept as it is, also 0 or larger than 4, so t21_problems can flag it and a save keeps it.
+    pattern_size = int(raw_size[0]) if has_size else DEFAULT_PATTERN_SIZE
 
     raw_rot = exemplar.GetProp(PROP_ROTATIONS)
-    rotations = (int(raw_rot[0]) & 0x0F) if (raw_rot is not None and len(raw_rot) > 0) else 0x0F
+    rotations = (int(raw_rot[0]) & 0x0F) if (raw_rot is not None and len(raw_rot) > 0) else ALL_ROTATIONS
 
     raw_flip = exemplar.GetProp(PROP_FLIPS)
     flips = int(raw_flip[0]) if (raw_flip is not None and len(raw_flip) > 0) else FLIP_ANY
 
     # Absent zone/wealth means the game never matches; out-of-range codes are ignored.
-    zones = tuple(sorted({int(z) for z in exemplar.GetProp(PROP_ZONES) or () if 0 <= int(z) < 16}))
-    wealths = tuple(sorted({int(w) for w in exemplar.GetProp(PROP_WEALTH) or () if 0 <= int(w) < 4}))
+    zones = tuple(sorted({int(z) for z in exemplar.GetProp(PROP_ZONES) or () if int(z) in ALL_ZONES}))
+    wealths = tuple(sorted({int(w) for w in exemplar.GetProp(PROP_WEALTH) or () if int(w) in ALL_WEALTHS}))
 
     # The game reads only the network pair for T21s (0x699B08A4/0xE99B068C are ignored).
     net_min = exemplar.GetProp(PROP_NET_MIN_SLOPE)
     net_max = exemplar.GetProp(PROP_NET_MAX_SLOPE)
     slope_kind = "network" if (net_min or net_max) else "none"
     min_slope = float(net_min[0]) if net_min else 0.0
-    max_slope = float(net_max[0]) if net_max else 64.0
+    max_slope = float(net_max[0]) if net_max else DEFAULT_MAX_SLOPE
 
     return T21Config(
         name=name,
@@ -377,12 +419,34 @@ def parse_t21_config(exemplar) -> T21Config:
     )
 
 
+def edited_pattern_size(cfg: T21Config, shown: int) -> int:
+    """The pattern size to write when the pattern grid of *cfg* has the size *shown*.
+    The grid cannot show a size larger than 4, so that size stays until the user changes the grid size."""
+    if cfg.pattern_size > MAX_PATTERN_SIZE and shown == normalize_pattern_size(cfg.pattern_size):
+        return cfg.pattern_size
+    return shown
+
+
+def pattern_size_prop_needed(cfg: T21Config, size: int) -> bool:
+    """True when a T21 with the rules *cfg* and the pattern size *size* has the pattern size property.
+    A size other than 4 needs it, and a T21 that has it keeps it."""
+    return size != DEFAULT_PATTERN_SIZE or cfg.has_pattern_size_prop
+
+
+def _clear_prop(exemplar, prop_id: int, cleared: list, properties_def: dict) -> None:
+    """Remove the property *prop_id* from *exemplar*. RemoveProp removes only the local value, so when the
+    parent cohort has the property too, write *cleared* (the value that means "not set") over it."""
+    exemplar.RemoveProp(prop_id)
+    if exemplar.GetProp(prop_id) is not None:
+        exemplar.AddTextProp(CreateAProp(properties_def[prop_id], cleared))
+
+
 def apply_t21_config(exemplar, cfg: T21Config, properties_def: dict) -> None:
     """Write *cfg* properties back onto *exemplar* and mark it modified."""
     if cfg.name.strip():
         exemplar.AddTextProp(CreateAProp(properties_def[PROP_EXEMPLAR_NAME], [cfg.name.strip()]))
     elif not cfg.has_name_prop:
-        exemplar.RemoveProp(PROP_EXEMPLAR_NAME)
+        _clear_prop(exemplar, PROP_EXEMPLAR_NAME, [""], properties_def)
 
     tile_vals = [int(t) & 0xFFFFFFFF for t in cfg.tile_ids] if cfg.tile_ids else [0]
     exemplar.AddTextProp(CreateAProp(properties_def[PROP_NETWORK_TILE_ID], tile_vals))
@@ -390,13 +454,11 @@ def apply_t21_config(exemplar, cfg: T21Config, properties_def: dict) -> None:
     pat_vals = list(normalize_pattern(cfg.pattern))
     exemplar.AddTextProp(CreateAProp(properties_def[PROP_PATTERN], pat_vals))
 
-    if cfg.has_pattern_size_prop or cfg.pattern_size != 4:
+    if pattern_size_prop_needed(cfg, cfg.pattern_size):
         if PROP_PATTERN_SIZE in properties_def:
-            exemplar.AddTextProp(
-                CreateAProp(properties_def[PROP_PATTERN_SIZE], [normalize_pattern_size(cfg.pattern_size)])
-            )
+            exemplar.AddTextProp(CreateAProp(properties_def[PROP_PATTERN_SIZE], [int(cfg.pattern_size) & 0xFF]))
     else:
-        exemplar.RemoveProp(PROP_PATTERN_SIZE)
+        _clear_prop(exemplar, PROP_PATTERN_SIZE, [DEFAULT_PATTERN_SIZE], properties_def)
 
     exemplar.AddTextProp(CreateAProp(properties_def[PROP_ROTATIONS], [int(cfg.rotations) & 0x0F]))
     exemplar.AddTextProp(CreateAProp(properties_def[PROP_FLIPS], [int(cfg.flips) & 0xFF]))
@@ -405,44 +467,36 @@ def apply_t21_config(exemplar, cfg: T21Config, properties_def: dict) -> None:
         if vals:
             exemplar.AddTextProp(CreateAProp(properties_def[pid], [int(v) & 0xFF for v in vals]))
         else:
-            exemplar.RemoveProp(pid)
+            _clear_prop(exemplar, pid, [], properties_def)
 
     if cfg.slope_kind == "network":
         exemplar.AddTextProp(CreateAProp(properties_def[PROP_NET_MIN_SLOPE], [float(cfg.min_slope)]))
         exemplar.AddTextProp(CreateAProp(properties_def[PROP_NET_MAX_SLOPE], [float(cfg.max_slope)]))
     else:
-        exemplar.RemoveProp(PROP_NET_MIN_SLOPE)
-        exemplar.RemoveProp(PROP_NET_MAX_SLOPE)
+        _clear_prop(exemplar, PROP_NET_MIN_SLOPE, [0.0], properties_def)
+        _clear_prop(exemplar, PROP_NET_MAX_SLOPE, [DEFAULT_MAX_SLOPE], properties_def)
 
     exemplar.modified = True
 
 
-def format_t21_summary(cfg) -> str:
-    """Rule summary for the search text, e.g. 'R:0123 F:Any $,$$,$$$ 4x4'. *cfg* is a T21Config or T21Desc."""
-    rot_chars = "".join(str(r) for r in range(4) if (cfg.rotations >> r) & 1) or "-"
-    flip_str = {FLIP_ANY: "Any", FLIP_FLIPPED_ONLY: "Flip", FLIP_UNFLIPPED_ONLY: "Unflip"}.get(
-        cfg.flips, str(cfg.flips)
-    )
-    w_set = sorted(set(cfg.wealths))
-    if w_set == [0]:
-        w_str = "W:0"
-    else:
-        w_str = ",".join(WEALTH_NAMES.get(w, str(w)) for w in w_set)
-    return f"R:{rot_chars} F:{flip_str} {w_str} {cfg.pattern_size}x{cfg.pattern_size}"
+def parse_id(text: str) -> Optional[int]:
+    """An ID typed as hex (0x...) or decimal, or None when it is not a number from 1 to 0xFFFFFFFF.
+    A tile ID of 0 removes the T21 from the game, so 0 is never a valid ID."""
+    try:
+        value = int(text.strip(), 0)
+    except ValueError:
+        return None
+    return value if 0 < value <= 0xFFFFFFFF else None
 
 
 def parse_tile_id_text(text: str) -> Tuple[Tuple[int, ...], List[str]]:
     """Tile IDs typed as hex or decimal, separated by commas, semicolons or spaces.
-    Returns (ids, tokens that are not a 32-bit number)."""
+    Returns (ids, tokens that parse_id refuses)."""
     ids: List[int] = []
     bad: List[str] = []
     for token in text.replace(";", ",").replace(",", " ").split():
-        try:
-            value = int(token, 0)
-        except ValueError:
-            bad.append(token)
-            continue
-        if not 0 <= value <= 0xFFFFFFFF:
+        value = parse_id(token)
+        if value is None:
             bad.append(token)
         elif value not in ids:
             ids.append(value)
@@ -485,32 +539,25 @@ def _extract_prop_iids_and_count(exemplar) -> Tuple[Tuple[int, ...], int]:
     return tuple(sorted(iids)), count
 
 
-_RULE_FIELDS = ("tile_ids", "pattern", "pattern_size", "rotations", "flips", "zones", "wealths",
-                "min_slope", "max_slope", "slope_kind")
+STATUS_BASE_OVERRIDDEN = "base_overridden"
+STATUS_BASE = "base"
+STATUS_SHADOWED = "shadowed"
+STATUS_OVERRIDE = "override"
+STATUS_PLUGIN = "plugin"
 
 
-class T21Desc(_T21Rules):
+class T21Desc(T21Config):
     """Lightweight descriptor for a Type 21 (Network Lot) exemplar.
 
-    Extracts all metadata needed for browsing, filtering, conflict detection,
-    and sibling lookups into compact __slots__ so the heavy SC4Exemplar Prop
-    tree can be freed immediately during startup and re-parsed lazily on open.
+    Holds the rules as a T21Config, and the metadata for browsing, filtering, conflict detection
+    and sibling lookups, in __slots__. So the heavy SC4Exemplar Prop tree can be freed during
+    startup and re-parsed lazily on open. *name* is the display name.
+    Equality is identity, as for T21Config.
     """
 
     __slots__ = (
         "entry",
         "virtual_dat",
-        "name",
-        "tile_ids",
-        "pattern",
-        "pattern_size",
-        "rotations",
-        "flips",
-        "zones",
-        "wealths",
-        "min_slope",
-        "max_slope",
-        "slope_kind",
         "prop_iids",
         "prop_count",
         "is_base_game",
@@ -529,15 +576,18 @@ class T21Desc(_T21Rules):
         is_shadowed: bool = False,
         release_exemplar: bool = False,
     ):
+        T21Config.__init__(self, name=t21_display_name(None, entry), has_name_prop=False)
         self.entry = entry
         self.virtual_dat = virtual_dat or getattr(entry, "virtual_dat", None)
-        self.is_base_game = bool(getattr(entry, "bStandard", False)) or is_protected_archive(
-            getattr(entry, "fileName", None), maxis_folder
-        )
+        if maxis_folder is None:
+            maxis_folder = getattr(self.virtual_dat, "maxis_folder", None)
+        self.is_base_game = is_base_game_entry(entry, maxis_folder)
         self.is_shadowed = bool(is_shadowed)
         self.is_override = False
         self.cats = []
         self._exemplar_ref = None
+        self.prop_iids = ()
+        self.prop_count = 0
 
         ex = getattr(entry, "exemplar", None)
         if ex is not None:
@@ -550,11 +600,6 @@ class T21Desc(_T21Rules):
                     pass
             else:
                 self._exemplar_ref = ex
-        else:
-            self.name = t21_display_name(None, entry)
-            self._copy_rules(T21Config())
-            self.prop_iids = ()
-            self.prop_count = 0
 
     @property
     def tgi(self) -> Tuple[int, int, int]:
@@ -563,10 +608,6 @@ class T21Desc(_T21Rules):
     @property
     def fileName(self) -> str:
         return getattr(self.entry, "fileName", "") or ""
-
-    @property
-    def primary_tile_id(self) -> int:
-        return self.tile_ids[0] if self.tile_ids else 0
 
     @property
     def exemplar(self) -> SC4Exemplar:
@@ -595,33 +636,35 @@ class T21Desc(_T21Rules):
     def refresh_from_exemplar(self, exemplar: SC4Exemplar) -> None:
         """Synchronize compact summary fields from a live SC4Exemplar."""
         cfg = parse_t21_config(exemplar)
-        self.name = cfg.name if cfg.name.strip() else t21_display_name(exemplar, self.entry)
-        self._copy_rules(cfg)
+        for f in fields(T21Config):
+            setattr(self, f.name, getattr(cfg, f.name))
+        if not cfg.name.strip():
+            self.name = t21_display_name(exemplar, self.entry)
         self.prop_iids, self.prop_count = _extract_prop_iids_and_count(exemplar)
 
         if self.virtual_dat is not None and not self.is_shadowed:
             providers = self.virtual_dat.providerFiles(self.entry.tgi)
             self.is_override = len(providers) > 1
 
-    def _copy_rules(self, cfg: T21Config) -> None:
-        for name in _RULE_FIELDS:
-            setattr(self, name, getattr(cfg, name))
+    def to_config(self) -> T21Config:
+        """A plain copy of the rules, with the name of the exemplar rather than the display name."""
+        cfg = T21Config(**{f.name: getattr(self, f.name) for f in fields(T21Config)})
+        if not self.has_name_prop:
+            cfg.name = ""
+        return cfg
 
-    def rules_summary(self) -> str:
-        return format_t21_summary(self)
-
-    def status_badge(self) -> str:
-        from . import translation as tr
-
+    @property
+    def status(self) -> str:
+        """STATUS_* code: where the T21 comes from, and if another file replaces it."""
         if self.is_base_game and self.is_shadowed:
-            return tr.LEXT21BadgeBaseOverridden
+            return STATUS_BASE_OVERRIDDEN
         if self.is_base_game:
-            return tr.LEXT21BadgeBase
+            return STATUS_BASE
         if self.is_shadowed:
-            return tr.LEXT21BadgeShadowed
+            return STATUS_SHADOWED
         if self.is_override:
-            return tr.LEXT21BadgeOverride
-        return tr.LEXT21BadgePlugin
+            return STATUS_OVERRIDE
+        return STATUS_PLUGIN
 
 
 # Game's network-cell zone/wealth reduction (GetZoneTypeForNetwork / GetWealthForNetwork).
@@ -633,13 +676,15 @@ def network_zone(own: int, edges: Sequence[int], diagonals: Sequence[int] = ()) 
     count when the edges give none, agriculture or landfill."""
     if own:
         return own
-    best = 0
-    for group in (edges, diagonals):
-        if group is diagonals and best not in (0, 7, 14):
-            break
-        for zone in group:
-            if NETWORK_ZONE_PRIORITY[zone] < NETWORK_ZONE_PRIORITY[best]:
-                best = zone
+    best = _top_zone(0, edges)
+    return _top_zone(best, diagonals) if ZONES[best].checks_diagonals else best
+
+
+def _top_zone(best: int, zones: Sequence[int]) -> int:
+    """The zone of the highest rank of *best* and *zones*; the first one wins a tie."""
+    for zone in zones:
+        if NETWORK_ZONE_PRIORITY[zone] < NETWORK_ZONE_PRIORITY[best]:
+            best = zone
     return best
 
 
@@ -660,7 +705,7 @@ def network_wealth(edge_lots: Sequence[int], diagonal_lots: Sequence[int] = ()) 
 def cell_candidates(virtual_dat, piece_id: int, x: int, z: int, zone: int, wealth: int,
                     rotation: int, flipped: bool, slope: float = 0.0) -> List["T21Desc"]:
     """Active T21s the game could place on this cell; it picks one uniformly at random."""
-    return [d for d in virtual_dat.t21TileIndex.get(piece_id, ())
+    return [d for d in virtual_dat.FindT21sByTileId(piece_id)
             if not d.is_shadowed and d.applies_at(x, z, zone, wealth, rotation, flipped, slope)]
 
 
@@ -674,6 +719,7 @@ class TileConflictReport:
     """Per network tile ID: odds of each T21 and the ones that are broken.
     Overlap is not a problem: the game picks one of the matching T21s at random."""
 
+    tile_id: int
     active: List[T21Desc] = field(default_factory=list)
     shadowed: List[T21Desc] = field(default_factory=list)
     odds: Dict[T21Desc, int] = field(default_factory=dict)
@@ -688,51 +734,43 @@ class TileConflictReport:
         return max(self.odds.values(), default=0)
 
 
+# Codes of t21_problems. SC4T21Labels.problem_text gives the text.
+PROBLEM_TILE_ZERO = "tile_zero"
+PROBLEM_SIZE_ZERO = "size_zero"
+PROBLEM_SIZE_LARGE = "size_large"
+PROBLEM_SHADOWED = "shadowed"
+PROBLEM_NO_ZONES = "no_zones"
+PROBLEM_NO_WEALTHS = "no_wealths"
+PROBLEM_NO_ROTATIONS = "no_rotations"
+PROBLEM_EMPTY_PATTERN = "empty_pattern"
+PROBLEM_EMPTY_SLOPE = "empty_slope"
+
+
 def t21_problems(d) -> List[str]:
-    """Why a T21 never appears in game, or crashes it. Empty when it is fine."""
-    if not any(d.tile_ids):
-        return []  # a removal: the game does not load a T21 without a tile ID
+    """Why a T21 never appears in game, or crashes it, as PROBLEM_* codes. Empty when it is fine."""
+    if not any(d.tile_ids) and not d.zones and not d.wealths:
+        return []  # a Remove entry: the game does not load a T21 without a tile ID
     out = []
+    if 0 in d.tile_ids:
+        out.append(PROBLEM_TILE_ZERO)
     if d.pattern_size == 0:
-        out.append("pattern size 0 causes the game to crash")
+        out.append(PROBLEM_SIZE_ZERO)
+    elif d.pattern_size > MAX_PATTERN_SIZE:
+        out.append(PROBLEM_SIZE_LARGE)
     if getattr(d, "is_shadowed", False):
-        out.append("a file that loads later has the same TGI")
+        out.append(PROBLEM_SHADOWED)
     if not d.zones:
-        out.append("zone list is empty")
+        out.append(PROBLEM_NO_ZONES)
     if not d.wealths:
-        out.append("wealth list is empty")
-    if not d.rotations & 0x0F:
-        out.append("no rotation is permitted")
+        out.append(PROBLEM_NO_WEALTHS)
+    if not allowed_rotations(d.rotations):
+        out.append(PROBLEM_NO_ROTATIONS)
     n = normalize_pattern_size(d.pattern_size)
     if not any(pattern_cell_active(d.pattern, n, x, z) for x in range(n) for z in range(n)):
-        out.append("pattern is empty")
+        out.append(PROBLEM_EMPTY_PATTERN)
     if d.min_slope > d.max_slope:
-        out.append("slope range is empty")
+        out.append(PROBLEM_EMPTY_SLOPE)
     return out
-
-
-# T21 list scopes, in the order of the scope choice: all, base game, plugins, overrides, errors.
-T21_SCOPES = (
-    None,
-    lambda d: d.is_base_game,
-    lambda d: not d.is_base_game,
-    lambda d: d.is_override or d.is_shadowed,
-    lambda d: bool(t21_problems(d)),
-)
-
-
-def t21_prop_warnings(cfg, props) -> Tuple[Optional[str], Optional[str]]:
-    """Name of the first prop with an RKT0 model on a turning T21, and of the first with an RKT4 model
-    and no RKT4xm on a T21 for flipped tiles. *props* are (name, exemplar) pairs."""
-    turns = bin(cfg.rotations & 0x0F).count("1") > 1
-    flipped = cfg.flips in (FLIP_ANY, FLIP_FLIPPED_ONLY)
-    rkt0 = rkt4 = None
-    for name, ex in props:
-        if rkt0 is None and turns and ex.GetProp(PROP_RKT0) is not None:
-            rkt0 = name
-        if rkt4 is None and flipped and ex.GetProp(PROP_RKT4) is not None and ex.GetProp(PROP_RKT4XM) is None:
-            rkt4 = name
-    return rkt0, rkt4
 
 
 def pick_odds(descs: Sequence) -> List[int]:
@@ -744,14 +782,13 @@ def pick_odds(descs: Sequence) -> List[int]:
         return [0] * len(descs)
     period = math.lcm(*(d.pattern_size for d in live))
 
-    # Each rule splits the T21s into bit masks. The intersections are the sets that can meet on one tile.
     def masks(keys, test):
         return {sum(1 << i for i, d in enumerate(live) if test(d, k)) for k in keys} - {0}
 
     dims = (
         masks(range(16), lambda d, z: z in d.zones),
         masks(range(4), lambda d, w: w in d.wealths),
-        masks(range(4), lambda d, r: (d.rotations >> r) & 1),
+        masks(range(4), lambda d, r: r in allowed_rotations(d.rotations)),
         masks((0, 1), lambda d, f: f in flips_to_states(d.flips)),
         masks([(x, z) for x in range(period) for z in range(period)],
               lambda d, c: pattern_cell_active(d.pattern, d.pattern_size, *c)),
@@ -770,11 +807,14 @@ def pick_odds(descs: Sequence) -> List[int]:
     return [next(it) if good else 0 for good in ok]
 
 
-def analyze_tile_conflicts(t21_list: Sequence[T21Desc], shadowed_list: Sequence[T21Desc] = ()) -> TileConflictReport:
-    """Odds and problems of all T21s of one tile."""
+def analyze_tile_conflicts(
+    t21_list: Sequence[T21Desc], tile_id: int = 0, shadowed_list: Sequence[T21Desc] = ()
+) -> TileConflictReport:
+    """Odds and problems of all T21s for *tile_id*."""
     active = [d for d in t21_list if not d.is_shadowed]
     shadowed = list(shadowed_list) + [d for d in t21_list if d.is_shadowed]
-    report = TileConflictReport(active=active, shadowed=shadowed, odds=dict(zip(active, pick_odds(active))))
+    report = TileConflictReport(tile_id=int(tile_id), active=active, shadowed=shadowed,
+                                odds=dict(zip(active, pick_odds(active))))
     for d in active + shadowed:
         found = t21_problems(d)
         if found:
@@ -783,26 +823,23 @@ def analyze_tile_conflicts(t21_list: Sequence[T21Desc], shadowed_list: Sequence[
 
 
 def pattern_claims(t21_list: Sequence[T21Desc]) -> List[List[List[T21Desc]]]:
-    """[z][x] lists of the active T21s whose pattern includes each world cell, over one full
-    period: the LCM of the pattern sizes, so 3x3 and 4x4 patterns show a 12x12 grid."""
-    live = [d for d in t21_list if not d.is_shadowed]
-    n = math.lcm(*(normalize_pattern_size(d.pattern_size) for d in live)) if live else 1
+    """[z][x] lists of the T21s whose pattern includes each world cell, over one full period: the LCM
+    of the pattern sizes, so 3x3 and 4x4 patterns show a 12x12 grid. As pick_odds, without T21s with errors."""
+    live = [d for d in t21_list if not t21_problems(d)]
+    n = math.lcm(*(d.pattern_size for d in live)) if live else 1
     return [[[d for d in live if pattern_cell_active(d.pattern, d.pattern_size, x, z)] for x in range(n)]
             for z in range(n)]
 
 
 # ---------------------------------------------------------------------------
-# Copy Builders: New, Override, Variant, Complement and Removal
+# Safe Cloning, Override, Complementary, Cancellation & Bulk-Swap Builders
 # ---------------------------------------------------------------------------
 
 
 def allocate_unique_t21_iid(virtual_dat, gid: int = T21_GROUP_ID) -> int:
-    """A random Instance ID that *virtual_dat* does not use for (0x6534284A, gid, iid)."""
-    used_tgis = getattr(virtual_dat, "TGIIndex", {}) if virtual_dat is not None else {}
-    while True:
-        iid = random.randrange(0x10000000, 1 << 32)
-        if (EXEMPLAR_TYPE_ID, gid, iid) not in used_tgis:
-            return iid
+    """Allocate a fresh Instance ID unused in *virtual_dat* for (0x6534284A, gid, iid).
+    Raises NoFreeIIDError when no free ID is found."""
+    return allocate_free_iid(virtual_dat, ((EXEMPLAR_TYPE_ID, int(gid)),))
 
 
 def _ensure_exemplar(src_entry: SC4Entry, virtual_dat) -> SC4Exemplar:
@@ -839,18 +876,10 @@ def _flatten_cohort_props(ex: SC4Exemplar) -> None:
 
 
 def _clone_exemplar_into_entry(
-    src_exemplar: SC4Exemplar,
-    tgi: Tuple[int, int, int],
-    out_path: str,
-    virtual_dat,
-    *,
-    flatten_cohort: bool = False,
+    src_exemplar: SC4Exemplar, tgi: Tuple[int, int, int], out_path: str, virtual_dat
 ) -> Tuple[SC4Entry, SC4Exemplar]:
     """Deep-copy *src_exemplar* into a new SC4Entry targeting *out_path*."""
-    entry, ex = _exemplar_entry(src_exemplar.BinaryRep(), tgi, out_path, virtual_dat)
-    if flatten_cohort:
-        _flatten_cohort_props(ex)
-    return entry, ex
+    return _exemplar_entry(src_exemplar.BinaryRep(), tgi, out_path, virtual_dat)
 
 
 def _exemplar_entry(raw: bytes, tgi: Tuple[int, int, int], out_path: str, virtual_dat) -> Tuple[SC4Entry, SC4Exemplar]:
@@ -865,23 +894,10 @@ def _exemplar_entry(raw: bytes, tgi: Tuple[int, int, int], out_path: str, virtua
     return entry, ex
 
 
-def _require_other_file(out_path: str, src_entry: SC4Entry, what: str) -> None:
-    same = os.path.normcase(os.path.abspath(out_path)) == os.path.normcase(os.path.abspath(src_entry.fileName or ""))
-    if same:
-        raise ValueError(f"{what} output path must differ from source file path.")
-
-
-def _set_prop(ex: SC4Exemplar, prop_id: int, values, virtual_dat) -> None:
-    ex.AddTextProp(CreateAProp(virtual_dat.properties[prop_id], list(values)))
-
-
 def new_t21_config(tile_ids: Sequence[int], name: str) -> T21Config:
     """Rules of a new T21, as Maxis sets them: every cell, rotation, flip, zone and wealth, slope 0 to 64."""
-    return T21Config(
-        name=name, tile_ids=tuple(tile_ids), pattern=(0x0F,) * 4, pattern_size=4, has_pattern_size_prop=True,
-        rotations=0x0F, flips=FLIP_ANY, zones=tuple(range(16)), wealths=tuple(range(4)),
-        min_slope=0.0, max_slope=64.0, slope_kind="network",
-    )
+    return T21Config(name=name, tile_ids=tuple(tile_ids), has_pattern_size_prop=True, zones=ALL_ZONES,
+                     wealths=ALL_WEALTHS, slope_kind="network")
 
 
 def build_new_t21(
@@ -891,18 +907,29 @@ def build_new_t21(
     *,
     name: str,
     new_iid: Optional[int] = None,
+    gid: int = T21_GROUP_ID,
+    append_existing: bool = False,
     maxis_folder: Optional[str] = None,
 ) -> Tuple[SC4Entry, SC4Exemplar]:
     """A T21 without lot objects for *tile_ids*, with the property set of a Maxis T21."""
-    out_iid = int(new_iid) if new_iid is not None else allocate_unique_t21_iid(virtual_dat)
-    tgi = (EXEMPLAR_TYPE_ID, T21_GROUP_ID, out_iid)
+    out_iid = int(new_iid) if new_iid is not None else allocate_unique_t21_iid(virtual_dat, gid)
+    tgi = (EXEMPLAR_TYPE_ID, int(gid), out_iid)
     entry, ex = _exemplar_entry(b"EQZB1###" + struct.pack("IIII", 0, 0, 0, 0), tgi, out_path, virtual_dat)
-    _set_prop(ex, PROP_EXEMPLAR_TYPE, [EXEMPLAR_TYPE_T21], virtual_dat)
-    _set_prop(ex, PROP_LOT_CONFIG_VERSION, [2], virtual_dat)
-    _set_prop(ex, PROP_EXEMPLAR_ID, [out_iid], virtual_dat)
-    apply_t21_config(ex, new_t21_config(tile_ids, name), virtual_dat.properties)
-    write_t21_entries_to_dat(out_path, [entry], virtual_dat, maxis_folder=maxis_folder)
+    props_def = virtual_dat.properties
+    ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_TYPE], [EXEMPLAR_TYPE_T21]))
+    ex.AddTextProp(CreateAProp(props_def[PROP_LOT_CONFIG_VERSION], [2]))
+    _sync_exemplar_id_prop(ex, out_iid, virtual_dat)
+    apply_t21_config(ex, new_t21_config(tile_ids, name), props_def)
+    write_t21_entries_to_dat(
+        out_path, [entry], virtual_dat, append_existing=append_existing, maxis_folder=maxis_folder
+    )
     return entry, ex
+
+
+def _sync_exemplar_id_prop(exemplar: SC4Exemplar, iid: int, virtual_dat) -> None:
+    props_def = getattr(virtual_dat, "properties", None)
+    if props_def and PROP_EXEMPLAR_ID in props_def:
+        exemplar.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_ID], [int(iid) & 0xFFFFFFFF]))
 
 
 def write_t21_entries_to_dat(
@@ -910,64 +937,71 @@ def write_t21_entries_to_dat(
     new_entries: Sequence[SC4Entry],
     virtual_dat=None,
     *,
-    compress: bool = True,
+    append_existing: bool = False,
     maxis_folder: Optional[str] = None,
 ) -> str:
-    """Atomically write *new_entries* to *out_path*. The other entries of an existing file stay."""
+    """Atomically write *new_entries* to *out_path*, preserving sibling entries if appending."""
+    if maxis_folder is None:
+        maxis_folder = getattr(virtual_dat, "maxis_folder", None)
     if is_protected_archive(out_path, maxis_folder):
         raise PermissionError(f"Refusing to write to protected base-game archive: {out_path}")
 
-    # Keyed by TGI: a later entry replaces an earlier one in its place.
-    entries: Dict[Tuple[int, int, int], SC4Entry] = {}
-    if os.path.exists(out_path):
-        # Read from disk, so shadowed siblings and entries outside virtual_dat also stay.
-        for existing in DatFile(out_path, None, True).entries:
+    entries_by_tgi = {}
+    ordered_entries: List[SC4Entry] = []
+
+    if append_existing and os.path.exists(out_path):
+        with open(out_path, "rb") as handle:
+            if handle.read(4) != b"DBPF":
+                raise ValueError(f"{out_path} is not a DBPF file. Select a .dat file or a new file name.")
+        # Read existing entries directly from disk so shadowed sibling entries
+        # and entries outside virtual_dat (or with differing path casing) are
+        # never dropped when rewriting the target .dat.
+        disk_dat = DatFile(out_path, None, True)
+        for existing in disk_dat.entries:
             existing.read_file(None, True, False)
-            entries[tuple(existing.tgi)] = existing
+            key = tuple(existing.tgi)
+            if key in entries_by_tgi:
+                idx = ordered_entries.index(entries_by_tgi[key])
+                ordered_entries[idx] = existing
+            else:
+                ordered_entries.append(existing)
+            entries_by_tgi[key] = existing
+
     for entry in new_entries:
         if getattr(entry, "exemplar", None) is not None:
             entry.exemplar.Maj()
         entry.fileName = out_path
-        entries[tuple(entry.tgi)] = entry
-    ordered_entries = list(entries.values())
+        key = tuple(entry.tgi)
+        if key in entries_by_tgi:
+            idx = ordered_entries.index(entries_by_tgi[key])
+            ordered_entries[idx] = entry
+        else:
+            ordered_entries.append(entry)
+        entries_by_tgi[key] = entry
 
-    out_dir = os.path.dirname(os.path.abspath(out_path))
-    os.makedirs(out_dir, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(prefix=".sc4pimx_t21_", suffix=".tmp", dir=out_dir)
-    os.close(fd)
-    try:
-        WriteADat(tmp_path, ordered_entries, None, compress)
-        os.replace(tmp_path, out_path)
-    except Exception:
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
-        raise
-
-    for entry in ordered_entries:
-        entry.fileName = out_path
-    if virtual_dat is not None:
-        _sync_loaded_offsets(virtual_dat, out_path, ordered_entries)
+    loaded = virtual_dat.LoadedEntriesOfFile(out_path) if hasattr(virtual_dat, "LoadedEntriesOfFile") else ()
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    write_entries_atomic(out_path, ordered_entries)
+    _move_loaded_entries(loaded, ordered_entries)
     return out_path
 
 
-def _sync_loaded_offsets(virtual_dat, path: str, written: Sequence[SC4Entry]) -> None:
-    """The siblings were written from fresh disk copies, so the loaded entries still hold old offsets."""
+def _move_loaded_entries(loaded: Sequence[SC4Entry], written: Sequence[SC4Entry]) -> None:
+    """Point the loaded entries of a rewritten file at the new place of their TGI.
+    The writer used its own copies, so the loaded entries still had the old offsets.
+    An entry with an unsaved edit keeps its content, which the next save writes."""
     by_tgi = {tuple(e.tgi): e for e in written}
-    key = os.path.normcase(os.path.abspath(path))
-    loaded = list(getattr(virtual_dat, "allEntries", ()))
-    for entries in getattr(virtual_dat, "shadowed_entries", {}).values():
-        loaded.extend(entries)
     for entry in loaded:
         new = by_tgi.get(tuple(entry.tgi))
-        if new is None or new is entry or not entry.fileName:
+        if new is None or new is entry:
             continue
-        if os.path.normcase(os.path.abspath(entry.fileName)) != key:
-            continue
-        entry.fileLocation = entry.initialFileLocation = new.fileLocation
+        entry.fileLocation = entry.initialFileLocation = new.initialFileLocation
         entry.filesize = new.filesize
+        if getattr(entry, "dirty", False) and entry.rawContent is not None:
+            continue
         entry.buffer = new.buffer
+        entry.rawContent = None
+        entry.content = None
 
 
 def build_override_t21(
@@ -975,29 +1009,19 @@ def build_override_t21(
     virtual_dat,
     out_path: str,
     *,
-    flatten_cohort: bool = False,
+    append_existing: bool = False,
     maxis_folder: Optional[str] = None,
 ) -> Tuple[SC4Entry, SC4Exemplar]:
     """Clone *src_entry* with identical TGI & 0x00000021 into a plugin override .dat."""
-    _require_other_file(out_path, src_entry, "Override")
+    if os.path.abspath(out_path).lower() == os.path.abspath(getattr(src_entry, "fileName", "")).lower():
+        raise ValueError("Override output path must differ from source file path.")
     src_ex = _ensure_exemplar(src_entry, virtual_dat)
     tgi = tuple(src_entry.tgi)
-    entry, ex = _clone_exemplar_into_entry(src_ex, tgi, out_path, virtual_dat, flatten_cohort=flatten_cohort)
-    _set_prop(ex, PROP_EXEMPLAR_ID, [tgi[2]], virtual_dat)
-    write_t21_entries_to_dat(out_path, [entry], virtual_dat, maxis_folder=maxis_folder)
-    return entry, ex
-
-
-def _new_id_clone(src_entry: SC4Entry, virtual_dat, out_path: str, new_iid: Optional[int], suffix: str,
-                  *, flatten_cohort: bool = False) -> Tuple[SC4Entry, SC4Exemplar]:
-    """A copy of *src_entry* with a new IID in its 0x00000021, and *suffix* after its name."""
-    src_ex = _ensure_exemplar(src_entry, virtual_dat)
-    gid = int(src_entry.tgi[1])
-    iid = int(new_iid) if new_iid is not None else allocate_unique_t21_iid(virtual_dat, gid)
-    entry, ex = _clone_exemplar_into_entry(src_ex, (EXEMPLAR_TYPE_ID, gid, iid), out_path, virtual_dat,
-                                           flatten_cohort=flatten_cohort)
-    _set_prop(ex, PROP_EXEMPLAR_ID, [iid], virtual_dat)
-    _set_prop(ex, PROP_EXEMPLAR_NAME, [t21_display_name(ex, src_entry) + suffix], virtual_dat)
+    entry, ex = _clone_exemplar_into_entry(src_ex, tgi, out_path, virtual_dat)
+    _sync_exemplar_id_prop(ex, tgi[2], virtual_dat)
+    write_t21_entries_to_dat(
+        out_path, [entry], virtual_dat, append_existing=append_existing, maxis_folder=maxis_folder
+    )
     return entry, ex
 
 
@@ -1007,12 +1031,24 @@ def build_variant_t21(
     out_path: str,
     *,
     new_iid: Optional[int] = None,
-    flatten_cohort: bool = False,
+    gid: Optional[int] = None,
+    append_existing: bool = False,
     maxis_folder: Optional[str] = None,
 ) -> Tuple[SC4Entry, SC4Exemplar]:
     """Clone *src_entry* with a new unique IID and synchronized 0x00000021."""
-    entry, ex = _new_id_clone(src_entry, virtual_dat, out_path, new_iid, " (Variant)", flatten_cohort=flatten_cohort)
-    write_t21_entries_to_dat(out_path, [entry], virtual_dat, maxis_folder=maxis_folder)
+    src_ex = _ensure_exemplar(src_entry, virtual_dat)
+    out_gid = int(gid) if gid is not None else int(src_entry.tgi[1])
+    out_iid = int(new_iid) if new_iid is not None else allocate_unique_t21_iid(virtual_dat, out_gid)
+    tgi = (EXEMPLAR_TYPE_ID, out_gid, out_iid)
+    entry, ex = _clone_exemplar_into_entry(src_ex, tgi, out_path, virtual_dat)
+    _sync_exemplar_id_prop(ex, out_iid, virtual_dat)
+    props_def = getattr(virtual_dat, "properties", None)
+    if props_def and PROP_EXEMPLAR_NAME in props_def:
+        base_name = t21_display_name(ex, entry)
+        ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_NAME], [base_name + " (Variant)"]))
+    write_t21_entries_to_dat(
+        out_path, [entry], virtual_dat, append_existing=append_existing, maxis_folder=maxis_folder
+    )
     return entry, ex
 
 
@@ -1022,20 +1058,41 @@ def build_complementary_t21(
     out_path: str,
     *,
     new_iid: Optional[int] = None,
+    gid: Optional[int] = None,
+    append_existing: bool = False,
     maxis_folder: Optional[str] = None,
 ) -> Tuple[SC4Entry, SC4Exemplar]:
     """Clone *src_entry* as a new variant with inverted 0x49D55951 across 0xCA81B8D4."""
-    cfg = parse_t21_config(_ensure_exemplar(src_entry, virtual_dat))
-    inv_pat = invert_pattern(cfg.pattern, cfg.pattern_size)
-    if not any(inv_pat):
+    src_ex = _ensure_exemplar(src_entry, virtual_dat)
+    cfg = parse_t21_config(src_ex)
+    if not valid_pattern_size(cfg.pattern_size):
+        raise ValueError(f"Pattern size {cfg.pattern_size} is not valid. Set a size from 1 to 4.")
+    inv_pat = complement_pattern(cfg)
+    if inv_pat is None:
         raise ValueError("The pattern of this T21 uses every cell, so no cells are left for a second T21.")
-    entry, ex = _new_id_clone(src_entry, virtual_dat, out_path, new_iid, " (Complement)")
-    _set_prop(ex, PROP_PATTERN, inv_pat, virtual_dat)
-    if cfg.has_pattern_size_prop:
-        # Size 0 crashes the game.
-        _set_prop(ex, PROP_PATTERN_SIZE, [normalize_pattern_size(cfg.pattern_size)], virtual_dat)
-    write_t21_entries_to_dat(out_path, [entry], virtual_dat, maxis_folder=maxis_folder)
+
+    out_gid = int(gid) if gid is not None else int(src_entry.tgi[1])
+    out_iid = int(new_iid) if new_iid is not None else allocate_unique_t21_iid(virtual_dat, out_gid)
+    tgi = (EXEMPLAR_TYPE_ID, out_gid, out_iid)
+    entry, ex = _clone_exemplar_into_entry(src_ex, tgi, out_path, virtual_dat)
+    _sync_exemplar_id_prop(ex, out_iid, virtual_dat)
+
+    props_def = getattr(virtual_dat, "properties", None) or {}
+    if PROP_PATTERN in props_def:
+        ex.AddTextProp(CreateAProp(props_def[PROP_PATTERN], list(inv_pat)))
+    if cfg.has_pattern_size_prop and PROP_PATTERN_SIZE in props_def:
+        ex.AddTextProp(CreateAProp(props_def[PROP_PATTERN_SIZE], [cfg.pattern_size]))
+    if PROP_EXEMPLAR_NAME in props_def:
+        base_name = t21_display_name(ex, entry)
+        ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_NAME], [base_name + " (Complement)"]))
+
+    write_t21_entries_to_dat(
+        out_path, [entry], virtual_dat, append_existing=append_existing, maxis_folder=maxis_folder
+    )
     return entry, ex
+
+
+REMOVED_PREFIX = "[Removed] "
 
 
 def build_cancellation_t21(
@@ -1043,26 +1100,59 @@ def build_cancellation_t21(
     virtual_dat,
     out_path: str,
     *,
+    append_existing: bool = False,
     maxis_folder: Optional[str] = None,
 ) -> Tuple[SC4Entry, SC4Exemplar]:
     """Override *src_entry* with only Exemplar Type, Name and Exemplar ID, as Jondor's Cancellation Entry.
     Without a network tile ID the game does not load the T21, so it leaves the random pick."""
-    _require_other_file(out_path, src_entry, "Cancellation")
+    if os.path.abspath(out_path).lower() == os.path.abspath(getattr(src_entry, "fileName", "")).lower():
+        raise ValueError("Cancellation output path must differ from source file path.")
     src_ex = _ensure_exemplar(src_entry, virtual_dat)
     tgi = tuple(src_entry.tgi)
-    # Unlink the parent cohort, so the game never inherits LotObjects from it.
-    entry, ex = _clone_exemplar_into_entry(src_ex, tgi, out_path, virtual_dat, flatten_cohort=True)
-    _set_prop(ex, PROP_EXEMPLAR_ID, [tgi[2]], virtual_dat)
+    # Copy the cohort properties and unlink the cohort, so the copy inherits no rules or lot objects.
+    entry, ex = _clone_exemplar_into_entry(src_ex, tgi, out_path, virtual_dat)
+    _flatten_cohort_props(ex)
+    _sync_exemplar_id_prop(ex, tgi[2], virtual_dat)
 
     keep = (PROP_EXEMPLAR_TYPE, PROP_EXEMPLAR_NAME, PROP_EXEMPLAR_ID)
     for pid in [p.id for p in ex.props if p.id not in keep]:
         ex.RemoveProp(pid)
 
-    prefix = "[Removed] "
-    base_name = t21_display_name(ex, src_entry)
-    if not base_name.startswith(prefix):
-        _set_prop(ex, PROP_EXEMPLAR_NAME, [prefix + base_name], virtual_dat)
+    props_def = getattr(virtual_dat, "properties", None) or {}
+    if PROP_EXEMPLAR_NAME in props_def:
+        base_name = t21_display_name(ex, entry)
+        if not base_name.startswith(REMOVED_PREFIX):
+            ex.AddTextProp(CreateAProp(props_def[PROP_EXEMPLAR_NAME], [REMOVED_PREFIX + base_name]))
 
-    ex.ReindexLotConfig(False)
-    write_t21_entries_to_dat(out_path, [entry], virtual_dat, maxis_folder=maxis_folder)
+    write_t21_entries_to_dat(
+        out_path, [entry], virtual_dat, append_existing=append_existing, maxis_folder=maxis_folder
+    )
     return entry, ex
+
+
+# Copy T21 modes.
+COPY_OVERRIDE = "override"
+COPY_VARIANT = "variant"
+COPY_REMOVE = "remove"
+COPY_COMPLEMENT = "complement"
+COPY_NEW = "new"  # not a copy: a T21 without lot objects for one tile
+NEW_ID_MODES = (COPY_VARIANT, COPY_COMPLEMENT, COPY_NEW)
+SAME_ID_MODES = (COPY_OVERRIDE, COPY_REMOVE)
+
+
+def build_t21_copy(
+    mode: str, src_entry: SC4Entry, virtual_dat, out_path: str, *, new_iid: Optional[int] = None, **kwargs
+) -> Tuple[SC4Entry, SC4Exemplar]:
+    """Write the copy of *src_entry* that *mode* asks for. *kwargs* go to the builder.
+    Raises ValueError for a mode that is not a copy."""
+    builders = {
+        COPY_OVERRIDE: build_override_t21,
+        COPY_REMOVE: build_cancellation_t21,
+        COPY_VARIANT: build_variant_t21,
+        COPY_COMPLEMENT: build_complementary_t21,
+    }
+    if mode not in builders:
+        raise ValueError(f"Unknown Copy T21 mode: {mode!r}")
+    if mode in NEW_ID_MODES:
+        kwargs["new_iid"] = new_iid
+    return builders[mode](src_entry, virtual_dat, out_path, **kwargs)

@@ -64,7 +64,7 @@ previews the T21 on each tile of the list.
 ### Pattern Size
 
 Jondor's editor accepts any pattern size, and its guide recommends 3 or 4. SC4PIM-X accepts 1 to
-4, and shows an error for size 0, which crashes the game.
+4, and shows an error for size 0, which crashes the game, and for a size larger than 4.
 
 ### Copies of Maxis T21s
 

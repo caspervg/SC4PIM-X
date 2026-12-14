@@ -6,31 +6,57 @@ import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional
 
 import wx
 
 from . import UITheme
 from .SC4LETools import BitmapFromPIL
 from .SC4NetworkRules import tile_piece_names
-from .SC4T21Data import T21Desc, TileConflictReport, analyze_tile_conflicts, pattern_claims
+from .SC4T21Data import (
+    COPY_COMPLEMENT,
+    COPY_NEW,
+    COPY_OVERRIDE,
+    COPY_REMOVE,
+    COPY_VARIANT,
+    NEW_ID_MODES,
+    SAME_ID_MODES,
+    T21Desc,
+    TileConflictReport,
+    analyze_tile_conflicts,
+    parse_id,
+    pattern_claims,
+)
+from .SC4T21Labels import problem_text, status_label
 from .TablerIcons import dialog_button_sizer
 from .translation import *  # noqa: F401,F403
 
 logger = logging.getLogger(__name__)
 
 TILE_FILTER_ALL, TILE_FILTER_ERRORS, TILE_FILTER_SHARED = range(3)
+_NOTHING = object()
+
+# Colours. The pattern cells and the tile cards are dark in the light and the dark theme.
+ERROR_TEXT = (220, 65, 65)
+WHITE = (255, 255, 255)
+CELL_NO_T21 = (110, 115, 125)
+CELL_ONE_T21 = (46, 158, 96)
+CELL_MORE_T21S = (52, 108, 176)
+CELL_BORDER = (35, 38, 44)
+CARD = (46, 50, 58)
+CARD_SELECTED = (52, 108, 176)
+CARD_BORDER = (74, 78, 88)
+CARD_BORDER_SELECTED = (110, 165, 235)
+CARD_SUBTEXT = (190, 200, 215)
+THUMB_PLACEHOLDER = (62, 66, 74)
 
 
 @dataclass
 class TileRow:
     tile_id: int
+    t21s: List[T21Desc]
     report: TileConflictReport
     search_text: str
-
-    @property
-    def t21s(self) -> List[T21Desc]:
-        return self.report.active + self.report.shadowed
 
     @property
     def max_odds(self) -> int:
@@ -51,11 +77,16 @@ def build_tile_rows(virtual_dat) -> List[TileRow]:
     rows = []
     for tid in sorted(set(index) | set(shadowed)):
         active = list(index.get(tid, ()))
-        report = analyze_tile_conflicts(active, shadowed_list=shadowed.get(tid, ()))
+        report = analyze_tile_conflicts(active, tile_id=tid, shadowed_list=shadowed.get(tid, ()))
         t21s = report.active + report.shadowed
         text = " ".join(["0x%08x" % tid] + [f"{d.name} {os.path.basename(d.fileName)}" for d in t21s]).lower()
-        rows.append(TileRow(tid, report, text))
+        rows.append(TileRow(tid, t21s, report, text))
     return rows
+
+
+def t21s_with_errors(rows: List[TileRow]) -> int:
+    """How many T21s of *rows* have errors. A T21 with more tile IDs is in more rows."""
+    return len({d for row in rows for d in row.report.problems})
 
 
 def filter_tile_rows(rows: List[TileRow], query: str, mode: int) -> List[TileRow]:
@@ -102,19 +133,19 @@ class _PatternPanel(wx.Panel):
             for x in range(n):
                 descs = self._grid[z][x]
                 count = len(descs)
-                fill = (110, 115, 125) if count == 0 else (46, 158, 96) if count == 1 else (52, 108, 176)
+                fill = CELL_NO_T21 if count == 0 else CELL_ONE_T21 if count == 1 else CELL_MORE_T21S
                 dc.SetBrush(wx.Brush(wx.Colour(*fill)))
-                dc.SetPen(wx.Pen(wx.Colour(35, 38, 44), 1))
+                dc.SetPen(wx.Pen(wx.Colour(*CELL_BORDER), 1))
                 x0, y0 = 2 + x * size, 2 + z * size
                 dc.DrawRectangle(x0, y0, size - 1, size - 1)
                 if self._marked is not None and self._marked in descs and size >= 10:
                     dc.SetBrush(wx.TRANSPARENT_BRUSH)
-                    dc.SetPen(wx.Pen(wx.Colour(255, 255, 255), 2))
+                    dc.SetPen(wx.Pen(wx.Colour(*WHITE), 2))
                     dc.DrawRectangle(x0 + 3, y0 + 3, size - 7, size - 7)
                 if size >= 16:
                     txt = str(count)
                     tw, th = dc.GetTextExtent(txt)
-                    dc.SetTextForeground(wx.Colour(255, 255, 255))
+                    dc.SetTextForeground(wx.Colour(*WHITE))
                     dc.DrawText(txt, x0 + (size - tw) // 2, y0 + (size - th) // 2)
 
     def _on_motion(self, evt) -> None:
@@ -172,6 +203,9 @@ class ConflictInspectorDlg(wx.Dialog):
         self._descs: List[T21Desc] = []
         self._odds: Dict[T21Desc, int] = {}
         self._problems: Dict[T21Desc, List[str]] = {}
+        # What the right side shows. On MSW, Select() also sends EVT_LIST_ITEM_SELECTED, so a load can come twice.
+        self._shown_row: object = _NOTHING
+        self._shown_pattern: object = _NOTHING
 
         root = wx.BoxSizer(wx.VERTICAL)
         top = wx.BoxSizer(wx.HORIZONTAL)
@@ -242,17 +276,12 @@ class ConflictInspectorDlg(wx.Dialog):
     def _reload(self, select_tile_id: Optional[int] = None) -> None:
         with wx.BusyCursor():
             self._rows = build_tile_rows(self.virtual_dat)
-        errors = sum(r.errors for r in self._rows)
-        self.summary_lbl.SetLabel(LEXT21TilesSummary % (len(self._rows), errors))
+        self.summary_lbl.SetLabel(LEXT21TilesSummary % (len(self._rows), t21s_with_errors(self._rows)))
         self._apply_filter(select_tile_id)
 
-    def _selected_row(self) -> Optional[TileRow]:
-        idx = self.tile_list.GetFirstSelected()
-        return self.tile_list.rows[idx] if 0 <= idx < len(self.tile_list.rows) else None
-
     def _selected_tile_id(self) -> Optional[int]:
-        row = self._selected_row()
-        return row.tile_id if row else None
+        idx = self.tile_list.GetFirstSelected()
+        return self.tile_list.rows[idx].tile_id if 0 <= idx < len(self.tile_list.rows) else None
 
     def _apply_filter(self, select_tile_id: Optional[int] = None) -> None:
         if select_tile_id is None:
@@ -268,19 +297,23 @@ class ConflictInspectorDlg(wx.Dialog):
         self._load_tile()
 
     def _load_tile(self) -> None:
+        idx = self.tile_list.GetFirstSelected()
+        row = self.tile_list.rows[idx] if 0 <= idx < len(self.tile_list.rows) else None
+        if row is self._shown_row:
+            return
+        self._shown_row = row
         self.t21_list.DeleteAllItems()
-        row = self._selected_row()
-        self._descs = row.t21s if row else []
+        self._descs = list(row.t21s) if row else []
         self._odds, self._problems = (row.report.odds, row.report.problems) if row else ({}, {})
         for desc in self._descs:
             i = self.t21_list.InsertItem(self.t21_list.GetItemCount(), desc.name)
             n = self._odds.get(desc)
             self.t21_list.SetItem(i, 1, LEXT21OneOf % n if n else LEXT21Never)
-            self.t21_list.SetItem(i, 2, desc.status_badge())
-            self.t21_list.SetItem(i, 3, ", ".join(self._problems.get(desc, ())))
+            self.t21_list.SetItem(i, 2, status_label(desc))
+            self.t21_list.SetItem(i, 3, ", ".join(problem_text(p) for p in self._problems.get(desc, ())))
             self.t21_list.SetItem(i, 4, os.path.basename(desc.fileName))
             if desc in self._problems:
-                self.t21_list.SetItemTextColour(i, wx.Colour(220, 65, 65))
+                self.t21_list.SetItemTextColour(i, wx.Colour(*ERROR_TEXT))
         if self._descs:
             self.t21_list.Select(0)
         self._refresh_pattern()
@@ -290,8 +323,13 @@ class ConflictInspectorDlg(wx.Dialog):
         return self._descs[idx] if 0 <= idx < len(self._descs) else None
 
     def _refresh_pattern(self) -> None:
-        self.pattern.set_grid(pattern_claims(self._descs), self._selected_t21())
-        has = self._selected_t21() is not None
+        selected = self._selected_t21()
+        shown = self._shown_pattern
+        if shown is not _NOTHING and shown[0] is self._shown_row and shown[1] is selected:
+            return
+        self._shown_pattern = (self._shown_row, selected)
+        self.pattern.set_grid(pattern_claims(self._descs), selected)
+        has = selected is not None
         self.open_btn.Enable(has and self._on_open_t21 is not None)
         self.copy_btn.Enable(has and self._on_copy is not None)
 
@@ -306,20 +344,9 @@ class ConflictInspectorDlg(wx.Dialog):
             self._reload(self._selected_tile_id())
 
 
-COPY_OVERRIDE = "override"
-COPY_VARIANT = "variant"
-COPY_REMOVE = "remove"
-COPY_COMPLEMENT = "complement"
-COPY_NEW = "new"  # not a copy: a T21 without lot objects for one tile
-NEW_ID_MODES = (COPY_VARIANT, COPY_COMPLEMENT, COPY_NEW)
-
-
 def copy_default_path(mode: str, stem: str, src_path: str, src_protected: bool, plugins_dir: str) -> str:
     """Suggested output .dat for a copy: next to the source, or in Plugins for a base-game source."""
     folder = os.path.dirname(src_path) if src_path and not src_protected else plugins_dir
-    if mode in (COPY_VARIANT, COPY_COMPLEMENT) and src_path and not src_protected:
-        if os.path.splitext(src_path)[1].lower() == ".dat":
-            return src_path
     name = {
         COPY_OVERRIDE: f"zzz_{stem}_Override.dat",
         COPY_REMOVE: f"zzz_Remove_{stem}.dat",
@@ -330,51 +357,53 @@ def copy_default_path(mode: str, stem: str, src_path: str, src_protected: bool, 
     return os.path.join(folder or "", name)
 
 
-def copy_path_problem(mode: str, path: str, src_path: str, is_protected: Callable[[str], bool]) -> Optional[str]:
-    """Why *path* cannot take the copy, or None."""
+# The game ignores files with other extensions.
+GAME_FILE_EXTENSIONS = (".dat", ".sc4desc", ".sc4lot", ".sc4model")
+
+
+def copy_path_problem(mode: str, path: str, src_path: str, is_protected: Callable[[str], bool],
+                      is_loaded: Optional[Callable[[str], bool]] = None) -> Optional[str]:
+    """Why *path* cannot take the copy, or None. *is_loaded* tells if the app loads a file; None skips that check."""
     if not path.strip():
         return LEXT21CopyNoFile
+    if os.path.splitext(path)[1].lower() not in GAME_FILE_EXTENSIONS:
+        return LEXT21CopyNotGameFile
+    if is_loaded is not None and not is_loaded(path):
+        return LEXT21CopyNotLoaded
     if is_protected(path):
         return LEXT21CopyProtectedFile
     same = src_path and os.path.normcase(os.path.abspath(path)) == os.path.normcase(os.path.abspath(src_path))
-    if mode in (COPY_OVERRIDE, COPY_REMOVE) and same:
+    if mode in SAME_ID_MODES and same:
         return LEXT21CopySameFile
     return None
-
-
-def copy_iid_problem(text: str, in_use: Callable[[int], bool]) -> Tuple[Optional[int], Optional[str]]:
-    """(IID, None) for a free IID in *text*, else (None, the message for the user)."""
-    try:
-        iid = int(text.strip(), 0)
-    except ValueError:
-        iid = -1
-    if not 0 < iid <= 0xFFFFFFFF:
-        return None, LEXT21CopyBadIid
-    if in_use(iid):
-        return None, LEXT21CopyIidInUse % iid
-    return iid, None
 
 
 class CopyT21Dlg(wx.Dialog):
     """Copy a T21: an override with the same ID, a new T21 with a new ID, or an empty override."""
 
     def __init__(self, parent, *, name: str, src_path: str, src_protected: bool, plugins_dir: str,
-                 stem: str, suggested_iid: int, iid_in_use: Callable[[int], bool],
-                 is_protected: Callable[[str], bool], modes=(COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE)):
+                 stem_of: Callable[[str], str], suggested_iid: int, iid_in_use: Callable[[int], bool],
+                 is_protected: Callable[[str], bool], modes=(COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE),
+                 load_key: Optional[Callable[[str], Optional[tuple]]] = None, winner_path: str = ""):
+        """*load_key* gives the load order of a file, or None if the app does not load it.
+        *winner_path* is the file that gives the T21 with the source ID now."""
         title = LEXT21NewTitle if COPY_NEW in modes else LEXT21CopyTitle % name
         super().__init__(parent, wx.ID_ANY, title, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self._src_path = src_path
         self._src_protected = src_protected
         self._plugins_dir = plugins_dir
-        self._stem = stem
+        self._stem_of = stem_of
         self._iid_in_use = iid_in_use
         self._is_protected = is_protected
+        self._load_key = load_key
+        self._winner_path = winner_path
         self._modes = list(modes)
         self._path_edited = False
         self.mode = self._modes[0]
         self.path = ""
         self.iid: Optional[int] = None
         self.name = name
+        self.wins = True
 
         labels = {
             COPY_OVERRIDE: (LEXT21CopyOverride, LEXT21CopyOverrideHelp),
@@ -404,6 +433,7 @@ class CopyT21Dlg(wx.Dialog):
         if COPY_NEW in self._modes:
             form.Add(wx.StaticText(self, label=LEXT21NameLabel), 0, wx.ALIGN_CENTER_VERTICAL)
             self.name_ctrl = wx.TextCtrl(self, value=name)
+            self.name_ctrl.Bind(wx.EVT_TEXT, lambda _e: self._set_default_path())
             form.Add(self.name_ctrl, 1, wx.EXPAND)
         form.Add(wx.StaticText(self, label=LEXT21CopyFile), 0, wx.ALIGN_CENTER_VERTICAL)
         self.file_picker = wx.FilePickerCtrl(
@@ -430,32 +460,58 @@ class CopyT21Dlg(wx.Dialog):
         self.mode = mode
         self._radios[mode].SetValue(True)
         self.iid_ctrl.Enable(mode in NEW_ID_MODES)
+        self._set_default_path()
+
+    def _typed_name(self) -> str:
+        return self.name_ctrl.GetValue().strip() if self.name_ctrl is not None else self.name
+
+    def _set_default_path(self) -> None:
         if not self._path_edited:
-            path = copy_default_path(mode, self._stem, self._src_path, self._src_protected, self._plugins_dir)
-            self.file_picker.SetPath(path)
+            stem = self._stem_of(self._typed_name())
+            self.file_picker.SetPath(copy_default_path(self.mode, stem, self._src_path, self._src_protected,
+                                                       self._plugins_dir))
         self._update_note()
 
     def _on_path_changed(self, _evt) -> None:
         self._path_edited = True
         self._update_note()
 
+    def _target_wins(self, path: str) -> bool:
+        """False if a copy with the same ID in *path* loads before the T21 that the game uses now."""
+        if self.mode not in SAME_ID_MODES or self._load_key is None or not self._winner_path:
+            return True
+        winner = self._load_key(self._winner_path)
+        key = self._load_key(path)
+        return winner is None or (key is not None and key > winner)
+
     def _update_note(self) -> None:
         path = self.file_picker.GetPath()
-        self.file_note.SetLabel(LEXT21CopyFileExists if path and os.path.exists(path) else LEXT21CopyFileNew)
+        if path and not self._target_wins(path):
+            note = LEXT21CopyLoadsFirst
+        else:
+            note = LEXT21CopyFileExists if path and os.path.exists(path) else LEXT21CopyFileNew
+        self.file_note.SetLabel(note)
+        self.Layout()
 
     def _on_ok(self, evt) -> None:
         path = self.file_picker.GetPath()
-        problem = copy_path_problem(self.mode, path, self._src_path, self._is_protected)
+        is_loaded = (lambda p: self._load_key(p) is not None) if self._load_key is not None else None
+        problem = copy_path_problem(self.mode, path, self._src_path, self._is_protected, is_loaded)
         iid = None
-        name = self.name_ctrl.GetValue().strip() if self.name_ctrl is not None else self.name
+        name = self._typed_name()
         if problem is None and not name:
             problem = LEXT21NewNoName
         if problem is None and self.mode in NEW_ID_MODES:
-            iid, problem = copy_iid_problem(self.iid_ctrl.GetValue(), self._iid_in_use)
+            iid = parse_id(self.iid_ctrl.GetValue())
+            if iid is None:
+                problem = LEXT21CopyBadIid
+            elif self._iid_in_use(iid):
+                problem = LEXT21CopyIidInUse % iid
         if problem:
             wx.MessageBox(problem, self.GetTitle(), wx.OK | wx.ICON_WARNING, self)
             return
         self.path, self.iid, self.name = path, iid, name
+        self.wins = self._target_wins(path)
         evt.Skip()
 
 
@@ -534,7 +590,11 @@ class _LazyTileGrid(wx.VScrolledWindow):
         def _worker():
             if gen != self._generation:
                 return
-            pil_img = self._resolver.get_tile_thumbnail_pil(tile_id, variation=0, size=64)
+            try:
+                pil_img = self._resolver.get_tile_thumbnail_pil(tile_id, variation=0, size=64)
+            except Exception:
+                logger.warning("No thumbnail for network tile 0x%08X", tile_id, exc_info=True)
+                pil_img = None
             if gen != self._generation:
                 return
             wx.CallAfter(self._on_thumb_ready, gen, tile_id, pil_img)
@@ -546,13 +606,16 @@ class _LazyTileGrid(wx.VScrolledWindow):
             return
         self._pending.discard(tile_id)
         try:
-            self._bitmaps[tile_id] = BitmapFromPIL(pil_img)
-            if len(self._bitmaps) > 512:
-                # Keep memory bounded
-                self._bitmaps.pop(next(iter(self._bitmaps)))
-            self.Refresh(False)
+            bitmap = BitmapFromPIL(pil_img) if pil_img is not None else None
         except Exception:
-            logger.debug("Thumbnail of tile 0x%08X failed", tile_id, exc_info=True)
+            logger.warning("No thumbnail for network tile 0x%08X", tile_id, exc_info=True)
+            bitmap = None
+        # None: the tile keeps its empty square and is not asked for again.
+        self._bitmaps[tile_id] = bitmap
+        if len(self._bitmaps) > 512:
+            # Keep memory bounded
+            self._bitmaps.pop(next(iter(self._bitmaps)))
+        self.Refresh(False)
 
     def _on_paint(self, _evt) -> None:
         dc = wx.AutoBufferedPaintDC(self)
@@ -575,21 +638,19 @@ class _LazyTileGrid(wx.VScrolledWindow):
                 h = self.TILE_H - 8
 
                 is_sel = idx == self._selected_idx
-                bg = wx.Colour(52, 108, 176) if is_sel else wx.Colour(46, 50, 58)
-                fg = wx.Colour(255, 255, 255)
-                dc.SetBrush(wx.Brush(bg))
-                dc.SetPen(wx.Pen(wx.Colour(110, 165, 235) if is_sel else wx.Colour(74, 78, 88), 1))
+                dc.SetBrush(wx.Brush(wx.Colour(*(CARD_SELECTED if is_sel else CARD))))
+                dc.SetPen(wx.Pen(wx.Colour(*(CARD_BORDER_SELECTED if is_sel else CARD_BORDER)), 1))
                 dc.DrawRoundedRectangle(x, y, w, h, 4)
 
                 bmp = self._bitmaps.get(item.tile_id)
                 if bmp is not None:
                     dc.DrawBitmap(bmp, x + (w - 64) // 2, y + 6, True)
                 else:
-                    dc.SetBrush(wx.Brush(wx.Colour(62, 66, 74)))
+                    dc.SetBrush(wx.Brush(wx.Colour(*THUMB_PLACEHOLDER)))
                     dc.DrawRectangle(x + (w - 64) // 2, y + 6, 64, 64)
                     self._request_thumb(item.tile_id)
 
-                dc.SetTextForeground(fg)
+                dc.SetTextForeground(wx.Colour(*WHITE))
                 lbl = f"0x{item.tile_id:08X}"
                 dc.DrawText(lbl, x + 6, y + 73)
                 sub = f"{item.kind.upper()}"
@@ -597,7 +658,7 @@ class _LazyTileGrid(wx.VScrolledWindow):
                     sub += " • Path"
                 if item.t21_count:
                     sub += f" • {item.t21_count}"
-                dc.SetTextForeground(wx.Colour(190, 200, 215))
+                dc.SetTextForeground(wx.Colour(*CARD_SUBTEXT))
                 dc.DrawText(sub, x + 6, y + 86)
 
             y_offset += self.TILE_H
@@ -628,29 +689,6 @@ class _LazyTileGrid(wx.VScrolledWindow):
             if self._on_activate is not None:
                 self._on_activate(self._items[idx])
         evt.Skip()
-
-
-PICKER_KINDS = (None, "fsh", "s3d")
-
-
-def filter_browse_tiles(items, query: str, kind: Optional[str], need_path: bool, need_t21: bool,
-                        names: Callable[[], Dict[int, List[str]]]) -> list:
-    """The picker tiles that pass the filters. *names* is called only for a text search, because it reads RUL0."""
-    query = query.strip().lower()
-    out = []
-    for item in items:
-        if kind is not None and item.kind != kind:
-            continue
-        if need_path and not item.has_sc4path:
-            continue
-        if need_t21 and item.t21_count == 0:
-            continue
-        if query and query not in f"0x{item.tile_id:08x}" \
-                and query not in os.path.basename(item.source_file).lower() \
-                and not any(query in n.lower() for n in names().get(item.tile_id, ())):
-            continue
-        out.append(item)
-    return out
 
 
 class NetworkTilePickerDlg(wx.Dialog):
@@ -701,16 +739,44 @@ class NetworkTilePickerDlg(wx.Dialog):
         root.Add(dialog_button_sizer(self, wx.OK | wx.CANCEL), 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         self.SetSizer(root)
-        self._apply_filters(initial_tile_id)
+        self._apply_filters()
         UITheme.apply_app_icon(self)
 
-    def _apply_filters(self, initial_tile_id: Optional[int] = None) -> None:
-        filtered = filter_browse_tiles(
-            self._all_tiles, self.search_ctrl.GetValue(), PICKER_KINDS[self.kind_choice.GetSelection()],
-            self.path_cb.IsChecked(), self.t21_cb.IsChecked(), self._names,
-        )
-        self.grid.set_items(filtered, initial_tile_id=initial_tile_id)
+    def _apply_filters(self) -> None:
+        query = self.search_ctrl.GetValue().strip().lower()
+        kind_idx = self.kind_choice.GetSelection()
+        need_path = self.path_cb.IsChecked()
+        need_t21 = self.t21_cb.IsChecked()
+
+        filtered = []
+        for item in self._all_tiles:
+            if kind_idx == 1 and item.kind != "fsh":
+                continue
+            if kind_idx == 2 and item.kind != "s3d":
+                continue
+            if need_path and not item.has_sc4path:
+                continue
+            if need_t21 and item.t21_count == 0:
+                continue
+            if query:
+                hex_str = f"0x{item.tile_id:08x}"
+                if query not in hex_str and query not in os.path.basename(item.source_file).lower() and not any(
+                    query in n.lower() for n in self._names().get(item.tile_id, ())
+                ):
+                    continue
+            filtered.append(item)
+
+        self.grid.set_items(filtered, initial_tile_id=self.selected_tile_id)
+        if self.selected_tile_id not in {item.tile_id for item in filtered}:
+            # OK must not return a tile that the user cannot see.
+            self.selected_tile_id = None
+        self._sync_ok()
         self.status_lbl.SetLabel(LEXT21PickerCount % (len(filtered), len(self._all_tiles)))
+
+    def _sync_ok(self) -> None:
+        ok = self.FindWindow(wx.ID_OK)
+        if ok is not None:
+            ok.Enable(self.selected_tile_id is not None)
 
     def _names(self):
         """Tile ID -> names of the puzzle pieces that lay it. Read on the first search."""
@@ -721,6 +787,7 @@ class NetworkTilePickerDlg(wx.Dialog):
 
     def _on_tile_selected(self, item) -> None:
         self.selected_tile_id = item.tile_id
+        self._sync_ok()
         names = ", ".join(self._names().get(item.tile_id, ())[:3]) or "-"
         self.status_lbl.SetLabel(LEXT21PickerSelected % (
             item.tile_id, names, item.kind.upper(), item.variations, item.t21_count, os.path.basename(item.source_file)
@@ -729,3 +796,12 @@ class NetworkTilePickerDlg(wx.Dialog):
     def _on_tile_activated(self, item) -> None:
         self.selected_tile_id = item.tile_id
         self.EndModal(wx.ID_OK)
+
+
+def pick_network_tile(parent, virtual_dat, initial: Optional[int] = None) -> Optional[int]:
+    """Show the network tile picker. Returns the selected tile ID, or None when the user cancels."""
+    dlg = NetworkTilePickerDlg(parent, virtual_dat, initial_tile_id=initial)
+    try:
+        return dlg.selected_tile_id if dlg.ShowModal() == wx.ID_OK else None
+    finally:
+        dlg.Destroy()

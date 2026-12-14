@@ -45,7 +45,8 @@ game then shows the prop at the same place in every rotation and flip of the til
 
 Click the **Save** button (floppy disk) on the toolbar to save the T21 to its file. A T21 in a
 base-game file, for example `SimCity_1.dat`, is read-only. Use **Copy T21…** to make a plugin copy
-first. See [New, Copy, Override and Remove](./new-and-copy).
+first. See [New, Copy, Override and Remove](./new-and-copy). A **Shadowed** T21 is also read-only.
+It opens in its own tab, apart from the T21 that replaces it.
 
 ## T21 Toolbar
 
@@ -63,7 +64,7 @@ first. See [New, Copy, Override and Remove](./new-and-copy).
 | **T21 Properties…** | Opens [T21 Properties](./t21-properties). |
 | **Picked: 1 of n** | The largest number of T21s that compete with this T21 on one tile. The game then picks this T21 with a chance of 1 in n. Click it to open [T21s per Tile](./tiles-and-picks) for this tile. |
 | **Errors (n)** | Shows in place of **Picked** when the T21 has errors. The tooltip lists them. See [Errors](./tiles-and-picks#errors). |
-| **New T21 for the Other Cells…** | Makes a second T21 with the inverted pattern. Shows only when the inverted pattern has cells. See [Complement](./new-and-copy#complement). |
+| **New T21 for the Other Cells…** | Makes a second T21 with the inverted pattern. Shows only when the pattern size is 1 to 4 and the inverted pattern has cells. See [Complement](./new-and-copy#complement). |
 
 ### Rotations and Flips of a Tile
 
@@ -116,11 +117,15 @@ When you turn on the neighbourhood for a tile that only a puzzle piece puts in t
 editor selects **Puzzle piece**. The text `No RUL0 piece puts tile 0x...` means that no puzzle
 piece in the loaded files puts this tile.
 
+In **Puzzle piece**, **R0** to **R3** and **Flipped** turn the piece so that the edited tile has
+that rotation and flip. When no turn of the piece does that, the layout changes to
+**Single tile**.
+
 ### Example: A T21 That Is Not Placed
 
 The Maxis T21 `Prop_RoadEvenAll$MH-Niceflora2` puts planters and street lights on the straight
 road `0x00004B00`. It has the zones C-M and C-H, and the wealths `$$` and `$$$`. Set both sides
-to R-Low `$`: the panel shows `this T21 not placed: zone R-Low not listed; wealth $ not listed`.
+to R-L `$`: the panel shows `this T21 not placed: zone R-L not listed; wealth $ not listed`.
 
 <img src="/SC4PIM-X/img/manual/t21-editor-not-placed.png" alt="The same T21 next to low-wealth residential zones, where it is not placed" className="manual-screenshot" />
 
