@@ -89,7 +89,7 @@ city.
 Select the zones next to the tile where the T21 can appear. Property: Zone types (`0x88EDC793`).
 
 The zones are in groups: **Unzoned**, **Residential**, **Commercial**, **Industrial**, **Other
-zones** and **Civic and plopped buildings**. Click a group check box to select or clear all
+zones** and **Plopped buildings**. Click a group check box to select or clear all
 zones of the group. A group check box with a dash shows that some zones of the group are
 selected.
 
