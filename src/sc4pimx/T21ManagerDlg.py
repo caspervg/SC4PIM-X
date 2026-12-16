@@ -157,18 +157,56 @@ class _PatternPanel(wx.Panel):
             self.SetToolTip(LEXT21PatternCellTip % (x, z, len(descs)) + ("\n" + names if names else ""))
 
 
+# Sort keys of the tile list columns: Tile ID, T21s, Picked, Errors.
+TILE_SORT_KEYS = (
+    lambda r: r.tile_id,
+    lambda r: len(r.t21s),
+    lambda r: r.max_odds,
+    lambda r: r.errors,
+)
+# Sort keys of the T21 list columns: Name, Picked, Status, Errors, File. *odds* and *problems* are those of the tile.
+T21_SORT_KEYS = (
+    lambda d, _odds, _problems: (d.name or "").casefold(),
+    # "Never" sorts after every "1 in N".
+    lambda d, odds, _problems: odds.get(d) or float("inf"),
+    lambda d, _odds, _problems: status_label(d).casefold(),
+    lambda d, _odds, problems: len(problems.get(d, ())),
+    lambda d, _odds, _problems: os.path.basename(d.fileName).casefold(),
+)
+
+
+class ColumnSort:
+    """The sort column of a list and its direction. A click on the sorted column turns the direction around."""
+
+    def __init__(self):
+        self.col: Optional[int] = None
+        self.ascending = True
+
+    def click(self, col: int) -> None:
+        self.ascending = not self.ascending if col == self.col else True
+        self.col = col
+
+    def show(self, ctrl: wx.ListCtrl) -> None:
+        if self.col is not None and hasattr(ctrl, "ShowSortIndicator"):
+            ctrl.ShowSortIndicator(self.col, self.ascending)
+
+
 class _TileList(wx.ListCtrl):
     def __init__(self, parent):
         super().__init__(parent, style=wx.LC_REPORT | wx.LC_VIRTUAL | wx.LC_SINGLE_SEL)
         self.rows: List[TileRow] = []
+        self.sort = ColumnSort()
         for col, (label, width) in enumerate(
             ((LEXT21ColTileId, 100), (LEXT21ColT21s, 50), (LEXT21ColPicked, 70), (LEXT21ColErrors, 55))
         ):
             self.InsertColumn(col, label, width=width)
 
     def set_rows(self, rows: List[TileRow]) -> None:
+        if self.sort.col is not None:
+            rows = sorted(rows, key=TILE_SORT_KEYS[self.sort.col], reverse=not self.sort.ascending)
         self.rows = rows
         self.SetItemCount(len(rows))
+        self.sort.show(self)
         self.Refresh()
 
     def OnGetItemText(self, item, col):
@@ -228,6 +266,7 @@ class ConflictInspectorDlg(wx.Dialog):
         self.body_split.SetMinimumPaneSize(120)
         self.tile_list = _TileList(self.body_split)
         self.tile_list.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda _e: self._load_tile())
+        self.tile_list.Bind(wx.EVT_LIST_COL_CLICK, self._on_tile_col_click)
 
         self.right_split = wx.SplitterWindow(self.body_split, style=wx.SP_LIVE_UPDATE | wx.SP_3DSASH)
         self.right_split.SetMinimumPaneSize(80)
@@ -238,6 +277,8 @@ class ConflictInspectorDlg(wx.Dialog):
              (LEXT21ColFile, 160))
         ):
             self.t21_list.InsertColumn(col, label, width=width)
+        self.t21_sort = ColumnSort()
+        self.t21_list.Bind(wx.EVT_LIST_COL_CLICK, self._on_t21_col_click)
         self.t21_list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_open)
         self.t21_list.Bind(wx.EVT_LIST_ITEM_SELECTED, lambda _e: self._refresh_pattern())
         self.t21_list.Bind(wx.EVT_LIST_ITEM_DESELECTED, lambda _e: self._refresh_pattern())
@@ -304,9 +345,28 @@ class ConflictInspectorDlg(wx.Dialog):
         if row is self._shown_row:
             return
         self._shown_row = row
-        self.t21_list.DeleteAllItems()
         self._descs = list(row.t21s) if row else []
         self._odds, self._problems = (row.report.odds, row.report.problems) if row else ({}, {})
+        self._fill_t21_list(None)
+
+    def _on_tile_col_click(self, evt) -> None:
+        if evt.GetColumn() < 0:
+            return
+        self.tile_list.sort.click(evt.GetColumn())
+        self._apply_filter()
+
+    def _on_t21_col_click(self, evt) -> None:
+        if evt.GetColumn() < 0:
+            return
+        self.t21_sort.click(evt.GetColumn())
+        self._fill_t21_list(self._selected_t21())
+
+    def _fill_t21_list(self, select: Optional[T21Desc]) -> None:
+        """Show the T21s of the tile in the sort order, and select *select*, or else the first T21."""
+        if self.t21_sort.col is not None:
+            key = T21_SORT_KEYS[self.t21_sort.col]
+            self._descs.sort(key=lambda d: key(d, self._odds, self._problems), reverse=not self.t21_sort.ascending)
+        self.t21_list.DeleteAllItems()
         for desc in self._descs:
             i = self.t21_list.InsertItem(self.t21_list.GetItemCount(), desc.name)
             n = self._odds.get(desc)
@@ -316,8 +376,11 @@ class ConflictInspectorDlg(wx.Dialog):
             self.t21_list.SetItem(i, 4, os.path.basename(desc.fileName))
             if desc in self._problems:
                 self.t21_list.SetItemTextColour(i, wx.Colour(*ERROR_TEXT))
+        self.t21_sort.show(self.t21_list)
         if self._descs:
-            self.t21_list.Select(0)
+            idx = self._descs.index(select) if select in self._descs else 0
+            self.t21_list.Select(idx)
+            self.t21_list.EnsureVisible(idx)
         self._refresh_pattern()
 
     def _selected_t21(self) -> Optional[T21Desc]:

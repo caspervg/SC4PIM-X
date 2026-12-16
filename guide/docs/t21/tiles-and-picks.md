@@ -30,6 +30,10 @@ To change the size of an area, drag the bar between the areas.
 | **Open in T21 Editor** | Closes T21s per Tile and opens the selected T21 in the [T21 Editor](./t21-editor). Double-click a T21 to do the same. |
 | **Copy T21…** | Opens [Copy T21](./new-and-copy#copy-a-t21) for the selected T21 |
 
+Click a column header of the tile list or the T21 list to sort the list by that column. Click
+the same header again to sort in the other direction. The selected tile or T21 stays selected.
+When you sort the T21 list by **Picked**, the T21s marked `never` come last.
+
 ### The Picked Column
 
 `1 of n` is the largest number of T21s that can match one tile together with this T21. On such a

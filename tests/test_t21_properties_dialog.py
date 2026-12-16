@@ -415,6 +415,53 @@ def test_a_filter_keystroke_does_not_analyse_the_tile_again(monkeypatch, tmp_pat
         dlg.Destroy()
 
 
+def test_t21s_per_tile_sorts_both_lists_by_a_column_click(tmp_path):
+    import wx
+
+    from sc4pimx import T21ManagerDlg
+    from sc4pimx.SC4T21Data import STATUS_BASE, STATUS_PLUGIN
+
+    global _APP
+    _APP = wx.App.Get() or wx.App(False)
+    vdat, source, _nb, _opened = _t21_vdat(tmp_path)
+    vdat.RegisterT21Descriptor(source)
+    dlg = T21ManagerDlg.ConflictInspectorDlg(None, vdat)
+    try:
+        def click(ctrl, col):
+            evt = wx.ListEvent(wx.wxEVT_LIST_COL_CLICK, ctrl.GetId())
+            evt.SetEventObject(ctrl)
+            evt.SetColumn(col)
+            ctrl.GetEventHandler().ProcessEvent(evt)
+
+        row = dlg.tile_list.rows[0]
+        more = [dataclasses.replace(row, tile_id=0x10), dataclasses.replace(row, tile_id=0x30)]
+        dlg._rows = [row, *more]
+        dlg._apply_filter(0x10)
+        click(dlg.tile_list, 0)
+        assert [r.tile_id for r in dlg.tile_list.rows] == sorted(r.tile_id for r in dlg._rows)
+        click(dlg.tile_list, 0)
+        assert [r.tile_id for r in dlg.tile_list.rows] == sorted((r.tile_id for r in dlg._rows), reverse=True)
+        assert dlg._selected_tile_id() == 0x10  # the selected tile stays selected
+
+        class _T21(SimpleNamespace):
+            __hash__ = object.__hash__
+            __eq__ = object.__eq__
+
+        def t21(name, status):
+            return _T21(name=name, status=status, fileName="/p/%s.dat" % name)
+
+        often, never, rare = t21("b", STATUS_PLUGIN), t21("a", STATUS_BASE), t21("c", STATUS_BASE)
+        dlg._descs, dlg._odds, dlg._problems = [often, never, rare], {often: 2, rare: 5}, {}
+        dlg._fill_t21_list(rare)
+        click(dlg.t21_list, 0)  # Name
+        assert dlg._descs == [never, often, rare] and dlg._selected_t21() is rare
+        assert [dlg.t21_list.GetItemText(i) for i in range(3)] == ["a", "b", "c"]
+        click(dlg.t21_list, 1)  # Picked: Never comes last
+        assert dlg._descs == [often, rare, never]
+    finally:
+        dlg.Destroy()
+
+
 def test_open_in_t21_editor_closes_t21s_per_tile_before_it_opens_the_t21(monkeypatch, tmp_path):
     import wx
 
