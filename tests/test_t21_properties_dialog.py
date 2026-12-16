@@ -415,6 +415,31 @@ def test_a_filter_keystroke_does_not_analyse_the_tile_again(monkeypatch, tmp_pat
         dlg.Destroy()
 
 
+def test_open_in_t21_editor_closes_t21s_per_tile_before_it_opens_the_t21(monkeypatch, tmp_path):
+    import wx
+
+    from sc4pimx import T21ManagerDlg
+
+    global _APP
+    _APP = wx.App.Get() or wx.App(False)
+    vdat, source, _nb, _opened = _t21_vdat(tmp_path)
+    vdat.RegisterT21Descriptor(source)
+    events = []
+    dlg = T21ManagerDlg.ConflictInspectorDlg(None, vdat, on_open_t21=lambda d: events.append(("open", d)))
+
+    def modal(_self):
+        dlg._on_open(None)  # the user clicks Open in T21 Editor
+        return events.append("closed") or wx.ID_OPEN
+
+    monkeypatch.setattr(wx.Dialog, "ShowModal", modal)
+    monkeypatch.setattr(dlg, "EndModal", lambda code: events.append(("end", code)))
+    try:
+        assert dlg.ShowModal() == wx.ID_OPEN
+        assert events == [("end", wx.ID_OPEN), "closed", ("open", source)]
+    finally:
+        dlg.Destroy()
+
+
 def test_a_tile_id_edit_in_the_property_table_moves_the_t21_to_the_new_tile(tmp_path):
     from sc4pimx.SC4DatTools import CreateAProp
     from sc4pimx.SC4PIMApp import NoteBookPanel

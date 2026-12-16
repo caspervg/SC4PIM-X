@@ -27,7 +27,7 @@ To change the size of an area, drag the bar between the areas.
 | Tile list | One row per tile ID: **Tile ID**, **T21s** (the number of T21s), **Picked** (the worst chance of one T21 on this tile), **Errors** (the number of T21s with errors) |
 | T21 list | The T21s of the selected tile: **Name**, **Picked**, **Status**, **Errors**, **File**. A T21 with errors shows in red. |
 | **Pattern cells** | The pattern of all T21s of the tile. See below. |
-| **Open in T21 Editor** | Opens the selected T21 in the [T21 Editor](./t21-editor). Double-click a T21 to do the same. |
+| **Open in T21 Editor** | Closes T21s per Tile and opens the selected T21 in the [T21 Editor](./t21-editor). Double-click a T21 to do the same. |
 | **Copy T21…** | Opens [Copy T21](./new-and-copy#copy-a-t21) for the selected T21 |
 
 ### The Picked Column

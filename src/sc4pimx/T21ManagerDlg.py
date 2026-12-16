@@ -199,6 +199,8 @@ class ConflictInspectorDlg(wx.Dialog):
         self.virtual_dat = virtual_dat
         self._on_open_t21 = on_open_t21
         self._on_copy = on_copy
+        # The T21 to open in the T21 Editor when the dialog closes.
+        self._open_after: Optional[T21Desc] = None
         self._rows: List[TileRow] = []
         self._descs: List[T21Desc] = []
         self._odds: Dict[T21Desc, int] = {}
@@ -334,9 +336,20 @@ class ConflictInspectorDlg(wx.Dialog):
         self.copy_btn.Enable(has and self._on_copy is not None)
 
     def _on_open(self, _evt) -> None:
+        """Close the dialog, then open the selected T21. The dialog is modal: open, it keeps the main window and the
+        editor from taking input."""
         desc = self._selected_t21()
         if desc is not None and self._on_open_t21 is not None:
+            self._open_after = desc
+            self.EndModal(wx.ID_OPEN)
+
+    def ShowModal(self) -> int:
+        self._open_after = None
+        result = super().ShowModal()
+        desc, self._open_after = self._open_after, None
+        if desc is not None and self._on_open_t21 is not None:
             self._on_open_t21(desc)
+        return result
 
     def _on_copy_clicked(self, _evt) -> None:
         desc = self._selected_t21()
