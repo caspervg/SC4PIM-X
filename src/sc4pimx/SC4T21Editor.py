@@ -943,6 +943,7 @@ class T21EditorMixin:
         """Write *cfg* to the T21 and show the result everywhere it appears. A read-only T21 does not change."""
         if self._t21_is_read_only():
             return
+        self._push_undo()
         apply_t21_config(self.exemplar, cfg, self.virtualDAT.properties)
         self.exemplar.modified = True
         self._t21_config_changed()

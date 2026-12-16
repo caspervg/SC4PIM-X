@@ -129,6 +129,7 @@ from .SC4Renderer import RenderTarget, TransformStack, create_texture_2d
 from .SC4T21Data import (
     FLIP_ANY,
     FLIP_FLIPPED_ONLY,
+    T21_RULE_PROPS,
     allowed_rotations,
     t21_display_name,
     t21_problems,
@@ -3409,14 +3410,19 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         return
 
     def _capture_lot_snapshot(self):
-        """Copy every lot-config property so an edit can be reverted."""
+        """Copy every lot-config property so an edit can be reverted. Returns (rows, rules): *rules* has the text of
+        each local T21 rule property, or None where the T21 has no local value. A lot has no rules."""
         snapshot = []
         for lcp in range(2297284864, 2297286144):
             values = self.exemplar.GetProp(lcp)
             if values is None:
                 break
             snapshot.append(values[:])
-        return snapshot
+        rules = {}
+        if getattr(self, "is_t21", False):
+            local = {p.id: p for p in self.exemplar.props}
+            rules = {pid: (local[pid].TextRep() if pid in local else None) for pid in T21_RULE_PROPS}
+        return snapshot, rules
 
     def _begin_edit(self, quiet=False):
         """Record the pre-edit state and return True, or return False when the edit must not happen."""
@@ -3432,11 +3438,12 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             self._drag_blocked = not self._begin_edit()
         return not self._drag_blocked
 
-    def _push_undo(self):
-        """Record the pre-edit state. Call this before a mutating operation."""
+    def _push_undo(self, snapshot=None):
+        """Record the pre-edit state, or *snapshot* when the caller took it before the edit. Call this before a
+        mutating operation."""
         if not hasattr(self, "exemplar"):
             return
-        self._undo_stack.append(self._capture_lot_snapshot())
+        self._undo_stack.append(snapshot if snapshot is not None else self._capture_lot_snapshot())
         if len(self._undo_stack) > self._undo_limit:
             self._undo_stack.pop(0)
         self._redo_stack = []
@@ -3489,9 +3496,14 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         self.lotOverTextures = over_ids
 
     def _apply_lot_snapshot(self, snapshot):
+        rows, rules = snapshot
+        for pid, text in rules.items():
+            self.exemplar.RemoveProp(pid)
+            if text is not None:
+                self.exemplar.AddTextProp(text)
         for lcp in [lcp for lcp in range(2297284864, 2297286144) if self.exemplar.GetProp(lcp) is not None]:
             self.exemplar.RemoveProp(lcp)
-        for offset, values in enumerate(snapshot):
+        for offset, values in enumerate(rows):
             prop_id = 2297284864 + offset
             self.exemplar.AddTextProp(CreateAProp(self.virtualDAT.properties[prop_id], values[:]))
         self.exemplar.ReindexLotConfig()
@@ -3500,7 +3512,11 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         self.newIds = []
         self.highlighted = []
         self._rebuild_scene()
-        self.UpdatePIM()
+        if rules:
+            # The tab, the T21 list and the toolbar show the rules again.
+            self._t21_config_changed()
+        else:
+            self.UpdatePIM()
         self.RebuildVars()
         self.UpdateSelectionInspector()
         self.on_draw()
@@ -3960,11 +3976,13 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
 
             read_only = self._t21_is_read_only()
             dlg = T21PropertiesDialog(self, self.exemplar, self.virtualDAT, read_only=read_only)
+            before = self._capture_lot_snapshot()
             try:
                 if dlg.ShowModal() != wx.ID_OK or not dlg.apply_to_exemplar():
                     return
             finally:
                 dlg.Destroy()
+            self._push_undo(before)
             self._t21_config_changed()
             return
 

@@ -168,7 +168,10 @@ The **Placement pattern** panel below the neighbourhood edits the pattern direct
 - **All**, **Checker**, **Diagonal**, **Invert** and **Clear** set the whole grid.
 
 The change applies at once to the neighbourhood and the summary. The panel is disabled for a
-read-only base-game T21. See [The Placement Pattern](./game-rules#the-placement-pattern) for
+read-only base-game T21.
+
+**Undo** on the toolbar takes back a pattern change, **Change Tile…** and a change in
+[T21 Properties](./t21-properties), as it takes back a change of the props. See [The Placement Pattern](./game-rules#the-placement-pattern) for
 the rule.
 
 ## T21 Summary

@@ -53,6 +53,19 @@ PROP_ZONES = 0x88EDC793
 PROP_WEALTH = 0x88EDC795
 PROP_NET_MIN_SLOPE = 0xAA120972
 PROP_NET_MAX_SLOPE = 0xAA120973
+# The properties that apply_t21_config writes: the rules of a T21, apart from its lot objects.
+T21_RULE_PROPS = (
+    PROP_EXEMPLAR_NAME,
+    PROP_NETWORK_TILE_ID,
+    PROP_PATTERN,
+    PROP_PATTERN_SIZE,
+    PROP_ROTATIONS,
+    PROP_FLIPS,
+    PROP_ZONES,
+    PROP_WEALTH,
+    PROP_NET_MIN_SLOPE,
+    PROP_NET_MAX_SLOPE,
+)
 
 # kPropertyID_FlipsAllowed (0xCC3E4755) values:
 #   0 = Any tile (both flipped & unflipped)

@@ -1,3 +1,4 @@
+import dataclasses
 from types import SimpleNamespace
 
 from sc4pimx import SC4PIMApp as App
@@ -624,3 +625,36 @@ def test_the_variation_choice_is_off_while_the_neighbourhood_selects_the_variati
 
     assert _bar_editor(cfg, sim=False)._t21_var_choice.calls["Enable"] == (True,)
     assert _bar_editor(cfg, sim=True)._t21_var_choice.calls["Enable"] == (False,)
+
+
+def test_undo_takes_back_a_pattern_edit_of_the_t21_editor():
+    from conftest import make_exemplar_entry, make_vdat
+
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4T21Data import (
+        EXEMPLAR_TYPE_ID,
+        PROP_EXEMPLAR_TYPE,
+        PROP_NETWORK_TILE_ID,
+        PROP_PATTERN,
+        parse_t21_config,
+    )
+
+    vdat = make_vdat()
+    _entry, ex = make_exemplar_entry(vdat, (EXEMPLAR_TYPE_ID, 0x89AC5643, 0x100), [
+        (PROP_EXEMPLAR_TYPE, [0x21]), (PROP_NETWORK_TILE_ID, [0x4B00]), (PROP_PATTERN, [1, 2, 4, 8])])
+    changed = []
+    ed = SimpleNamespace(is_t21=True, exemplar=ex, virtualDAT=vdat, _undo_stack=[], _redo_stack=[], _undo_limit=50,
+                         _t21_is_read_only=lambda: False, _t21_config_changed=lambda: changed.append(True))
+    for name in ("_capture_lot_snapshot", "_push_undo", "_update_undo_buttons", "_apply_lot_snapshot", "OnUndo",
+                 "OnRedo"):
+        setattr(ed, name, getattr(LotEditorWin, name).__get__(ed))
+    for name in ("_rebuild_scene", "RebuildVars", "UpdateSelectionInspector", "on_draw"):
+        setattr(ed, name, lambda: None)
+    cfg = parse_t21_config(ex)
+
+    LotEditorWin._t21_write_config(ed, dataclasses.replace(cfg, pattern=(15, 15, 15, 15)))
+    assert parse_t21_config(ex).pattern == (15, 15, 15, 15)
+    ed.OnUndo()
+    assert parse_t21_config(ex).pattern == (1, 2, 4, 8) and changed
+    ed.OnRedo()
+    assert parse_t21_config(ex).pattern == (15, 15, 15, 15)
