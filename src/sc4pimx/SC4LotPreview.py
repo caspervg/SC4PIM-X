@@ -3974,10 +3974,16 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             from .T21PropertiesDlg import T21PropertiesDialog
 
             read_only = self._t21_is_read_only()
-            dlg = T21PropertiesDialog(self, self.exemplar, self.virtualDAT, read_only=read_only)
+            reason, can_copy = self._t21_read_only_reason() if read_only else ("", False)
+            dlg = T21PropertiesDialog(self, self.exemplar, self.virtualDAT, read_only=read_only,
+                                      read_only_reason=reason, can_copy=can_copy)
             before = self._capture_lot_snapshot()
             try:
-                if dlg.ShowModal() != wx.ID_OK or not dlg.apply_to_exemplar():
+                result = dlg.ShowModal()
+                if dlg.copy_requested:
+                    wx.CallAfter(self._on_t21_make_copy, None)
+                    return
+                if result != wx.ID_OK or not dlg.apply_to_exemplar():
                     return
             finally:
                 dlg.Destroy()

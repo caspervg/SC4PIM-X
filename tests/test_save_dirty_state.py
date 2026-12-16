@@ -83,6 +83,7 @@ def test_the_editor_of_a_new_lot_saves_the_tab_of_the_new_lot(monkeypatch):
 
 class _PropertiesDlg:
     changed = True
+    copy_requested = False
 
     def __init__(self, *_args, **_kwargs):
         pass

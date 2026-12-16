@@ -172,11 +172,15 @@ class PatternPanel(wx.Panel):
 class T21PropertiesDialog(sc.SizedDialog):
     """Modal dialog for the rules that decide where the game places a T21."""
 
-    def __init__(self, parent, exemplar, virtual_dat, read_only: bool = False):
+    def __init__(self, parent, exemplar, virtual_dat, read_only: bool = False, read_only_reason: str = "",
+                 can_copy: bool = False):
+        """*read_only_reason* tells a read-only dialog why the T21 cannot change. With *can_copy*, a read-only
+        dialog has a Copy T21 button: it closes the dialog and sets copy_requested, and the caller makes the copy."""
         super().__init__(parent, wx.ID_ANY, LEXT21PropertiesTitle, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self.exemplar = exemplar
         self.virtual_dat = virtual_dat
         self.read_only = bool(read_only)
+        self.copy_requested = False
         self.cfg = parse_t21_config(exemplar)
         self._tile_ids = tuple(t for t in self.cfg.tile_ids if t) or ()
         self._resolver = virtual_dat.GetNetworkTileResolver() if virtual_dat is not None else None
@@ -186,6 +190,15 @@ class T21PropertiesDialog(sc.SizedDialog):
         pane = wx.Panel(outer)
         pane.SetSizerProps(expand=True, proportion=1)
         pane.SetSizer(wx.BoxSizer(wx.VERTICAL))
+        if self.read_only and read_only_reason:
+            note = wx.Panel(pane)
+            note.SetBackgroundColour(UITheme.read_only_note_colour())
+            note_sizer = wx.BoxSizer(wx.VERTICAL)
+            self.read_only_lbl = wx.StaticText(note, label=read_only_reason)
+            self.read_only_lbl.Wrap(560)
+            note_sizer.Add(self.read_only_lbl, 0, wx.ALL, 6)
+            note.SetSizer(note_sizer)
+            pane.GetSizer().Add(note, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 6)
 
         top_row = wx.BoxSizer(wx.HORIZONTAL)
         left_box = wx.BoxSizer(wx.VERTICAL)
@@ -348,7 +361,10 @@ class T21PropertiesDialog(sc.SizedDialog):
                          *(h for h, _zones in self._zone_heads), *self._zone_buttons):
                 ctrl.Enable(False)
 
-        self.SetButtonSizer(dialog_button_sizer(self, wx.CANCEL if self.read_only else (wx.OK | wx.CANCEL)))
+        if self.read_only:
+            self.SetButtonSizer(self._read_only_buttons(can_copy))
+        else:
+            self.SetButtonSizer(dialog_button_sizer(self, wx.OK | wx.CANCEL))
         self.Bind(wx.EVT_BUTTON, self._on_ok, id=wx.ID_OK)
         self._fill_tile_list(0)
         self._sync_slope()
@@ -356,6 +372,24 @@ class T21PropertiesDialog(sc.SizedDialog):
         self.Fit()
         self.SetMinSize(self.GetSize())
         UITheme.apply_app_icon(self)
+
+    def _read_only_buttons(self, can_copy: bool) -> wx.Sizer:
+        """Copy T21 on the left, if the T21 can be copied, and Close on the right."""
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        if can_copy:
+            self.copy_btn = wx.Button(self, label=LEXT21CopyMenuItem)
+            self.copy_btn.SetToolTip(LEXT21MakeCopyTip)
+            self.copy_btn.Bind(wx.EVT_BUTTON, self._on_copy)
+            row.Add(self.copy_btn, 0)
+        row.AddStretchSpacer(1)
+        close_btn = wx.Button(self, wx.ID_CANCEL, propertyPageClose)
+        close_btn.SetDefault()
+        row.Add(close_btn, 0)
+        return row
+
+    def _on_copy(self, _evt) -> None:
+        self.copy_requested = True
+        self.EndModal(wx.ID_CANCEL)
 
     # Tile IDs
 

@@ -550,6 +550,7 @@ def _read_only_editor(read_only, shadowed=False):
                          _t21_is_read_only=lambda: read_only, t21ReadOnlyBar=_ShownWidget(),
                          _t21_read_only_lbl=_Widget(), _t21_copy_btn=_Widget())
     ed._t21_edit_blocked = LotEditorWin._t21_edit_blocked.__get__(ed)
+    ed._t21_read_only_reason = LotEditorWin._t21_read_only_reason.__get__(ed)
     return ed
 
 

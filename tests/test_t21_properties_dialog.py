@@ -528,6 +528,34 @@ def test_a_read_only_t21_has_no_enabled_control(tmp_path):
         dlg.Destroy()
 
 
+def test_a_read_only_t21_tells_why_and_can_ask_for_a_copy(tmp_path):
+    import wx
+
+    from sc4pimx.translation import LEXT21ReadOnlyBaseBar
+
+    global _APP
+    _APP = wx.App.Get() or wx.App(False)
+    vdat, source, _nb, _opened = _t21_vdat(tmp_path)
+    dlg = T21PropertiesDialog(None, source.entry.exemplar, vdat, read_only=True,
+                              read_only_reason=LEXT21ReadOnlyBaseBar, can_copy=True)
+    try:
+        assert dlg.read_only_lbl.GetLabel().replace("\n", " ") == LEXT21ReadOnlyBaseBar
+        assert dlg.FindWindow(wx.ID_OK) is None and dlg.FindWindow(wx.ID_CANCEL) is not None
+        assert dlg.copy_btn.IsEnabled() and not dlg.copy_requested
+        ended = []
+        dlg.EndModal = ended.append
+        dlg._on_copy(None)
+        assert dlg.copy_requested and ended == [wx.ID_CANCEL]
+    finally:
+        dlg.Destroy()
+
+    dlg = T21PropertiesDialog(None, source.entry.exemplar, vdat, read_only=True)
+    try:
+        assert not hasattr(dlg, "copy_btn") and not hasattr(dlg, "read_only_lbl")
+    finally:
+        dlg.Destroy()
+
+
 def test_ok_removes_tile_id_0_without_other_changes(tmp_path):
     import wx
 

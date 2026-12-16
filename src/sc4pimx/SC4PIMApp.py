@@ -5009,9 +5009,17 @@ class NoteBookPanel(wx.Panel):
         from .T21PropertiesDlg import T21PropertiesDialog
 
         read_only = self.is_shadowed_copy or is_base_game_entry(self.exemplar.entry, self._maxis_folder())
-        dlg = T21PropertiesDialog(self, self.exemplar, self.virtual_dat, read_only=read_only)
+        reason = ""
+        if read_only:
+            reason = LEXT21ShadowedReadOnlyBar if self.is_shadowed_copy else LEXT21ReadOnlyBaseBar
+        dlg = T21PropertiesDialog(self, self.exemplar, self.virtual_dat, read_only=read_only,
+                                  read_only_reason=reason, can_copy=read_only and not self.is_shadowed_copy)
         try:
-            if dlg.ShowModal() == wx.ID_OK and not read_only:
+            result = dlg.ShowModal()
+            if dlg.copy_requested:
+                wx.CallAfter(self.copy_t21, self.descriptor)
+                return
+            if result == wx.ID_OK and not read_only:
                 if dlg.apply_to_exemplar():
                     self.descriptor.name = self._safe_exemplar_name()
                     if isinstance(self.descriptor, T21Desc):

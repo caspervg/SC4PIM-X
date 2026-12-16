@@ -80,10 +80,6 @@ GROUP_GAP = 14
 # Pattern sizes are 1 to 4, so every pattern repeats within 12 cells.
 PATTERN_REPEAT = 12
 
-# Background of the read-only line: light yellow, or dark yellow in the dark theme.
-READ_ONLY_BAR_LIGHT = (255, 243, 205)
-READ_ONLY_BAR_DARK = (84, 70, 24)
-
 # Colours (RGBA) of the 2D view.
 ZONE_ALPHA = 0.35
 # Under a ground texture with transparent parts, so that it is not drawn on black.
@@ -306,7 +302,7 @@ class T21EditorMixin:
     def _build_t21_read_only_bar(self, parent):
         """The line above the T21 toolbar that tells why the T21 is read-only, with the action that makes a copy."""
         bar = wx.Panel(parent)
-        bar.SetBackgroundColour(UITheme.select(READ_ONLY_BAR_LIGHT, READ_ONLY_BAR_DARK))
+        bar.SetBackgroundColour(UITheme.read_only_note_colour())
         sizer = wx.BoxSizer(wx.HORIZONTAL)
         self._t21_read_only_lbl = wx.StaticText(bar, label="")
         sizer.Add(self._t21_read_only_lbl, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, PANEL_GAP)
@@ -322,16 +318,22 @@ class T21EditorMixin:
         bar = getattr(self, "t21ReadOnlyBar", None)
         if bar is None:
             return
-        page = self._own_page()
-        shadowed = bool(getattr(page, "is_shadowed_copy", False))
         read_only = self.is_t21 and self._t21_cfg is not None and self._t21_is_read_only()
         if read_only:
-            self._t21_read_only_lbl.SetLabel(LEXT21ShadowedReadOnlyBar if shadowed else LEXT21ReadOnlyBaseBar)
-            self._t21_copy_btn.Show(not shadowed and page is not None and hasattr(page, "copy_t21"))
+            text, can_copy = self._t21_read_only_reason()
+            self._t21_read_only_lbl.SetLabel(text)
+            self._t21_copy_btn.Show(can_copy)
             bar.Layout()
         if bar.IsShown() != read_only:
             bar.Show(read_only)
             bar.GetParent().Layout()
+
+    def _t21_read_only_reason(self):
+        """(why this read-only T21 cannot change, whether an editable copy can be made of it)."""
+        page = self._own_page()
+        if getattr(page, "is_shadowed_copy", False):
+            return LEXT21ShadowedReadOnlyBar, False
+        return LEXT21ReadOnlyBaseBar, page is not None and hasattr(page, "copy_t21")
 
     def _t21_edit_blocked(self, quiet=False):
         """True when a lot object edit must not happen, because the T21 is read-only. Unless *quiet*, the
