@@ -384,9 +384,11 @@ class CopyT21Dlg(wx.Dialog):
     def __init__(self, parent, *, name: str, src_path: str, src_protected: bool, plugins_dir: str,
                  stem_of: Callable[[str], str], suggested_iid: int, iid_in_use: Callable[[int], bool],
                  is_protected: Callable[[str], bool], modes=(COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE),
-                 load_key: Optional[Callable[[str], Optional[tuple]]] = None, winner_path: str = ""):
+                 load_key: Optional[Callable[[str], Optional[tuple]]] = None, winner_path: str = "",
+                 src_iid: Optional[int] = None):
         """*load_key* gives the load order of a file, or None if the app does not load it.
-        *winner_path* is the file that gives the T21 with the source ID now."""
+        *winner_path* is the file that gives the T21 with the source ID now. *src_iid* is the ID of the source,
+        which a copy with the same ID keeps."""
         title = LEXT21NewTitle if COPY_NEW in modes else LEXT21CopyTitle % name
         super().__init__(parent, wx.ID_ANY, title, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self._src_path = src_path
@@ -398,6 +400,9 @@ class CopyT21Dlg(wx.Dialog):
         self._load_key = load_key
         self._winner_path = winner_path
         self._modes = list(modes)
+        self._src_iid = src_iid
+        # The new ID that the user typed, kept while a mode with the same ID shows the ID of the source.
+        self._new_iid_text = "0x%08X" % suggested_iid
         self._path_edited = False
         self.mode = self._modes[0]
         self.path = ""
@@ -457,9 +462,16 @@ class CopyT21Dlg(wx.Dialog):
         UITheme.apply_app_icon(self)
 
     def _set_mode(self, mode: str) -> None:
+        if self.iid_ctrl.IsEnabled():
+            self._new_iid_text = self.iid_ctrl.GetValue()
         self.mode = mode
         self._radios[mode].SetValue(True)
-        self.iid_ctrl.Enable(mode in NEW_ID_MODES)
+        new_id = mode in NEW_ID_MODES
+        if new_id or self._src_iid is None:
+            self.iid_ctrl.SetValue(self._new_iid_text)
+        else:
+            self.iid_ctrl.SetValue("0x%08X" % self._src_iid)
+        self.iid_ctrl.Enable(new_id)
         self._set_default_path()
 
     def _typed_name(self) -> str:

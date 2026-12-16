@@ -701,6 +701,7 @@ def _ask_t21_copy(parent, virtual_dat, plugins_dir, *, name, src_path, gid, mode
         modes=modes,
         load_key=(lambda path: load_order_key(path, scan_jobs)) if scan_jobs else None,
         winner_path=winner.fileName if winner is not None else '',
+        src_iid=tgi[2] if tgi is not None else None,
     )
     try:
         if dlg.ShowModal() != wx.ID_OK:

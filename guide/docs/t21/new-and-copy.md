@@ -49,7 +49,8 @@ Open the **Copy T21** dialog in one of these ways:
 
 1. Select the kind of copy. The help text below each option tells what the game does.
 2. Check **Save in:**. SC4PIM-X suggests a file for each kind of copy.
-3. For a copy with a new ID, check the **Instance ID:**.
+3. For a copy with a new ID, check the **Instance ID:**. A copy with the same ID shows the ID of the
+   original, and you cannot change it.
 4. Click **OK**. SC4PIM-X writes the copy to the file at once and opens it.
 
 The label below **Save in:** shows `A new file is made.` or `The file exists. The T21 is added to

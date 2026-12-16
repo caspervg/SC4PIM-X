@@ -186,6 +186,23 @@ def test_the_default_file_of_a_new_t21_follows_its_name():
         dlg.Destroy()
 
 
+def test_the_instance_id_of_a_copy_with_the_same_id_is_the_id_of_the_source():
+    from sc4pimx.T21ManagerDlg import COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT
+
+    dlg = _copy_dialog((COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE), src_iid=0x6ABECEDA)
+    try:
+        assert dlg.iid_ctrl.GetValue() == "0x6ABECEDA" and not dlg.iid_ctrl.IsEnabled()
+        dlg._set_mode(COPY_VARIANT)
+        assert dlg.iid_ctrl.GetValue() == "0x00000007" and dlg.iid_ctrl.IsEnabled()
+        dlg.iid_ctrl.SetValue("0x00000123")
+        dlg._set_mode(COPY_REMOVE)
+        assert dlg.iid_ctrl.GetValue() == "0x6ABECEDA"
+        dlg._set_mode(COPY_VARIANT)
+        assert dlg.iid_ctrl.GetValue() == "0x00000123"  # the typed ID stays
+    finally:
+        dlg.Destroy()
+
+
 def test_a_copy_goes_only_in_a_file_that_the_game_loads():
     from sc4pimx.T21ManagerDlg import COPY_NEW, copy_path_problem
 
