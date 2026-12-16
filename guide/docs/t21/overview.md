@@ -63,16 +63,17 @@ thousands of T21s of the NAM. [T21 Properties](./t21-properties) shows all the r
 | Column | Content |
 |---|---|
 | **Name** | Exemplar Name (`0x00000020`) |
-| **Tile ID** | The first network tile ID of the T21 |
+| **Tile ID** | The first network tile ID of the T21. `(+2)` after it means that the T21 has 2 more tile IDs. |
 | **Zones** | The zones next to the tile. `All` means all 16 zone values. |
 | **Wealth** | The wealth next to the tile. `All` means none, `$`, `$$` and `$$$`. |
-| **File** | The package that holds the T21 |
+| **Status** | Where the T21 comes from. See the status table below. |
+| **File** | The name of the package that holds the T21. The filter text field also finds the folders of the package. |
 
 The zone codes are `None`, `R-L`, `R-M`, `R-H` (residential low, medium, high density), `C-L`,
 `C-M`, `C-H` (commercial), `Ag` (agriculture), `I-M`, `I-H` (industry medium and high density),
 `Military`, `Airport`, `Seaport`, `Spaceport`, `Landfill` and `Plopped` (plopped buildings).
 
-Each T21 has a status that tells where it comes from. The **Status** column of
+Each T21 has a status that tells where it comes from. The **Status** column of the list and of
 [T21s per Tile](./tiles-and-picks) shows it, and the filter text field of the list finds it. The
 status has one of these values:
 
@@ -108,7 +109,8 @@ with the number of T21s for each value.
 
 A T21 stays in the list when **one or more** of its values is selected. For example, select
 only `Ag` in the **Zones** column to see every T21 that can appear next to farms. A T21 with
-`All` zones stays in the list, because `Ag` is one of its zones.
+`All` zones stays in the list, because `Ag` is one of its zones. In the same way, the
+**Tile ID** filter lists each tile ID of a T21 with more tile IDs.
 
 A filtered column header shows ` *` after its name. Filters of more columns apply together.
 The filters reset when you open another category. A column with more than 60 different values,

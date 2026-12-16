@@ -2916,9 +2916,14 @@ class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthM
             if key == 'name':
                 return data.name or ''
             if key == 'file':
+                # A T21 row shows the file name; the filter text still finds the folders.
+                if isinstance(data, T21Desc):
+                    return os.path.basename(data.fileName or '')
                 return data.fileName or ''
             if key == 'tile_id':
                 return format_tile_ids(getattr(data, 'tile_ids', ()))
+            if key == 'status':
+                return status_label(data) if isinstance(data, T21Desc) else ''
             if key in T21_RULE_COLUMNS:
                 return t21_column_text(data, key) if isinstance(data, T21Desc) else ''
             if key == 'tgi':
@@ -7634,6 +7639,7 @@ class MainFrame(wx.Frame):
                 ('tile_id', LEXT21ColTileId, 110),
                 ('zones', LEXT21ColZones, 160),
                 ('wealth', LEXT21ColWealth, 95),
+                ('status', LEXT21ColStatus, 125),
                 ('file', itemColumFilename, int(self._mw_settings['ColFile'])),
             )
             keys = [key for key, _label, _width in layout]

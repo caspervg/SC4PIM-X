@@ -58,7 +58,30 @@ def test_a_filtered_column_has_a_mark_in_its_header(frame):
     texts = [lc.GetColumn(col).GetText() for col in range(lc.GetColumnCount())]
     assert texts == [translation.itemColumName, translation.LEXT21ColTileId,
                      translation.LEXT21ColZones + LEXColumnFilterMark, translation.LEXT21ColWealth,
-                     translation.itemColumFilename]
+                     translation.LEXT21ColStatus, translation.itemColumFilename]
+
+
+def test_t21_rows_show_status_and_file_name_and_filter_by_each_tile_id(frame):
+    from sc4pimx.T21ListColumns import column_token_sort_key
+
+    two_tiles = _desc(tile_ids=(0x5004B00, 0x5004B10), is_override=True)
+    two_tiles.entry = SimpleNamespace(fileName='/plugins/NAM/z_overrides.dat')
+    one_tile = _desc()
+    one_tile.entry = SimpleNamespace(fileName='/plugins/one.dat')
+    frame.FillItemsList(_t21_category(two_tiles, one_tile))
+    lc = frame.listItems
+    cols = {key: col for col, key in enumerate(lc.columns)}
+    assert lc.OnGetItemText(0, cols['file']) == 'z_overrides.dat'
+    assert lc.OnGetItemText(0, cols['status']) == translation.LEXT21BadgeOverride
+    assert lc.OnGetItemText(0, cols['tile_id']) == '0x05004B00 (+1)'
+    assert 'nam' in lc._haystack(two_tiles)  # the filter text still finds the folders
+
+    lc.column_filters = {'tile_id': {'0x05004B10'}}
+    lc._refilter()
+    assert lc.list_datas == [two_tiles]
+
+    base, override = (translation.LEXT21BadgeBase, translation.LEXT21BadgeOverride)
+    assert sorted([override, base], key=lambda t: column_token_sort_key('status', t)) == [base, override]
 
 
 def test_t21_list_does_not_fill_the_last_column(frame):
@@ -103,7 +126,7 @@ def _width_list(columns, widths, fill_last_column):
 def test_column_widths_are_saved_by_column_key():
     from sc4pimx.SC4PIMApp import list_width_settings
 
-    t21 = _width_list(['name', 'tile_id', 'zones', 'wealth', 'file'], [300, 110, 160, 95, 222], False)
+    t21 = _width_list(['name', 'tile_id', 'zones', 'wealth', 'status', 'file'], [300, 110, 160, 95, 125, 222], False)
     assert list_width_settings(t21) == {'ColName': 300, 'ColFile': 222}
     normal = _width_list(['name', 'tgi', 'file', 'date'], [250, 190, 180, 400], True)
     assert list_width_settings(normal) == {'ColName': 250, 'ColTGI': 190, 'ColFile': 180}

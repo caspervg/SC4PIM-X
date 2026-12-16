@@ -1,13 +1,26 @@
 """The T21 columns of the resource list, the column filters in the list header, and the T21 scope filter."""
 
+from types import SimpleNamespace
+
 import wx
 
-from .SC4T21Data import ALL_WEALTHS, T21Desc, t21_problems
-from .SC4T21Labels import rule_text, wealth_label, zone_code
+from .SC4T21Data import (
+    ALL_WEALTHS,
+    STATUS_BASE,
+    STATUS_BASE_OVERRIDDEN,
+    STATUS_OVERRIDE,
+    STATUS_PLUGIN,
+    STATUS_SHADOWED,
+    T21Desc,
+    t21_problems,
+)
+from .SC4T21Labels import rule_text, status_label, wealth_label, zone_code
 from .translation import *  # noqa: F401,F403
 
 # The rule columns of the T21 layout. Few columns, so that the list scrolls fast with NAM.
 T21_RULE_COLUMNS = ('zones', 'wealth')
+# The order of the statuses in the Status column filter, as in the user guide.
+STATUS_ORDER = (STATUS_BASE, STATUS_BASE_OVERRIDDEN, STATUS_PLUGIN, STATUS_OVERRIDE, STATUS_SHADOWED)
 # Above this many values, a column filter list is too long to use. The search box is better there.
 COLUMN_FILTER_MAX_VALUES = 60
 
@@ -18,6 +31,8 @@ def t21_column_tokens(desc, key):
         return {zone_code(z) for z in desc.zones}
     if key == 'wealth':
         return {wealth_label(w) for w in desc.wealths}
+    if key == 'tile_id':
+        return {'0x%08X' % tid for tid in desc.tile_ids}
     return {t21_column_text(desc, key)}
 
 
@@ -30,6 +45,10 @@ def column_token_sort_key(key, token):
         return (0, LEXT21ZoneCodes.index(token), '')
     if key == 'wealth':
         names = [wealth_label(w) for w in ALL_WEALTHS]
+        if token in names:
+            return (0, names.index(token), '')
+    if key == 'status':
+        names = [status_label(SimpleNamespace(status=st)) for st in STATUS_ORDER]
         if token in names:
             return (0, names.index(token), '')
     return (1, 0, token.casefold())
@@ -86,7 +105,7 @@ class ColumnFilterMixin:
     column_labels and scope_filter, and has _column_value and _refilter."""
 
     def _column_tokens(self, data, key):
-        if key in T21_RULE_COLUMNS and isinstance(data, T21Desc):
+        if key in T21_RULE_COLUMNS + ('tile_id',) and isinstance(data, T21Desc):
             return t21_column_tokens(data, key)
         return {self._column_value(data, key)}
 
