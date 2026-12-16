@@ -326,6 +326,10 @@ class _FlippedT21Editor:
     MoveByAmount = _LE.MoveByAmount
     Rotate = _LE.Rotate
     PlaceAsset = _LE.PlaceAsset
+    _begin_edit = _LE._begin_edit
+    _start_drag_edit = _LE._start_drag_edit
+    _t21_edit_blocked = _LE._t21_edit_blocked
+    _drag_undo_pending = _drag_blocked = False
 
     def __init__(self, row):
         from types import SimpleNamespace
@@ -349,6 +353,7 @@ class _FlippedT21Editor:
                      "_push_undo"):
             setattr(self, name, lambda: None)
         self.PreCacheObject = lambda values: None
+        self._t21_cfg, self._t21_is_read_only = object(), lambda: False
 
     def _exemplar_lot_size(self):
         return 1, 1

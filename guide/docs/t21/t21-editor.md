@@ -43,10 +43,16 @@ The editor shows the props in the frame of the tile under preview. When you move
 rotation 1 or on a flipped tile, the editor converts the position back to the T21 frame. The
 game then shows the prop at the same place in every rotation and flip of the tile.
 
-Click the **Save** button (floppy disk) on the toolbar to save the T21 to its file. A T21 in a
-base-game file, for example `SimCity_1.dat`, is read-only. Use **Copy T21…** to make a plugin copy
-first. See [New, Copy, Override and Remove](./new-and-copy). A **Shadowed** T21 is also read-only.
-It opens in its own tab, apart from the T21 that replaces it.
+Click the **Save** button (floppy disk) on the toolbar to save the T21 to its file.
+
+A T21 in a base-game file, for example `SimCity_1.dat`, is read-only. A yellow line above the T21
+toolbar then tells you so, and the editor does not move, add or remove its props. Click
+**Make an Editable Copy…** on that line to copy the T21 to your Plugins folder. Select
+**Change it** or **Add a new T21** (see [New, Copy, Override and Remove](./new-and-copy)). The
+editor then shows the copy, in the same neighbourhood, and you can edit it.
+
+A **Shadowed** T21 is also read-only. It opens in its own tab, apart from the T21 that replaces
+it. Edit the T21 that replaces it instead.
 
 ## T21 Toolbar
 

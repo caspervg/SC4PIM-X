@@ -130,10 +130,13 @@ def test_the_t21_editor_does_not_change_a_tab_that_shows_another_item(monkeypatc
     assert titles == {} and refreshed == []
 
 
-def test_the_editor_does_not_save_a_tab_that_shows_another_item():
+def test_the_editor_does_not_save_a_tab_that_shows_another_item(monkeypatch):
+    import wx
+
     from sc4pimx.SC4LotPreview import LotEditorWin
 
-    saved = []
+    saved, shown = [], []
+    monkeypatch.setattr(wx, "MessageBox", lambda *a, **k: shown.append(a[0]))
     ed = SimpleNamespace(exemplar=object(),
                          descPage=SimpleNamespace(exemplar=object(), OnSaveTab=saved.append))
     ed._own_page = lambda: LotEditorWin._own_page(ed)
@@ -141,6 +144,7 @@ def test_the_editor_does_not_save_a_tab_that_shows_another_item():
     LotEditorWin.OnSaveLot(ed, None)
 
     assert saved == []
+    assert len(shown) == 1  # the user learns that nothing was saved
 
 
 def _tabs(*descs, shadowed_tabs=()):
@@ -407,7 +411,7 @@ def _bar_editor(cfg, sim=False):
         _t21_side_ctrls=[], _t21_origin_spins=[], _t21_piece_choice=w(), _t21_ring_btn=w(), _t21_pick_btn=w(),
         _t21_pattern_panel=w(), _t21_sim_lbl=w(), t21Panel=w(),
     )
-    for name in ("_t21_tid", "_t21_variations"):
+    for name in ("_t21_tid", "_t21_variations", "_sync_t21_read_only_bar"):
         setattr(ed, name, getattr(LotEditorWin, name).__get__(ed))
     LotEditorWin._sync_t21_bar(ed)
     return ed
@@ -518,6 +522,7 @@ def test_editor_switches_to_a_neighbour_in_place(monkeypatch):
                              _own_page=lambda: page, _t21_neighbourhood=lambda c: ("hood", c.dx),
                              SetTitle=calls.append, Display=lambda ex, vdat: calls.append(ex),
                              t21_adopt_neighbourhood=calls.append)
+    editor._t21_show_desc = LotEditorWin._t21_show_desc.__get__(editor)
     cell = SimpleNamespace(live=False, pick=b, dx=1, dz=0, tile=0x5D540000, rotation=1, flipped=False)
 
     monkeypatch.setattr(wx, "MessageBox", lambda *a, **k: wx.CANCEL)
@@ -532,3 +537,81 @@ def test_editor_switches_to_a_neighbour_in_place(monkeypatch):
     assert nb.descriptors == [b] and b.exemplar in calls
     assert calls[-1] == ("hood", 1)  # the same world, seen from the neighbour
     assert page.lotEditorWin is editor  # the tab keeps this editor
+
+
+def _read_only_editor(read_only, shadowed=False):
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4T21Data import new_t21_config
+
+    page = SimpleNamespace(is_shadowed_copy=shadowed, copy_t21=lambda *a, **k: None)
+    ed = SimpleNamespace(is_t21=True, _t21_cfg=new_t21_config((0x4B00,), "T21"), _own_page=lambda: page,
+                         _t21_is_read_only=lambda: read_only, t21ReadOnlyBar=_ShownWidget(),
+                         _t21_read_only_lbl=_Widget(), _t21_copy_btn=_Widget())
+    ed._t21_edit_blocked = LotEditorWin._t21_edit_blocked.__get__(ed)
+    return ed
+
+
+class _ShownWidget(_Widget):
+    """A widget that keeps its shown state, as the read-only line asks for it."""
+
+    def __init__(self):
+        super().__init__()
+        self.shown = False
+        self.parent = _Widget()
+
+    def IsShown(self):
+        return self.shown
+
+    def Show(self, show=True):
+        self.shown = show
+
+    def GetParent(self):
+        return self.parent
+
+
+def test_a_read_only_t21_blocks_lot_object_edits(monkeypatch):
+    import wx
+
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    monkeypatch.setattr(wx, "Bell", lambda: None)
+    undo = []
+    for read_only in (False, True):
+        ed = _read_only_editor(read_only)
+        ed._push_undo = lambda: undo.append(read_only)
+        assert LotEditorWin._begin_edit(ed) is (not read_only)
+    assert undo == [False]  # the read-only T21 records no undo step and does not change
+
+
+def test_a_drag_on_a_read_only_t21_asks_once(monkeypatch):
+    import wx
+
+    from sc4pimx.SC4LotPreview import LotEditorWin
+
+    bells = []
+    monkeypatch.setattr(wx, "Bell", lambda: bells.append(1))
+    ed = _read_only_editor(True)
+    ed._push_undo, ed._drag_undo_pending, ed._drag_blocked = (lambda: None), False, False
+    ed._begin_edit = LotEditorWin._begin_edit.__get__(ed)
+    moves = [LotEditorWin._start_drag_edit(ed) for _ in range(5)]
+    assert moves == [False] * 5 and bells == [1]
+
+
+def test_the_read_only_line_shows_why_and_offers_a_copy_for_a_base_game_t21():
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.translation import LEXT21ReadOnlyBaseBar, LEXT21ShadowedReadOnlyBar
+
+    ed = _read_only_editor(True)
+    LotEditorWin._sync_t21_read_only_bar(ed)
+    assert ed.t21ReadOnlyBar.shown
+    assert ed._t21_read_only_lbl.calls["SetLabel"] == (LEXT21ReadOnlyBaseBar,)
+    assert ed._t21_copy_btn.calls["Show"] == (True,)
+
+    ed = _read_only_editor(True, shadowed=True)
+    LotEditorWin._sync_t21_read_only_bar(ed)
+    assert ed._t21_read_only_lbl.calls["SetLabel"] == (LEXT21ShadowedReadOnlyBar,)
+    assert ed._t21_copy_btn.calls["Show"] == (False,)  # a copy of a shadowed T21 is not what the game uses
+
+    ed = _read_only_editor(False)
+    LotEditorWin._sync_t21_read_only_bar(ed)
+    assert not ed.t21ReadOnlyBar.shown

@@ -19,6 +19,7 @@ from OpenGL.GL import (
     glPolygonOffset,
 )
 
+from . import UITheme
 from .ATCReader import ATC
 from .LotTextures import zoom_images
 from .NetworkTileResolver import RAIL_TILE_EXEMPLAR_GROUP
@@ -76,6 +77,10 @@ PANEL_GAP = 6
 GROUP_GAP = 14
 # Pattern sizes are 1 to 4, so every pattern repeats within 12 cells.
 PATTERN_REPEAT = 12
+
+# Background of the read-only line: light yellow, or dark yellow in the dark theme.
+READ_ONLY_BAR_LIGHT = (255, 243, 205)
+READ_ONLY_BAR_DARK = (84, 70, 24)
 
 # Colours (RGBA) of the 2D view.
 ZONE_ALPHA = 0.35
@@ -293,6 +298,58 @@ class T21EditorMixin:
 
         bar.SetSizer(sizer)
         return bar
+
+    def _build_t21_read_only_bar(self, parent):
+        """The line above the T21 toolbar that tells why the T21 is read-only, with the action that makes a copy."""
+        bar = wx.Panel(parent)
+        bar.SetBackgroundColour(UITheme.select(READ_ONLY_BAR_LIGHT, READ_ONLY_BAR_DARK))
+        sizer = wx.BoxSizer(wx.HORIZONTAL)
+        self._t21_read_only_lbl = wx.StaticText(bar, label="")
+        sizer.Add(self._t21_read_only_lbl, 1, wx.ALIGN_CENTER_VERTICAL | wx.LEFT | wx.RIGHT, PANEL_GAP)
+        self._t21_copy_btn = wx.Button(bar, label=LEXT21MakeCopy, size=(-1, BUTTON_HEIGHT))
+        self._t21_copy_btn.SetToolTip(LEXT21MakeCopyTip)
+        self._t21_copy_btn.Bind(wx.EVT_BUTTON, self._on_t21_make_copy)
+        sizer.Add(self._t21_copy_btn, 0, wx.ALL, SMALL_GAP)
+        bar.SetSizer(sizer)
+        return bar
+
+    def _sync_t21_read_only_bar(self):
+        """Show the read-only line for a base-game or a shadowed T21, and hide it for the others."""
+        bar = getattr(self, "t21ReadOnlyBar", None)
+        if bar is None:
+            return
+        page = self._own_page()
+        shadowed = bool(getattr(page, "is_shadowed_copy", False))
+        read_only = self.is_t21 and self._t21_cfg is not None and self._t21_is_read_only()
+        if read_only:
+            self._t21_read_only_lbl.SetLabel(LEXT21ShadowedReadOnlyBar if shadowed else LEXT21ReadOnlyBaseBar)
+            self._t21_copy_btn.Show(not shadowed and page is not None and hasattr(page, "copy_t21"))
+            bar.Layout()
+        if bar.IsShown() != read_only:
+            bar.Show(read_only)
+            bar.GetParent().Layout()
+
+    def _t21_edit_blocked(self, quiet=False):
+        """True when a lot object edit must not happen, because the T21 is read-only. Unless *quiet*, the
+        computer beeps: the read-only line tells why."""
+        if not (getattr(self, "is_t21", False) and getattr(self, "_t21_cfg", None) is not None
+                and self._t21_is_read_only()):
+            return False
+        if not quiet:
+            wx.Bell()
+        return True
+
+    def _on_t21_make_copy(self, _evt):
+        """Copy the read-only T21 to a plugin file and edit the copy in this editor, in the same neighbourhood."""
+        from .T21ManagerDlg import COPY_OVERRIDE, COPY_VARIANT
+
+        page = self._own_page()
+        if page is None or not hasattr(page, "copy_t21"):
+            return
+        hood = self._t21_neighbourhood_here() if self._t21_sim else None
+        desc = page.copy_t21(page.descriptor, modes=(COPY_OVERRIDE, COPY_VARIANT), open_tab=False)
+        if desc is not None:
+            self._t21_show_desc(page, desc, hood)
 
     def _build_t21_panel(self, parent):
         """Side panel of the T21 editor: the neighbouring tiles and the placement pattern."""
@@ -732,6 +789,7 @@ class T21EditorMixin:
         self._t21_pattern_panel.Enable(not read_only)
         self._t21_sim_lbl.SetLabel(self._t21_sim_text)
         self._t21_sim_lbl.SetToolTip(self._t21_sim_text)
+        self._sync_t21_read_only_bar()
         self.t21Panel.Layout()
 
     def _on_t21_rot_select(self, rot):
@@ -968,6 +1026,11 @@ class T21EditorMixin:
                 desc = page.copy_t21(desc, modes=(COPY_OVERRIDE,), open_tab=False)
         if desc is None:
             return
+        self._t21_show_desc(page, desc, hood)
+
+    def _t21_show_desc(self, page, desc, hood=None):
+        """Show *desc* in the tab *page* of this editor and in this editor, in the world *hood* if it is given."""
+        nb = page.parent
         # ReplaceCurrentPage works on the current tab, and Change() closes the editor of the tab. Keep this one.
         nb.currentPage = nb.FindPage(page)
         nb.ChangeSelection(nb.currentPage)
@@ -978,7 +1041,8 @@ class T21EditorMixin:
         page.bSave.Enable(False)
         self.SetTitle(LEXT21EditorTitle + " - " + desc.name)
         self.Display(desc.exemplar, self.virtualDAT)
-        self.t21_adopt_neighbourhood(hood)
+        if hood is not None:
+            self.t21_adopt_neighbourhood(hood)
 
     def _t21_neighbourhood(self, cell):
         """The world on view, seen from its neighbouring *cell*."""
@@ -989,6 +1053,14 @@ class T21EditorMixin:
             origin=[(o + d) % PATTERN_REPEAT for o, d in zip(self._t21_sim_origin, (cell.dx, cell.dz))],
             base=base._replace(offset=(base.offset[0] + cell.dx, base.offset[1] + cell.dz)),
             tile=cell.tile, rotation=cell.rotation, flipped=cell.flipped,
+        )
+
+    def _t21_neighbourhood_here(self):
+        """The world on view, seen from the edited tile: to show another T21 on this tile in the same world."""
+        return Neighbourhood(
+            layout=self._t21_sim_layout, piece=self._t21_sim_piece, sides=list(self._t21_sim_sides),
+            seed=self._t21_sim_seed, origin=list(self._t21_sim_origin), base=self._t21_world_base(),
+            tile=self._t21_tid(), rotation=self._t21_tile_rot, flipped=self._t21_tile_flip,
         )
 
     def t21_adopt_neighbourhood(self, hood):

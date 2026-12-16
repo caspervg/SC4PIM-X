@@ -836,6 +836,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         self._undo_stack = []
         self._redo_stack = []
         self._drag_undo_pending = False
+        self._drag_blocked = False
         self._sc4path_cache = {}
         # Per-frame render caches; see _temporal_state_for_exemplar and
         # _lot_lighting_state. Cleared on lot reload (PreCache) and whenever
@@ -1125,6 +1126,9 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         command_bar.SetSizer(command_outer)
         root.Add(command_bar, 0, wx.EXPAND)
 
+        self.t21ReadOnlyBar = self._build_t21_read_only_bar(panel)
+        self.t21ReadOnlyBar.Hide()
+        root.Add(self.t21ReadOnlyBar, 0, wx.EXPAND)
         self.t21Bar = self._build_t21_bar(panel)
         self.t21Bar.Hide()
         root.Add(self.t21Bar, 0, wx.EXPAND)
@@ -2526,7 +2530,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 break
         if target is None or target[0] not in (0, 1, 4):
             return
-        self._push_undo()
+        if not self._begin_edit():
+            return
         # The fields show the row as it is on screen.
         shown = self._shown_row(target)
         dx = px - ToCoord(shown[3])
@@ -2569,7 +2574,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         steps = ((values[2] & 15) - rotation) % 4
         if steps == 0:
             return
-        self._push_undo()
+        if not self._begin_edit():
+            return
         for _ in range(steps):
             self.Rotate([3, 0, 1, 2], RotCW)
         self.UpdatePIM()
@@ -2586,7 +2592,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 targets.append(values)
         if not targets:
             return
-        self._push_undo()
+        if not self._begin_edit():
+            return
         for values in targets:
             ensure_transit_values(values)
             values[2] = (int(values[2]) & ~0xF) | (int(settings["rotation"]) & 0xF)
@@ -2619,7 +2626,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         lastIDProp += 1
         if lastIDProp >= 2297286144:
             return
-        self._push_undo()
+        if not self._begin_edit():
+            return
         values = make_transit_values(currentID, tile_x, tile_y, self.transitDefaults)
         self.PreCacheObject(values[:])
         self.exemplar.AddTextProp(CreateAProp(self.virtualDAT.properties[lastIDProp], values[:]))
@@ -2653,7 +2661,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         lastIDProp += 1
         if lastIDProp >= 2297286144:
             return
-        self._push_undo()
+        if not self._begin_edit():
+            return
         minx = tile_x * 16
         miny = tile_y * 16
         cx = minx + 8
@@ -2811,7 +2820,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         v = self._shown_row([vType, 0, flag, posX, 0, posY, xmin, ymin, xmax, ymax, 0, currentID, v12])
         if LotObjectExceedsBounds(v, *self._exemplar_lot_size(), self.is_t21):
             return
-        self._push_undo()
+        if not self._begin_edit():
+            return
         # Cache first: an asset that fails to load must not be left in the lot.
         self.PreCacheObject(v[:])
         self.exemplar.AddTextProp(CreateAProp(self.virtualDAT.properties[lastIDProp], v[:]))
@@ -3321,8 +3331,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             self._plop_orientation = [3, 0, 1, 2][self._plop_orientation & 3]
             self._update_plop_status()
             return
-        if self.selected:
-            self._push_undo()
+        if self.selected and not self._begin_edit():
+            return
         if hasattr(event, "ShiftDown") and event.ShiftDown():
             if self.modeEdit in [MODE_EDIT_PROP, MODE_EDIT_FLORA]:
                 self.GroupRotate([3, 0, 1, 2], RotCCW)
@@ -3345,8 +3355,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             self._plop_orientation = [1, 2, 3, 0][self._plop_orientation & 3]
             self._update_plop_status()
             return
-        if self.selected:
-            self._push_undo()
+        if self.selected and not self._begin_edit():
+            return
         if hasattr(event, "ShiftDown") and event.ShiftDown():
             if self.modeEdit in [MODE_EDIT_PROP, MODE_EDIT_FLORA]:
                 self.GroupRotate([1, 2, 3, 0], RotCW)
@@ -3363,8 +3373,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             self._update_plop_status()
             return
         if self.modeEdit == MODE_EDIT_BASETEX or self.modeEdit == MODE_EDIT_OVERTEX:
-            if self.selected:
-                self._push_undo()
+            if self.selected and not self._begin_edit():
+                return
             for id, q in zip(self.selected, self.quadSelected):
                 for lcp in range(2297284864, 2297286144):
                     values = self.exemplar.GetProp(lcp)
@@ -3407,6 +3417,20 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 break
             snapshot.append(values[:])
         return snapshot
+
+    def _begin_edit(self, quiet=False):
+        """Record the pre-edit state and return True, or return False when the edit must not happen."""
+        if self._t21_edit_blocked(quiet):
+            return False
+        self._push_undo()
+        return True
+
+    def _start_drag_edit(self):
+        """_begin_edit for each motion of a drag: one undo step and at most one warning for the whole drag."""
+        if not self._drag_undo_pending:
+            self._drag_undo_pending = True
+            self._drag_blocked = not self._begin_edit()
+        return not self._drag_blocked
 
     def _push_undo(self):
         """Record the pre-edit state. Call this before a mutating operation."""
@@ -3498,7 +3522,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
     def OnDelete(self, event):
         if self.modeEdit == MODE_EDIT_BUILDING:
             return
-        self._push_undo()
+        if not self._begin_edit():
+            return
         prop2Remove = []
         for id, q in zip(self.selected, self.quadSelected):
             for lcp in range(2297284864, 2297286144):
@@ -3572,7 +3597,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             return
         if self.newIds != []:
             return
-        self._push_undo()
+        if not self._begin_edit():
+            return
         currentID = 0
         selection = {}
         lastIDProp = 2297284864
@@ -3643,7 +3669,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         return (xMin, yMin, xMax, yMax)
 
     def Align(self, ids, val, anchor_avg=False):
-        self._push_undo()
+        if not self._begin_edit():
+            return
         for id, q in zip(self.selected, self.quadSelected):
             for lcp in range(2297284864, 2297286144):
                 values = self.exemplar.GetProp(lcp)
@@ -5059,6 +5086,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         if hasattr(self, "t21Bar"):
             self.t21Bar.Show(self.is_t21)
             self.t21Panel.Show(self.is_t21)
+            if not self.is_t21:
+                self.t21ReadOnlyBar.Hide()
             self.inspector.Layout()
         if self.is_t21 and self.modeEdit in lot_only_modes:
             self.modeEdit = MODE_EDIT_PROP
@@ -7054,8 +7083,8 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
     def OnKeyMove(self, evt):
         if self.modeEdit not in [MODE_EDIT_PROP, MODE_EDIT_FLORA, MODE_EDIT_BUILDING]:
             return
-        if self.selected:
-            self._push_undo()
+        if self.selected and not self._begin_edit():
+            return
         dx = 0
         dy = 0
         dz = 0
@@ -7417,14 +7446,9 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                 dTileY = tileY - self._texDragTile[1]
                 if dTileX or dTileY:
                     self._texDragTile = (tileX, tileY)
-                    if not self._drag_undo_pending:
-                        self._push_undo()
-                        self._drag_undo_pending = True
-                    self.MoveByAmount(dTileX * 16.0, dTileY * 16.0, 0)
-            else:
-                if not self._drag_undo_pending:
-                    self._push_undo()
-                    self._drag_undo_pending = True
+                    if self._start_drag_edit():
+                        self.MoveByAmount(dTileX * 16.0, dTileY * 16.0, 0)
+            elif self._start_drag_edit():
                 self.MoveByAmount(dx, dy, 0)
         self._request_draw()
 
@@ -7432,6 +7456,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         self.glCanvas2D.on_mouse_down(evt)
         self._texDragTile = None
         self._drag_undo_pending = False
+        self._drag_blocked = False
         Xclic, Yclick = self.glCanvas2D.mouseX, self.glCanvas2D.mouseY
         self.SetMatForUnproj()
         px, py, pz = self.UnProject(Xclic, Yclick)
@@ -7501,6 +7526,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
     def OnMouseUp(self, evt):
         self.newIds = []
         self._drag_undo_pending = False
+        self._drag_blocked = False
         self._invalidate_pane_cache()
         self.glCanvas2D.on_mouse_up(evt)
         if self.dragSelect:
@@ -7515,7 +7541,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
                     self.selected.append(id)
             self.UpdateSelectionInspector()
 
-        elif self.modeEdit in [MODE_EDIT_BUILDING, MODE_EDIT_FLORA, MODE_EDIT_PROP]:
+        elif self.modeEdit in [MODE_EDIT_BUILDING, MODE_EDIT_FLORA, MODE_EDIT_PROP] and not self._t21_edit_blocked(True):
             for id, q in zip(self.selected, self.quadSelected):
                 for lcp in range(2297284864, 2297286144):
                     values = self.exemplar.GetProp(lcp)
@@ -7594,6 +7620,7 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
         page = self._own_page()
         if page is None:
             logger.warning("The tab of this editor shows another item; nothing saved")
+            wx.MessageBox(LEXEditorTabGoneMsg, LEXEditorTabGoneTitle, wx.OK | wx.ICON_WARNING, self)
             return
         page.OnSaveTab(None)
 
