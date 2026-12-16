@@ -24,8 +24,9 @@ Do one of these steps:
 
 The editor opens in its own window. The title bar shows **T21 Editor –** and the T21 name.
 
-The line above the toolbar shows the T21 name, the tile ID under preview, the rotation and flip
-of the preview, and the size of the pattern.
+The line above the toolbar shows the T21 name, its status (for example **Base** or **Override**,
+see [The T21 List](./overview#the-t21-list)) and its file. The T21 toolbar below it shows the tile
+under preview, its rotation and its flip.
 
 ## Edit the Props
 
@@ -99,7 +100,7 @@ edited tile, with the zones next to them and the T21 that the game picks on each
 | **Origin:** | The city cell (x, z) of the edited tile. The pattern repeats every 1 to 4 cells, so the origin selects which pattern cell the tile is on. |
 | **Reroll** | Picks again on each tile. The game picks at random among the T21s that match a tile. |
 
-The line below **Origin** shows the result for the edited tile:
+The lines below **Origin** show the result for the edited tile:
 
 - the zone, the wealth and the texture variation of the tile,
 - `this T21: 1 of n` when the game can pick this T21 here, or `this T21 not placed:` and the

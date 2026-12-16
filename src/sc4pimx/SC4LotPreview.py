@@ -131,7 +131,6 @@ from .SC4T21Data import (
     FLIP_FLIPPED_ONLY,
     T21_RULE_PROPS,
     allowed_rotations,
-    t21_display_name,
     t21_problems,
 )
 from .SC4T21Editor import T21EditorMixin
@@ -1797,12 +1796,12 @@ class LotEditorWin(T21EditorMixin, wx.Frame):
             self.lotContextLabel.SetLabel(LEXNoLotLoaded)
             return
         if self.is_t21 and self._t21_cfg is not None:
-            name = t21_display_name(self.exemplar, self.exemplar.entry)
-            tid = self._t21_tid()
-            self.lotContextLabel.SetLabel(LEXT21ContextLabel % (
-                name, tid, self._t21_tile_rot, LEXT21ContextFlip[bool(self._t21_tile_flip)], self._t21_cfg.pattern_size
-            ))
+            # The T21 toolbar shows the tile, the rotation and the flip: this line tells where the T21 comes from.
+            text = self._t21_context_text()
+            self.lotContextLabel.SetLabel(text)
+            self.lotContextLabel.SetToolTip(text)
             return
+        self.lotContextLabel.SetToolTip(None)
         name = None
         try:
             name_prop = self.exemplar.GetProp(32)

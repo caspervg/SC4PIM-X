@@ -412,6 +412,7 @@ def _bar_editor(cfg, sim=False):
         _t21_side_ctrls=[], _t21_origin_spins=[], _t21_piece_choice=w(), _t21_ring_btn=w(), _t21_pick_btn=w(),
         _t21_pattern_panel=w(), _t21_sim_lbl=w(), t21Panel=w(),
     )
+    ed._t21_show_sim_text = lambda: None
     for name in ("_t21_tid", "_t21_variations", "_sync_t21_read_only_bar"):
         setattr(ed, name, getattr(LotEditorWin, name).__get__(ed))
     LotEditorWin._sync_t21_bar(ed)
@@ -658,3 +659,22 @@ def test_undo_takes_back_a_pattern_edit_of_the_t21_editor():
     assert parse_t21_config(ex).pattern == (1, 2, 4, 8) and changed
     ed.OnRedo()
     assert parse_t21_config(ex).pattern == (15, 15, 15, 15)
+
+
+def test_the_editor_header_shows_the_status_and_the_file_of_the_t21():
+    from sc4pimx.SC4LotPreview import LotEditorWin
+    from sc4pimx.SC4T21Data import T21Desc
+
+    desc = T21Desc.__new__(T21Desc)
+    entry = SimpleNamespace(fileName="C:/SimCity 4/SimCity_1.dat", tgi=(0x6534284A, 0x89AC5643, 1))
+    exemplar = SimpleNamespace(entry=entry, GetProp=lambda pid: ["Lamps"] if pid == 0x20 else None)
+    ed = SimpleNamespace(exemplar=exemplar, _own_page=lambda: SimpleNamespace(descriptor=desc))
+    import sc4pimx.SC4T21Editor as editor_module
+
+    original = editor_module.status_label
+    editor_module.status_label = lambda d: "Base"
+    try:
+        text = LotEditorWin._t21_context_text(ed)
+    finally:
+        editor_module.status_label = original
+    assert text == "T21: Lamps   Base   SimCity_1.dat"

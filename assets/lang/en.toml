@@ -1032,8 +1032,8 @@ LEXT21WhyWealth = "wealth %s not listed"
 LEXT21WhyRotation = "rotation %d masked"
 LEXT21WhyFlip = ["unflipped", "flipped"]
 LEXT21SimPlaced = "placed on %d of %d cells"
-# Zone, wealth, texture variation, result for this T21, LEXT21SimPlaced.
-LEXT21SimSummary = "%s %s, var %d · %s · %s"
+# Zone, wealth, texture variation, result for this T21, LEXT21SimPlaced. One line each.
+LEXT21SimSummary = "%s %s, variation %d\n%s\n%s"
 LEXT21SimNoTile = "Piece has no 0x%08X tile"
 LEXT21SimNoPiece = "No RUL0 piece 0x%X"
 LEXT21SimNoPieceFor = "No RUL0 piece puts tile 0x%08X"
@@ -1052,8 +1052,8 @@ LEXT21SummaryPattern = "Pattern: %dx%d (%s)"
 LEXT21SummaryRules = "Rotations: %s | Flips: %s"
 LEXT21SummaryError = "Error: %s"
 LEXT21SummaryWarning = "Warning: %s (%s)"
-LEXT21ContextLabel = "T21: %s   Tile 0x%08X   R%d %s   repeats every %d cells"
-LEXT21ContextFlip = ["unflipped", "flipped"]
+# The name, the status (Base, Plugin, Override...) and the file of the T21.
+LEXT21ContextLabel = "T21: %s   %s   %s"
 LEXT21BarProps = "T21 Properties..."
 LEXT21BarConflicts = "Picked: 1 of %d"
 LEXT21BarProblems = "Errors (%d)"

@@ -4,6 +4,7 @@ drawing of the network tile under the T21. LotEditorWin inherits T21EditorMixin.
 import dataclasses
 import logging
 import math
+import os
 from typing import Any, NamedTuple, Optional, Tuple
 
 import wx
@@ -33,6 +34,7 @@ from .SC4T21Data import (
     ALL_ZONES,
     FLIP_FLIPPED_ONLY,
     ZONES,
+    T21Desc,
     allowed_rotations,
     apply_t21_config,
     complement_pattern,
@@ -49,7 +51,7 @@ from .SC4T21Data import (
     t21_view_rotation,
     view_rotation,
 )
-from .SC4T21Labels import layout_label, problem_text, wealth_label, why_not_text, zone_code
+from .SC4T21Labels import layout_label, problem_text, status_label, wealth_label, why_not_text, zone_code
 from .SC4T21Sim import (
     LAYOUTS,
     RAIL,
@@ -422,8 +424,10 @@ class T21EditorMixin:
         origin.Add(reroll, 0, wx.LEFT, GAP)
         row(LEXT21SimOrigin, origin)
         box.Add(grid, 0, wx.EXPAND | wx.ALL, GAP)
-        self._t21_sim_lbl = wx.StaticText(sb, label="", style=wx.ST_ELLIPSIZE_END)
+        # Wraps to the width of the panel: the reasons why the T21 is not placed are often long.
+        self._t21_sim_lbl = wx.StaticText(sb, label="")
         box.Add(self._t21_sim_lbl, 0, wx.EXPAND | wx.ALL, GAP)
+        sb.Bind(wx.EVT_SIZE, self._on_t21_sim_box_size)
         col.Add(box, 0, wx.EXPAND | wx.BOTTOM, PANEL_GAP)
 
         pat_box = wx.StaticBoxSizer(wx.VERTICAL, panel, LEXT21GroupPattern)
@@ -794,10 +798,30 @@ class T21EditorMixin:
         self._t21_pick_btn.Enable(not read_only)
         self._t21_pattern_panel.load(cfg.pattern, cfg.pattern_size)
         self._t21_pattern_panel.Enable(not read_only)
-        self._t21_sim_lbl.SetLabel(self._t21_sim_text)
-        self._t21_sim_lbl.SetToolTip(self._t21_sim_text)
+        self._t21_show_sim_text()
         self._sync_t21_read_only_bar()
         self.t21Panel.Layout()
+
+    def _t21_show_sim_text(self):
+        """Show the result of the neighbourhood, wrapped to the width of its panel."""
+        lbl = self._t21_sim_lbl
+        lbl.SetLabel(self._t21_sim_text)
+        width = lbl.GetParent().GetClientSize().width - 4 * GAP
+        if width > 0:
+            lbl.Wrap(width)
+
+    def _on_t21_sim_box_size(self, evt):
+        evt.Skip()
+        if self.is_t21:
+            self._t21_show_sim_text()
+
+    def _t21_context_text(self):
+        """The line above the toolbar: the name of the T21, its status and its file."""
+        name = t21_display_name(self.exemplar, self.exemplar.entry)
+        desc = getattr(self._own_page(), "descriptor", None)
+        status = status_label(desc) if isinstance(desc, T21Desc) else ""
+        file_name = os.path.basename(getattr(self.exemplar.entry, "fileName", "") or "")
+        return LEXT21ContextLabel % (name, status, file_name)
 
     def _on_t21_rot_select(self, rot):
         self._t21_show_tile_state(int(rot) % 4, self._t21_tile_flip)
