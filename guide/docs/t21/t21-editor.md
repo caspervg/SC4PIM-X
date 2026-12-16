@@ -64,7 +64,7 @@ it. Edit the T21 that replaces it instead.
 | **Change Tile…** | Opens the [Network Tile Picker](./tiles-and-picks#network-tile-picker). The tile that you select replaces the tile ID under preview in the T21. The other tile IDs stay. |
 | **Preview as: R0 R1 R2 R3** | Shows the tile in rotation 0 to 3. A rotation that the T21 does not permit has a crossed-out label. The game never places the T21 in that rotation. |
 | **Flipped** | Shows the tile flipped (mirrored). The game mirrors the props on a flipped tile. |
-| **Variation:** | Selects the texture variation of the tile. The list has only the variations that the tile has. With the neighbouring tiles on, the zone and wealth select the variation. When the tile does not have that variation, the editor shows variation 0. |
+| **Variation:** | Selects the texture variation of the tile. The list has only the variations that the tile has. With the neighbouring tiles on, the zone and wealth select the variation, and the list is disabled. When the tile does not have that variation, the editor shows variation 0. |
 | **SC4Path** | Shows the paths of the tile: cars, pedestrians and trains. Use the paths to keep props off the lanes. |
 | **Sidewalks** | Shows the sidewalk texture that the game draws under a flat tile. The zone and the wealth next to the tile select it. Shows only when the neighbouring tiles are on. See [Sidewalks](./game-rules#sidewalks). |
 | **T21 Properties…** | Opens [T21 Properties](./t21-properties). |

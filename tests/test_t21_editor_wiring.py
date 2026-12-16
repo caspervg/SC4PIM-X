@@ -402,7 +402,7 @@ def _bar_editor(cfg, sim=False):
     ed = SimpleNamespace(
         is_t21=True, _t21_cfg=cfg, _t21_tile_id=None, _t21_tile_rot=0, _t21_tile_flip=False, _t21_variation=0,
         _t21_tile_asset=None, _t21_show_paths=True, _t21_show_sidewalks=True, _t21_odds_label="", _t21_odds_tip="",
-        _t21_sim=sim, _t21_sim_layout="single", _t21_sim_sides=[(1, 1), (1, 1)], _t21_sim_origin=[0, 0],
+        _t21_sim=sim, _t21_sim_variation=sim, _t21_sim_layout="single", _t21_sim_sides=[(1, 1), (1, 1)], _t21_sim_origin=[0, 0],
         _t21_sim_piece=None, _t21_sim_text="", _t21_piece_options=lambda: [], _t21_is_read_only=lambda: False,
         _own_page=lambda: SimpleNamespace(copy_t21=None),
         _t21_tile_choice=w(), _t21_rot_btns=[w() for _ in range(4)], _t21_rot_fonts=(None, None), _t21_flip_cb=w(),
@@ -615,3 +615,12 @@ def test_the_read_only_line_shows_why_and_offers_a_copy_for_a_base_game_t21():
     ed = _read_only_editor(False)
     LotEditorWin._sync_t21_read_only_bar(ed)
     assert not ed.t21ReadOnlyBar.shown
+
+
+def test_the_variation_choice_is_off_while_the_neighbourhood_selects_the_variation():
+    from sc4pimx.SC4T21Data import new_t21_config
+
+    cfg = new_t21_config((0x4B00,), "T21")
+
+    assert _bar_editor(cfg, sim=False)._t21_var_choice.calls["Enable"] == (True,)
+    assert _bar_editor(cfg, sim=True)._t21_var_choice.calls["Enable"] == (False,)

@@ -201,6 +201,8 @@ class T21EditorMixin:
         self._t21_sim_cells = []
         self._t21_sim_zones = []
         self._t21_sim_text = ""
+        # True when the neighbourhood picks the texture variation of the tile, and the Variation choice is off.
+        self._t21_sim_variation = False
         self._t21_view = 0
         self._t21_tile_viewers = {}
         # View rotation of each pane that the user chose, against the city
@@ -587,6 +589,7 @@ class T21EditorMixin:
         self._t21_under_key = None
         self._t21_sim_zones = []
         self._t21_sim_text = ""
+        self._t21_sim_variation = False
         cfg = self._t21_cfg
         if not (self.is_t21 and self._t21_sim and cfg is not None):
             return
@@ -624,6 +627,7 @@ class T21EditorMixin:
         world.seed = self._t21_sim_seed
         res = world.resolve(self.virtualDAT, live=(self.exemplar.entry, cfg))
         here = res[(0, 0)]
+        self._t21_sim_variation = True
         self._t21_under_key = self._t21_under_key_for(here, centre)
         if here.variation != self._t21_variation:
             self._t21_variation = here.variation
@@ -756,6 +760,9 @@ class T21EditorMixin:
         asset = self._t21_tile_asset
         shown = asset.drawn_variation(self._t21_variation) if asset is not None else self._t21_variation
         self._t21_var_choice.SetSelection(variations.index(shown) if shown in variations else wx.NOT_FOUND)
+        # The zone and the wealth of the neighbouring tiles select the variation, as in the game.
+        self._t21_var_choice.Enable(not self._t21_sim_variation)
+        self._t21_var_choice.SetToolTip(LEXT21BarVarSimTip if self._t21_sim_variation else LEXT21BarVarTip)
         self._t21_paths_cb.SetValue(bool(self._t21_show_paths))
         self._t21_sidewalks_cb.SetValue(bool(self._t21_show_sidewalks))
         # The zone and wealth of the neighbouring tiles select the sidewalk.
