@@ -23,14 +23,19 @@ def dialog_button(parent, window_id):
     return wx.Button(parent, window_id, label)
 
 
-def dialog_button_sizer(parent):
+def dialog_button_sizer(parent, flags=wx.OK | wx.CANCEL):
     """Create a standard platform-ordered, localized OK/Cancel footer."""
     buttons = wx.StdDialogButtonSizer()
-    ok_button = dialog_button(parent, wx.ID_OK)
-    cancel_button = dialog_button(parent, wx.ID_CANCEL)
-    ok_button.SetDefault()
-    buttons.AddButton(ok_button)
-    buttons.AddButton(cancel_button)
+    ok_button = None
+    if flags & wx.OK:
+        ok_button = dialog_button(parent, wx.ID_OK)
+        ok_button.SetDefault()
+        buttons.AddButton(ok_button)
+    if flags & wx.CANCEL:
+        cancel_button = dialog_button(parent, wx.ID_CANCEL)
+        if ok_button is None:
+            cancel_button.SetDefault()
+        buttons.AddButton(cancel_button)
     buttons.Realize()
     return buttons
 

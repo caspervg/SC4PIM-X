@@ -5092,7 +5092,7 @@ LotConfigPropertyZoneTypes
     </OPTION>
     <OPTION Value="0x00000006" Name="C - High Density">
     </OPTION>
-    <OPTION Value="0x00000007" Name="I - Low Density">
+    <OPTION Value="0x00000007" Name="Agriculture">
     </OPTION>
     <OPTION Value="0x00000008" Name="I - Medium Density">
     </OPTION>
@@ -5108,7 +5108,7 @@ LotConfigPropertyZoneTypes
     </OPTION>
     <OPTION Value="0x0000000E" Name="Landfill">
     </OPTION>
-    <OPTION Value="0x0000000F" Name="Plopped building">
+    <OPTION Value="0x0000000F" Name="Plopped">
     </OPTION>
   </PROPERTY>
   <PROPERTY Name="LotConfigPropertyWealthTypes" ID="0x88edc795" Type="Uint8" Count="-3" Default="0x00" ShowAsHex="Y">
@@ -6527,14 +6527,14 @@ Min Percentage (0.0-1.0) of fire team efficiency that will give the super, norma
 Speed of scrolling when arrow key is held down.
 </HELP>
   </PROPERTY>
-  <PROPERTY Name="NetworkLotConfigPropertyMaxSlopeAllowed" ID="0xaa120972" Type="Float32" Default="64" ShowAsHex="Y">
-    <HELP>
-The Max slope this lot will develop on
-</HELP>
-  </PROPERTY>
-  <PROPERTY Name="NetworkLotConfigPropertyMinSlopeAllowed" ID="0xaa120973" Type="Float32" Default="0" ShowAsHex="Y">
+  <PROPERTY Name="NetworkLotConfigPropertyMinSlopeAllowed" ID="0xaa120972" Type="Float32" Default="0" ShowAsHex="Y">
     <HELP>
 The Min slope this lot will develop on
+</HELP>
+  </PROPERTY>
+  <PROPERTY Name="NetworkLotConfigPropertyMaxSlopeAllowed" ID="0xaa120973" Type="Float32" Default="64" ShowAsHex="Y">
+    <HELP>
+The Max slope this lot will develop on
 </HELP>
   </PROPERTY>
   <PROPERTY Name="Crime Name" ID="0xaa12fcb0" Type="String" Default="Unknown Crime" ShowAsHex="Y">
@@ -9082,6 +9082,11 @@ Simulator MONTH (1-12) and DAY (1-31) to start this prop's date interval
   <PROPERTY Name="Trip Length to Minutes Display Multiplier" ID="0xca76013b" Type="Float32" Default="0.5" ShowAsHex="Y">
     <HELP>
 Multiply the trip length map values (0-255, 255 = Max Commute Time) by this value to get a time in minutes for display purposes
+</HELP>
+  </PROPERTY>
+  <PROPERTY Name="kPropertyID_NetworkPlacementPatternSize" ID="0xca81b8d4" Type="Uint8" Count="1" Default="0x04" ShowAsHex="N">
+    <HELP>
+Grid dimension N (1-4) for kPropertyID_NetworkPlacementPattern (default 4; e.g. 3 for diagonal/3x3 patterns).
 </HELP>
   </PROPERTY>
 <PROPERTY Name="Go To Zoom Level" ID="0xca821b8c" Type="Uint8" Default="0x00" ShowAsHex="Y">
@@ -18690,6 +18695,15 @@ This selection will filter the display to only show lots plug-ins.
 This selection will filter the display to only show lots plug-ins.
 </HELP>
 <FILTERS>
+</FILTERS>
+</CATEGORY>
+
+<CATEGORY Name="Network Lots (T21)" ID="0x7a21c001" ParentID="0xec8fba75" img="img_lot.gif">
+<HELP>
+This selection will filter the display to only show Type 21 network lot exemplars.
+</HELP>
+<FILTERS>
+  <NEEDED ID="0x10" Value="0x21"/>
 </FILTERS>
 </CATEGORY>
 

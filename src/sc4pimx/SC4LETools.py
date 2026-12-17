@@ -10,6 +10,8 @@ import wx
 import wx.lib.agw.balloontip as BT
 from PIL import Image, ImageDraw
 
+from .SC4Constants import S3D_TYPE as _S3D_TID
+
 logger = logging.getLogger(__name__)
 
 # Sentinel for "not yet resolved" caches (distinct from a resolved None).
@@ -278,7 +280,6 @@ def BitmapFromPIL(pilz):
     return image.ConvertToBitmap()
 
 
-_S3D_TID = 1523640343  # 0x5ad0e817
 _ATC_TID = 698733036   # 0x29a5d1ec
 EFFECT_CATEGORY_ID = 0x0c8fbc00
 VISUAL_EFFECT_NAME_PROP = 0xc98204b8

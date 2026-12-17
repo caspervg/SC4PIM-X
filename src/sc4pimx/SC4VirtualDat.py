@@ -1,3 +1,4 @@
+import itertools
 import logging
 import os
 import time
@@ -8,18 +9,21 @@ import wx
 
 from .dat_cache import DatFileCache, serialize_entries
 from .paths import data_file_path, image_db_dir, image_db_path, sc4path_thumb_dir, sc4path_thumb_path
+from .SC4Constants import LTEXT_TYPE, T21_CATEGORY_ID
 from .SC4DataFunctions import (
-    DuplicateProp,
-    FinalizeCategory,
     LOT_CONFIG_PROPERTY_FIRST,
     LOT_CONFIG_PROPERTY_LAST,
+    DuplicateProp,
+    FinalizeCategory,
     ReadStageVsDensity,
     ReadZoning,
     readCategoryDef,
     readPropertyDef,
 )
-from .SC4DatTools import BuildSortedFilesList, DatFile, hex2str
+from .SC4DatTools import BuildSortedFilesList, DatFile, SC4Exemplar, hex2str
+from .SC4NetworkRules import RUL_TYPE, load_network_rules, load_tile_piece_names
 from .SC4PathReader import list_sc4path_entries
+from .SC4T21Data import T21Desc
 from .translation import (
     startupBuildingFileList,
     startupBuildingResourceIndex,
@@ -82,6 +86,23 @@ class VirtualDat(object):
         self.allEntries = []
         # tgi -> file names overridden by a later-loaded file, in load order.
         self.shadowed = {}
+        # tgi -> overridden exemplar SC4Entry objects, in load order. Only exemplars can be T21s, and
+        # the T21 list shows the overridden T21s.
+        self.shadowed_entries = {}
+        # Type 21 (Network Lot) indexes, maintained incrementally.
+        self.t21TileIndex = {}
+        self.t21Descriptors = []
+        self.t21ShadowedDescriptors = []
+        # Sets of the two lists above, so a membership check does not scan 30,000 T21s.
+        self._t21_active = set()
+        self._t21_shadowed = set()
+        self._t21_desc_of_entry = {}
+        # Caches built from the loaded entries. InvalidateNetworkCaches drops them.
+        self._networkTileResolver = None
+        self._network_rules = None
+        self._tile_piece_names = None
+        # The SimCity 4 install folder, or None when it is unknown. MainFrame sets it before the load.
+        self.maxis_folder = None
         self.cohorts = []
         self.TGIIndex = {}
         self.tree = visual_tree
@@ -217,7 +238,8 @@ class VirtualDat(object):
         if propID in self.categories:
             bOk = False
             for desc in self.categories[propID].descriptors:
-                if desc.exemplar.GetProp(16)[0] == 30 and desc.exemplar.entry.tgi[0] == 1697917002:
+                kind = desc.exemplar.GetProp(16)
+                if kind is not None and len(kind) > 0 and kind[0] == 30 and desc.exemplar.entry.tgi[0] == 1697917002:
                     return desc
 
         possibles = filter(lambda desc: desc.exemplar.entry.tgi[2] == propID, self.categories[210746660].descriptors)
@@ -226,6 +248,21 @@ class VirtualDat(object):
 
     def GetAllEntriesFromFile(self, fileName):
         return [entry for entry in self.allEntries if entry.fileName == fileName]
+
+    def LoadedEntriesOfFile(self, file_name):
+        """The loaded entries of *file_name*, also the ones that a later file overrides."""
+        key = os.path.normcase(os.path.abspath(file_name))
+        same = {}
+        found = []
+        shadowed = (e for entries in self.shadowed_entries.values() for e in entries)
+        for entry in itertools.chain(self.allEntries, shadowed):
+            name = entry.fileName
+            hit = same.get(name)
+            if hit is None:
+                hit = same[name] = os.path.normcase(os.path.abspath(name or '')) == key
+            if hit:
+                found.append(entry)
+        return found
 
     def ReadProperties(self):
         propertiesXML = xml.dom.minidom.parse(str(data_file_path('new_properties.xml')))
@@ -488,6 +525,8 @@ class VirtualDat(object):
                     old = all_entries[existing]
                     if old.fileName != entry.fileName:
                         shadowed.setdefault(tgi, []).append(old.fileName)
+                        self.shadowed_entries.setdefault(tgi, []).append(old)
+                        self._drop_shadowed_body(old)
                     all_entries[existing] = entry
                     replaced += 1
         else:
@@ -505,12 +544,22 @@ class VirtualDat(object):
                     old = all_entries[existing]
                     if old.fileName != entry.fileName:
                         shadowed.setdefault(tgi, []).append(old.fileName)
+                        self.shadowed_entries.setdefault(tgi, []).append(old)
+                        self._drop_shadowed_body(old)
                     all_entries[existing] = entry
                     replaced += 1
                 tree.UpdateEntry(entry, self, bStandard, dlg)
 
+        self.InvalidateNetworkCaches(entries)
         logger.debug('Registered %d entries (%d new, %d replaced)',
                      len(entries), n - before, replaced)
+
+    @staticmethod
+    def _drop_shadowed_body(entry):
+        """Free the body that the loader read for *entry*. A shadowed T21 reads its file again when it is used."""
+        if not getattr(entry, 'dirty', False):
+            entry.rawContent = None
+            entry.content = None
 
     def getEntries(self, t, g, i, tMask=4294967295, gMask=4294967295, iMask=4294967295):
         if t == 87304289 and tMask == 4294967295:
@@ -558,6 +607,168 @@ class VirtualDat(object):
             files.remove(entry.fileName)
         files.append(entry.fileName)
         return files
+
+    def RemoveEntry(self, entry):
+        """Forget *entry*, for example after its file is deleted."""
+        if entry in self.cohorts:
+            self.cohorts.remove(entry)
+        try:
+            idx = self.allEntries.index(entry)
+        except ValueError:
+            idx = None
+        if idx is not None:
+            del self.allEntries[idx]
+            if self.TGIIndex.get(entry.tgi) == idx:
+                del self.TGIIndex[entry.tgi]
+            # TGIIndex holds list positions, so the entries after idx move up by one.
+            for i in range(idx, len(self.allEntries)):
+                self.TGIIndex[self.allEntries[i].tgi] = i
+        self.InvalidateNetworkCaches([entry])
+
+    def InvalidateNetworkCaches(self, entries=None, t21_only=False):
+        """Drop the caches built from the loaded entries.
+
+        *entries* are the entries that changed. The network rules stay if none of them is a RUL or LTEXT entry.
+        With *t21_only*, only T21s changed, so only the T21 counts of the tile list go.
+        """
+        resolver = self._networkTileResolver
+        if resolver is not None:
+            if t21_only:
+                resolver.invalidate_t21_counts()
+            else:
+                resolver.invalidate()
+        if t21_only or (self._network_rules is None and self._tile_piece_names is None):
+            return
+        if entries is None or any(e.tgi[0] in (RUL_TYPE, LTEXT_TYPE) for e in entries):
+            self._network_rules = None
+            self._tile_piece_names = None
+
+    def GetNetworkRules(self):
+        """(RUL0, RUL1, tile ID -> IDs of the RUL0 pieces that lay it) of the loaded plugins, parsed once."""
+        if self._network_rules is None:
+            self._network_rules = load_network_rules(self)
+        return self._network_rules
+
+    def HasNetworkRules(self):
+        """True if GetNetworkRules does not have to parse the RUL files."""
+        return self._network_rules is not None
+
+    def GetTilePieceNames(self):
+        """Tile ID -> in-game names of the RUL0 pieces that lay it, read once."""
+        if self._tile_piece_names is None:
+            self._tile_piece_names = load_tile_piece_names(self)
+        return self._tile_piece_names
+
+    def AddT21Entry(self, entry, shadowed=False, release_exemplar=True):
+        """List *entry* as a T21 if its exemplar is one: make its T21Desc, index it and add it to the T21 category.
+
+        Returns the T21Desc, or None if *entry* is not a T21. An entry that is listed already keeps its T21Desc.
+        Parses the exemplar if the entry has none. Raises OSError if the file cannot be read.
+        """
+        desc = self._t21_desc_of_entry.get(entry)
+        if desc is not None:
+            return desc
+        parsed = 'exemplar' not in entry.__dict__
+        if parsed:
+            entry.read_file(None, True, True)
+            entry.exemplar = SC4Exemplar(entry, self)
+            entry.rawContent = None
+            entry.content = None
+        if not entry.exemplar.IsT21():
+            if parsed:
+                entry.exemplar.free()
+                del entry.exemplar
+            return None
+        desc = T21Desc(entry, self, is_shadowed=shadowed, release_exemplar=release_exemplar)
+        self.RegisterT21Descriptor(desc, shadowed=shadowed)
+        category = self.categories.get(T21_CATEGORY_ID)
+        if category is not None:
+            category.descriptors.append(desc)
+            desc.cats.append(category.ID)
+        return desc
+
+    def RegisterT21Descriptor(self, desc, shadowed=False):
+        """Index a T21Desc in t21TileIndex and t21Descriptors."""
+        if shadowed:
+            if desc not in self._t21_shadowed:
+                self._t21_shadowed.add(desc)
+                self.t21ShadowedDescriptors.append(desc)
+        elif desc not in self._t21_active:
+            self._t21_active.add(desc)
+            self.t21Descriptors.append(desc)
+            for tid in getattr(desc, 'tile_ids', ()) or ():
+                if not tid:
+                    continue  # no tile ID: the game does not load the T21
+                self.t21TileIndex.setdefault(int(tid), []).append(desc)
+        entry = getattr(desc, 'entry', None)
+        if entry is not None:
+            self._t21_desc_of_entry[entry] = desc
+        self.InvalidateNetworkCaches(t21_only=True)
+
+    def UnregisterT21Descriptor(self, desc):
+        """Remove a T21Desc from active T21 indexes."""
+        if desc in self._t21_active:
+            self._t21_active.discard(desc)
+            self.t21Descriptors.remove(desc)
+        if desc in self._t21_shadowed:
+            self._t21_shadowed.discard(desc)
+            self.t21ShadowedDescriptors.remove(desc)
+        for tid in list(self.t21TileIndex.keys()):
+            bucket = self.t21TileIndex[tid]
+            if desc in bucket:
+                bucket.remove(desc)
+                if not bucket:
+                    del self.t21TileIndex[tid]
+        entry = getattr(desc, 'entry', None)
+        if entry is not None and self._t21_desc_of_entry.get(entry) is desc:
+            del self._t21_desc_of_entry[entry]
+        self.InvalidateNetworkCaches(t21_only=True)
+
+    def RefreshT21Descriptor(self, desc, exemplar=None):
+        """Re-extract metadata from *exemplar* (if given) and re-index tile IDs."""
+        self.UnregisterT21Descriptor(desc)
+        if exemplar is not None and hasattr(desc, 'refresh_from_exemplar'):
+            desc.refresh_from_exemplar(exemplar)
+        self.RegisterT21Descriptor(desc, shadowed=getattr(desc, 'is_shadowed', False))
+
+    def FindT21sByTileId(self, tile_id):
+        """Return active T21Desc objects targeting *tile_id*."""
+        return list(self.t21TileIndex.get(int(tile_id), ()))
+
+    def GetT21ShadowChain(self, tgi):
+        """Return (provider_files, shadowed_entries) for *tgi*."""
+        tgi = tuple(tgi)
+        return self.providerFiles(tgi), list(self.shadowed_entries.get(tgi, ()))
+
+    def GetNetworkTileResolver(self):
+        """Return a lazily-created NetworkTileResolver bound to this VirtualDat."""
+        if self._networkTileResolver is None:
+            from .NetworkTileResolver import NetworkTileResolver
+
+            self._networkTileResolver = NetworkTileResolver(self)
+        return self._networkTileResolver
+
+    def IndexShadowedT21s(self):
+        """Index shadowed T21 ancestors whose active winning TGI is a T21Desc."""
+        for _ in self._index_shadowed_t21s():
+            pass
+
+    def _index_shadowed_t21s(self):
+        """IndexShadowedT21s as a generator that yields once for each T21 that it reads."""
+        # A file that is loaded again gives a new entry. Its T21 is listed already.
+        listed = {(d.tgi, d.fileName) for d in self.t21ShadowedDescriptors}
+        for tgi in {d.tgi for d in self.t21Descriptors}:
+            for old_entry in self.shadowed_entries.get(tgi, ()):
+                if (tgi, getattr(old_entry, 'fileName', '')) in listed:
+                    continue
+                yield
+                try:
+                    desc = self.AddT21Entry(old_entry, shadowed=True)
+                    if desc is not None:
+                        listed.add((tgi, desc.fileName))
+                except Exception:
+                    logger.warning('Skipping unreadable shadowed T21 %s in %s', format_tgi(tgi),
+                                   getattr(old_entry, 'fileName', '<unknown>'), exc_info=True)
 
     def Finalize(self, dlg):
         """Compatibility wrapper for callers that require synchronous finalization."""
@@ -624,6 +835,12 @@ class VirtualDat(object):
                         dlg.SetProgress(entry_index, total_entries)
                 yield
         self.cohorts = cohorts_list
+        if getattr(self, 't21Descriptors', None):
+            # A shadowed T21 is read from its file, so a batch has fewer of them.
+            t21_batch = max(1, batch_size // 50)
+            for t21_index, _ in enumerate(self._index_shadowed_t21s(), 1):
+                if batch_size and t21_index % t21_batch == 0:
+                    yield
         if self.problem_entries:
             logger.warning('%d entries in %d files could not be read: %s',
                            len(self.problem_entries),

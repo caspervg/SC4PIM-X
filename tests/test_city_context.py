@@ -530,6 +530,7 @@ def test_shadow_pass_builds_one_stencil_union_then_composites_once(monkeypatch):
             "Canvas", (), {"stencil_bits": 8, "renderer": type("Renderer", (), {"primitives": Primitives()})()}
         )()
         lightingProfile = None
+        is_t21 = False
         SHADOW_COLOR = (0.08, 0.06, 0.23)
         SHADOW_STRENGTH = 0.4
         SHADOW_DEPTH_BIAS_FACTOR = preview.LotEditorWin.SHADOW_DEPTH_BIAS_FACTOR
@@ -544,6 +545,8 @@ def test_shadow_pass_builds_one_stencil_union_then_composites_once(monkeypatch):
 
         def DrawCityContextShadows(self, _flatten):
             calls.append(("context", ()))
+
+        _lot_objects_visible = preview.LotEditorWin._lot_objects_visible
 
         def _is_layer_visible(self, _view, _layer):
             return False
@@ -687,7 +690,7 @@ def test_s3d_shadow_projector_includes_sc4_quarter_turn():
     assert submitted["projection"][1] == 0.0
 
 
-def test_animated_rkt3_shadow_keeps_visible_geometry_position():
+def test_animated_rkt3_faces_camera_and_shadow_keeps_visible_geometry_position():
     import sc4pimx.SC4LotPreview as preview
 
     mesh = object()
@@ -722,9 +725,12 @@ def test_animated_rkt3_shadow_keeps_visible_geometry_position():
         shadow_direction=(0.5, -1.0, 0.25),
     )
 
+    # the game turns RKT3 against the view like RKT0, and the shadow keeps that same basis
+    expected = camera.copy()
+    expected[0:3, 0:3] = camera[0:3, 0:3] @ preview._cached_rotate_y3(-90.0)
     assert submitted["mesh"] is mesh
-    assert submitted["model"] == pytest.approx(camera)
-    assert submitted["projection"][0] == pytest.approx((0.5, -1.0, 0.25))
+    assert submitted["model"] == pytest.approx(expected)
+    assert submitted["projection"][0] == pytest.approx(preview._rotate_shadow_dir_y(0.5, -1.0, 0.25, -90.0))
     assert submitted["projection"][1] == 0.0
 
 

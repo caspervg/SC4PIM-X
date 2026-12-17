@@ -11,6 +11,7 @@ from OpenGL.GL import (
     GL_BACK,
     GL_BLEND,
     GL_CCW,
+    GL_CW,
     GL_CULL_FACE,
     GL_DEPTH_TEST,
     GL_DST_COLOR,
@@ -46,6 +47,8 @@ from OpenGL.GL import (
     glEnable,
     glFrontFace,
 )
+
+from .SC4Constants import FSH_TYPE, NETWORK_FSH_GROUP, NETWORK_S3D_GROUP
 
 logger = logging.getLogger(__name__)
 
@@ -533,15 +536,16 @@ class S3D(object):
         return buffer
 
     def draw(self, s3DTexturesHolder, shader_program, lighting_state, mvp, normal_matrix,
-             shadow=False, shadow_projection=None, frame_time=None):
+             shadow=False, shadow_projection=None, frame_time=None, mirrored=False):
         return self.draw_instanced(
             s3DTexturesHolder, shader_program, lighting_state, [mvp], [normal_matrix],
             shadow=shadow, shadow_projection=shadow_projection, frame_time=frame_time,
+            mirrored=mirrored,
         )
 
     def draw_instanced(self, s3DTexturesHolder, shader_program, lighting_state,
                        mvps, normal_matrices=None, shadow=False, shadow_projection=None,
-                       frame_time=None, keep_bound=False):
+                       frame_time=None, keep_bound=False, mirrored=False):
         instance_count = len(mvps)
         if (
             instance_count == 0
@@ -746,7 +750,7 @@ class S3D(object):
             if flags & 4:
                 glEnable(GL_CULL_FACE)
                 glCullFace(GL_BACK)
-                glFrontFace(GL_CCW)
+                glFrontFace(GL_CW if mirrored else GL_CCW)
             else:
                 glDisable(GL_CULL_FACE)
             if flags & 16:
@@ -943,9 +947,6 @@ class S3D(object):
         # Animation frames may switch material/texture, so cache by mesh and
         # material rather than pinning every frame to frame zero.
         self.mesh_tex_keys = {}
-        FSH_TYPE = 2058686020       # 0x7AB50E44
-        SHARED_GROUP = 448690301    # 0x1ABE787D
-        MAXIS_S3D_GROUP = 3134937073  # 0xBADB57F1
         NIGHT_OFFSET = 0x8000       # RKT1 group-of-20 convention per the
                                     # S3D Mats wiki; widely applied by modders.
         precached = set()
@@ -963,9 +964,9 @@ class S3D(object):
                 # Per the S3D Mats wiki the texture is normally in the S3D's own
                 # group; transit / Maxis-shared content lives in 0x1ABE787D.
                 candidate_groups = (
-                    (SHARED_GROUP,)
-                    if self.tgi[1] in (MAXIS_S3D_GROUP, SHARED_GROUP)
-                    else (self.tgi[1], SHARED_GROUP)
+                    (NETWORK_FSH_GROUP,)
+                    if self.tgi[1] in (NETWORK_S3D_GROUP, NETWORK_FSH_GROUP)
+                    else (self.tgi[1], NETWORK_FSH_GROUP)
                 )
                 day_entry = None
                 resolved_group = candidate_groups[0]

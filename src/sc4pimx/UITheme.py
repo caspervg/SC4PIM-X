@@ -129,6 +129,11 @@ def unsaved_highlight_colour() -> wx.Colour:
     return select((255, 213, 128), (109, 76, 24))
 
 
+def read_only_note_colour() -> wx.Colour:
+    """Background of a line that tells why an item is read-only: light yellow, dark yellow in the dark theme."""
+    return select((255, 243, 205), (84, 70, 24))
+
+
 class UnsavedChangesButton(wx.Button):
     """Save button that shows an accent background while there is work to save."""
 

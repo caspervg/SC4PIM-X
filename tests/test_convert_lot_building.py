@@ -241,6 +241,7 @@ def test_open_override_tab_refreshes_to_authoritative_descriptor():
         listProperties=SimpleNamespace(DeleteAllItems=lambda: calls.append('delete')),
         bSave=SimpleNamespace(Enable=lambda enabled: calls.append(('save', enabled))),
         FillTheList=lambda: calls.append('fill'),
+        is_shadowed_copy=False,
     )
     notebook = SimpleNamespace(
         descriptors=[old_descriptor],

@@ -9,7 +9,8 @@ import logging
 import os
 import struct
 import threading
-from collections import namedtuple
+import time
+from collections import deque, namedtuple
 from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
@@ -18,7 +19,8 @@ from . import FSHConverter
 from .LotTextures import PREVIEW_ZOOM, clear_lot_texture_cache, lot_texture_is_overlay
 from .paths import asset_path, image_db_path
 from .S3DReader import S3D
-from .SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST, ToTile
+from .SC4Constants import RKT0, RKT1, RKT2, RKT3, RKT4, RKT5, S3D_TYPE
+from .SC4DataFunctions import LOT_CONFIG_PROPERTY_FIRST, LOT_CONFIG_PROPERTY_LAST, ToTile, first_rkt, rkt4_records
 from .SC4DatTools import *
 from .textutil import encode_sc4_text, parse_sc4_xml
 from .translation import *
@@ -127,7 +129,19 @@ class Family:
         self.tree.SetPyData(item, propDesc)
 
 
-class FloraDesc():
+class ExemplarDesc:
+    """A list row for one exemplar. T21Desc has the same entry and tgi attributes, so the list needs no type test."""
+
+    @property
+    def entry(self):
+        return self.exemplar.entry
+
+    @property
+    def tgi(self):
+        return tuple(self.exemplar.entry.tgi)
+
+
+class FloraDesc(ExemplarDesc):
 
     def __init__(self, entry):
         self.exemplar = entry.exemplar
@@ -137,22 +151,6 @@ class FloraDesc():
             self.name = 'Unnamed 0x%08X-0x%08X-0x%08X' % (entry.tgi[0], entry.tgi[1], entry.tgi[2])
 
         self.fileName = entry.fileName
-        self.rtk = None
-        self.rtk = self.exemplar.GetProp(662775840)
-        if self.rtk is not None:
-            self.rtk = tuple(self.rtk)
-        else:
-            self.rtk = self.exemplar.GetProp(662775841)
-            if self.rtk is not None:
-                self.rtk = tuple(self.rtk)
-            else:
-                self.rtk = self.exemplar.GetProp(662775844)
-                if self.rtk is not None:
-                    self.rtk = tuple(self.rtk[5:8])
-                else:
-                    self.rtk = self.exemplar.GetProp(662775843)
-                    if self.rtk is not None:
-                        self.rtk = tuple(self.rtk[0:2] + [self.rtk[-1]])
         return
 
 
@@ -169,7 +167,7 @@ class ATCProxy():
         return
 
 
-class FoundationDesc():
+class FoundationDesc(ExemplarDesc):
 
     def __init__(self, entry):
         self.exemplar = entry.exemplar
@@ -179,22 +177,6 @@ class FoundationDesc():
             self.name = 'Unnamed 0x%08X-0x%08X-0x%08X' % (entry.tgi[0], entry.tgi[1], entry.tgi[2])
 
         self.fileName = entry.fileName
-        self.rtk = None
-        self.rtk = self.exemplar.GetProp(662775840)
-        if self.rtk is not None:
-            self.rtk = tuple(self.rtk)
-        else:
-            self.rtk = self.exemplar.GetProp(662775841)
-            if self.rtk is not None:
-                self.rtk = tuple(self.rtk)
-            else:
-                self.rtk = self.exemplar.GetProp(662775844)
-                if self.rtk is not None:
-                    self.rtk = tuple(self.rtk[5:8])
-                else:
-                    self.rtk = self.exemplar.GetProp(662775843)
-                    if self.rtk is not None:
-                        self.rtk = tuple(self.rtk[0:2] + [self.rtk[-1]])
         return
 
 
@@ -224,7 +206,7 @@ def GetCategories(root, desc):
         False, [])
 
 
-class BuildingDesc():
+class BuildingDesc(ExemplarDesc):
 
     def __init__(self, entry):
         self.exemplar = entry.exemplar
@@ -234,22 +216,6 @@ class BuildingDesc():
             self.name = 'Unnamed 0x%08X-0x%08X-0x%08X' % (entry.tgi[0], entry.tgi[1], entry.tgi[2])
 
         self.fileName = entry.fileName
-        self.rtk = None
-        self.rtk = self.exemplar.GetProp(662775840)
-        if self.rtk is not None:
-            self.rtk = tuple(self.rtk)
-        else:
-            self.rtk = self.exemplar.GetProp(662775841)
-            if self.rtk is not None:
-                self.rtk = tuple(self.rtk)
-            else:
-                self.rtk = self.exemplar.GetProp(662775844)
-                if self.rtk is not None:
-                    self.rtk = tuple(self.rtk[5:8])
-                else:
-                    self.rtk = self.exemplar.GetProp(662775843)
-                    if self.rtk is not None:
-                        self.rtk = tuple(self.rtk[0:2] + [self.rtk[-1]])
         return
 
 
@@ -401,12 +367,17 @@ def CreateAPropFromString(prop, value):
     else:
         value = str(value)
     count = prop.Count
-    if count == 1:
+    if prop.Type != 'String':
+        parts = [p for p in value.split(',') if p.strip() != '']
+        value = ','.join(parts)
+        if count == 1 and len(parts) <= 1:
+            count = 0
+        else:
+            count = len(parts)
+    elif count == 1:
         count = 0
-    elif prop.Type != 'String':
-        count = len(value.split(','))
     if prop.Type == 'Bool':
-        value = ','.join(_normalize_bool_text_value(v) for v in value.split(','))
+        value = ','.join(_normalize_bool_text_value(v) for v in parts)
     if prop.Type == 'String':
         count = 1
         buffer = '0x%08x:{"%s"}=%s:%d:("%s")' % (prop.ID, prop.Name, prop.Type, count, value)
@@ -528,16 +499,31 @@ class ImageListLoaderProps(object):
 
 class ImageListLoaderTexture(object):
 
+    # The GUI thread adds decoded textures in slices of at most this many seconds, so it can paint in between.
+    DRAIN_SLICE_SECONDS = 0.01
+
     def __init__(self, virtualDAT):
         self.virtualDAT = virtualDAT
         self.keepGoing = self.running = False
+        self._pending = deque()
+        self._decoded_all = False
+        # GUI-thread callbacks: on_progress(added, total) after each slice, on_done() once at the end.
+        self.on_progress = self.on_done = None
+        self.added = self.total = 0
+        self.done = False
 
     def Start(self):
         self.keepGoing = self.running = True
+        self._pending = deque()
+        self._decoded_all = False
+        self.added = 0
+        self.total = len(self.virtualDAT.allTextures)
+        self.done = False
         self.virtualDAT.textureLayerCounts.clear()
         clear_lot_texture_cache(self.virtualDAT)
         if _env_true('SC4PIM_SKIP_TEXTURE_IMAGES'):
             self.running = False
+            self.done = True
             return
         # wx objects must be created on the GUI thread, so pre-size the image
         # lists here; the FSH decoding then runs on a background worker pool.
@@ -552,13 +538,6 @@ class ImageListLoaderTexture(object):
 
     def IsRunning(self):
         return self.running
-
-    def Reset(self):
-        self.Stop()
-        while self.IsRunning():
-            time.sleep(0.01)
-
-        self.Start()
 
     @staticmethod
     def _CmpTGI(tgi1, tgi2):
@@ -596,6 +575,37 @@ class ImageListLoaderTexture(object):
             self.virtualDAT.baseTexEntriesDict[texEntry] = idx
             self.virtualDAT.baseTexEntries.append(texEntry)
 
+    def _Drain(self):
+        """Add queued textures on the GUI thread, a short slice at a time."""
+        pending = self._pending
+        # Read before pending: the worker sets it after its last append.
+        decoded_all = self._decoded_all
+        if not self.keepGoing:
+            pending.clear()
+            decoded_all = True
+        deadline = time.perf_counter() + self.DRAIN_SLICE_SECONDS
+        while pending and time.perf_counter() < deadline:
+            item = pending.popleft()
+            try:
+                self._AddTextureImage(*item)
+            except Exception:
+                texEntry = item[3]
+                logger.warning('Lot Editor texture %s-%s-%s from %s is not in the texture lists. '
+                               'Check or replace that file.',
+                               hex2str(texEntry.tgi[0]), hex2str(texEntry.tgi[1]), hex2str(texEntry.tgi[2]),
+                               texEntry.fileName, exc_info=True)
+            self.added += 1
+        if pending or not decoded_all:
+            if self.on_progress is not None:
+                self.on_progress(self.added, self.total)
+            wx.CallLater(15, self._Drain)
+            return
+        if self.keepGoing:
+            self._FinalizeTextureLists()
+        self.done = True
+        if self.on_done is not None:
+            self.on_done()
+
     def _FinalizeTextureLists(self):
         self.virtualDAT.baseTexEntries.sort(key=functools.cmp_to_key(lambda n1, n2: self._CmpTGI(n1.tgi, n2.tgi)))
         self.virtualDAT.overTexEntries.sort(key=functools.cmp_to_key(lambda n1, n2: self._CmpTGI(n1.tgi, n2.tgi)))
@@ -606,6 +616,9 @@ class ImageListLoaderTexture(object):
             return
         allTex = list(self.virtualDAT.allTextures)
         workers = max(2, min(8, (os.cpu_count() or 4)))
+        if FSHConverter.FSH_BACKEND == 'python':
+            # Pure-Python decoding holds the GIL. More threads add no speed, and they starve the GUI thread.
+            workers = 1
         logger.debug('Decoding %d textures with %d worker threads',
                      len(allTex), workers)
         try:
@@ -615,16 +628,16 @@ class ImageListLoaderTexture(object):
             # sorted afterwards, so out-of-order completion is harmless.
             with ThreadPoolExecutor(max_workers=workers,
                                     thread_name_prefix='sc4-tex') as pool:
+                wx.CallAfter(self._Drain)
                 for result in pool.map(self._decode_texture, allTex):
                     if not self.keepGoing:
                         break
                     if result is not None:
                         rgb_bytes, trueAlpha, texEntry, nbrLayers = result
-                        wx.CallAfter(self._AddTextureImage, rgb_bytes,
-                                     (64, 64), trueAlpha, texEntry, nbrLayers)
+                        self._pending.append((rgb_bytes, (64, 64), trueAlpha, texEntry, nbrLayers))
         except Exception:
             logger.exception('Texture loader thread failed')
-        wx.CallAfter(self._FinalizeTextureLists)
+        self._decoded_all = True
         self.running = False
 
     def _decode_texture(self, texEntry):
@@ -695,7 +708,7 @@ def IsFromCategory(cat, exemplar):
     return CheckAgainstFilter(cat, exemplar) and IsFromCategory(cat.parent, exemplar)
 
 
-class LotDesc():
+class LotDesc(ExemplarDesc):
 
     def __init__(self, entry):
         self.exemplar = entry.exemplar
@@ -705,7 +718,6 @@ class LotDesc():
             self.name = 'Unnamed 0x%08X-0x%08X-0x%08X' % (entry.tgi[0], entry.tgi[1], entry.tgi[2])
 
         self.fileName = entry.fileName
-        self.rtk = None
         return
 
 
@@ -715,7 +727,7 @@ def PrintCat(cat, spaces=0):
         PrintCat(child, spaces + 1)
 
 
-class PropDesc(object):
+class PropDesc(ExemplarDesc):
 
     def __init__(self, entry):
         self.exemplar = entry.exemplar
@@ -725,23 +737,63 @@ class PropDesc(object):
             self.name = 'Unnamed 0x%08X-0x%08X-0x%08X' % (entry.tgi[0], entry.tgi[1], entry.tgi[2])
 
         self.fileName = entry.fileName
-        self.rtk = None
-        self.rtk = self.exemplar.GetProp(662775840)
-        if self.rtk is not None:
-            self.rtk = tuple(self.rtk)
-        else:
-            self.rtk = self.exemplar.GetProp(662775841)
-            if self.rtk is not None:
-                self.rtk = tuple(self.rtk)
-            else:
-                self.rtk = self.exemplar.GetProp(662775844)
-                if self.rtk is not None:
-                    self.rtk = tuple(self.rtk[5:8])
-                else:
-                    self.rtk = self.exemplar.GetProp(662775843)
-                    if self.rtk is not None:
-                        self.rtk = tuple(self.rtk[0:2] + [self.rtk[-1]])
         return
+
+
+FULL_GEOMETRY_PROP = 0xE83A081D
+ZOOM_MASK_PROP = 0x0ABFC024
+ATC_TYPE = 698733036
+# our per-zoom mesh order -> the game's RKT1 view slot (IID + slot * 0x10)
+_VIEW_SLOTS = (0, 3, 2, 1)
+# The resource viewer looks for at most this many RKT5 states.
+RKT5_MAX_STATES = 16
+def model_viewer(exemplar, virtualDAT, mainFrame=None, tgi=None):
+    """ResourceViewer for an exemplar's model, with its zoom mask and full-geometry flag, or None."""
+    rkt = first_rkt(exemplar)
+    if rkt is None:
+        return None
+    viewer = ResourceViewer(rkt[0], rkt[1], virtualDAT, mainFrame, tgi)
+    viewer.full_geometry = exemplar.GetProp(FULL_GEOMETRY_PROP) is not None
+    mask = exemplar.GetProp(ZOOM_MASK_PROP)
+    if mask:
+        viewer.zoom_mask = int(mask[0])
+    return viewer
+
+
+def _rkt_model(prop, data, virtualDAT):
+    """Cached model for one RKT0/1/2/3 value (T, G, I...), or None when no mesh exists."""
+    data = tuple(data)
+    if len(data) < 3:
+        return None
+    if prop == RKT0:
+        if data[0] == ATC_TYPE:
+            return virtualDAT.atcsDict.get(data)
+        cache, key = virtualDAT.otherModelsDict, data
+    elif prop == RKT1:
+        cache, key = virtualDAT.standardModelsDict, data[:3]
+    elif prop == RKT2:
+        cache, key = virtualDAT.standardModelsDict, (RKT2,) + data
+    elif prop == RKT3:
+        cache, key = virtualDAT.otherModelsDict, data[:3]
+    else:
+        return None
+    if key in cache:
+        return cache[key]
+    if prop == RKT0:
+        what = SC4ModelMesh(data[1], data[2], virtualDAT)
+    elif prop == RKT1:
+        what = SC4Model(data[1], data[2], virtualDAT)
+    elif prop == RKT2:
+        ids = data[2:] + (0,) * 20
+        what = SC4Model(data[1], data[2], virtualDAT, [[ids[z * 4 + slot] for slot in _VIEW_SLOTS] for z in range(5)])
+    else:
+        what = SC4Model1MeshPerZoom(data[1], data[2:7], virtualDAT)
+    if not what.is_valid:
+        return None
+    models = virtualDAT.otherModels if prop in (RKT0, RKT3) else virtualDAT.standardModels
+    models.append(StandardModel(what.mainMesh.entry, what))
+    cache[key] = what
+    return what
 
 
 class ResourceKey():
@@ -763,107 +815,45 @@ class ResourceViewer():
         self.rkType = rkType
         self.rktData = rktData
         self.viewingData = []
-        # For RKT4 only: viewingData holds one representative model per state
-        # (so len(viewingData) == number of states), while stateModels groups
-        # every model belonging to each state as (model, rawOffsetXYZ). A single
-        # state can contain several models -- e.g. a Maxis lamppost's night
-        # state is the pole plus its light cone(s). None for other RK types.
+        # For RKT4 only: viewingData holds the model of each record, and stateModels maps each occupant state
+        # to its (model, raw XYZ offset) pairs. A state can have several models, for example the pole and the
+        # light cone of a Maxis lamppost at night. None for the other RK types.
         self.stateModels = None
-        if self.rkType == 662775840:
-            if rktData[0] == 698733036:
-                if rktData in virtualDAT.atcsDict:
-                    self.viewingData.append(virtualDAT.atcsDict[rktData])
-            elif rktData in virtualDAT.otherModelsDict:
-                self.viewingData.append(virtualDAT.otherModelsDict[rktData])
-            else:
-                what = SC4ModelMesh(rktData[1], rktData[2], virtualDAT)
-                if not what.is_valid:
-                    return None
-                virtualDAT.otherModels.append(
-                    StandardModel(virtualDAT.getEntry(rktData[0], rktData[1], rktData[2]), what))
-                virtualDAT.otherModelsDict[rktData] = what
-                self.viewingData.append(what)
-        if self.rkType == 662775841 or self.rkType == 662775845:
-            if rktData in virtualDAT.standardModelsDict:
-                self.viewingData.append(virtualDAT.standardModelsDict[rktData])
-            else:
-                what = SC4Model(rktData[1], rktData[2], virtualDAT)
-                if not what.is_valid:
-                    return None
-                virtualDAT.standardModels.append(
-                    StandardModel(virtualDAT.getEntry(rktData[0], rktData[1], rktData[2]), what))
-                virtualDAT.standardModelsDict[rktData] = what
-                self.viewingData.append(what)
-        if self.rkType == 662775843:
-            if rktData[0:3] in virtualDAT.otherModelsDict:
-                self.viewingData.append(virtualDAT.otherModelsDict[rktData[0:3]])
-            else:
-                what = SC4Model1MeshPerZoom(rktData[0], rktData[1], rktData[2:], virtualDAT)
-                if not what.bValid:
-                    return None
-                virtualDAT.otherModels.append(
-                    StandardModel(virtualDAT.getEntry(rktData[0], rktData[1], rktData[2]), what))
-                virtualDAT.otherModelsDict[rktData[0:3]] = what
-                self.viewingData.append(what)
-        if self.rkType == 662775844:
-            # Each 8-value record is (stateIndex, offX, offY, offZ, innerRKType,
-            # T, G, I). data[0] is the model state index: the game's
-            # cSC4ModelMakerUtility::GetAllModelInstanceIDs selects the record
-            # whose first value matches the requested state, so records may be
-            # stored out of order (e.g. CP semiseasonal props list state 1
-            # before state 0). Collect (stateIndex, model) and sort, otherwise
-            # the dormant/winter model renders for state 0.
+        # BuildingModelRotation (0xE83A081D): the model turns in the world instead of facing the camera
+        self.full_geometry = False
+        # AppearanceZoomsFlag (0x0ABFC024): bit n set = shown at zoom n + 1
+        self.zoom_mask = 0x1F
+        if rkType == RKT4:
+            # Records are (state, x, y, z, inner RKT, values...). The value count depends on the
+            # inner RKT, and the game draws the records whose state equals the occupant's state.
             groups = {}
             flat = []
-            for line in range(len(rktData) // 8):
-                data = rktData[line * 8:line * 8 + 8]
-                state_index = data[0]
-                # RKT4 reps after the state index are (X, Y, Z) with Y vertical,
-                # already matching the renderer's translate(x, y_vertical, z).
-                offset = (data[1], data[2], data[3])
-                model = None
-                if data[4] == 662775840:
-                    if data[5] == 698733036:
-                        if data[5:] in virtualDAT.atcsDict:
-                            model = virtualDAT.atcsDict[data[5:]]
-                    elif data[5:] in virtualDAT.otherModelsDict:
-                        model = virtualDAT.otherModelsDict[data[5:]]
-                    else:
-                        what = SC4ModelMesh(data[6], data[7], virtualDAT)
-                        if what.is_valid:
-                            virtualDAT.otherModels.append(
-                                StandardModel(virtualDAT.getEntry(data[5], data[6], data[7]), what))
-                            virtualDAT.otherModelsDict[data[5:]] = what
-                            model = what
-                if data[4] == 662775841:
-                    if data[5:] in virtualDAT.standardModelsDict:
-                        model = virtualDAT.standardModelsDict[data[5:]]
-                    else:
-                        what = SC4Model(data[6], data[7], virtualDAT)
-                        if what.is_valid:
-                            virtualDAT.standardModels.append(
-                                StandardModel(virtualDAT.getEntry(data[5], data[6], data[7]), what))
-                            virtualDAT.standardModelsDict[data[5:]] = what
-                            model = what
+            for state, offset, inner, data in rkt4_records(rktData):
+                model = _rkt_model(inner, data, virtualDAT)
                 if model is not None:
                     flat.append(model)
-                    groups.setdefault(state_index, []).append((model, offset))
-            # viewingData stays a flat per-record list (every model, in authored
-            # order) for the per-model state browser and PreLoad; stateModels
-            # groups the models by their state index for the lot renderer, which
-            # draws all of a state's models together (e.g. a lamppost's night
-            # pole + light cone).
+                    # offsets are (X, Y, Z) with Y vertical, as the renderer's translate expects
+                    groups.setdefault(state, []).append((model, offset))
             self.viewingData = flat
-            self.stateModels = [groups[idx] for idx in sorted(groups)]
-
+            self.stateModels = groups
+        elif rkType == RKT5 and len(rktData) >= 3:
+            # RKT1 whose IID moves 0x10000 per occupant state
+            for state in range(RKT5_MAX_STATES):
+                model = _rkt_model(RKT1, rktData[:2] + ((rktData[2] + state * 0x10000) & 0xFFFFFFFF,), virtualDAT)
+                if model is None:
+                    break
+                self.viewingData.append(model)
+        else:
+            model = _rkt_model(rkType, rktData, virtualDAT)
+            if model is not None:
+                self.viewingData.append(model)
         return None
 
     @property
     def stateCount(self):
-        # Number of distinct model states (not records). For RKT4 this is the
-        # grouped state count; otherwise the flat viewingData length.
+        # Highest model state + 1. A state below it can have no models.
         if self.stateModels is not None:
-            return len(self.stateModels)
+            return max(self.stateModels) + 1 if self.stateModels else 0
         return len(self.viewingData)
 
     def PreLoad(self, virtualDAT, s3DTexturesHolder):
@@ -907,20 +897,16 @@ class ResourceViewer():
 
 class SC4Model1MeshPerZoom():
 
-    def __init__(self, TID, GID, IIDs, virtualDAT):
+    def __init__(self, GID, IIDs, virtualDAT):
         self.name = '0x%08X-0x%08X' % (GID, IIDs[0])
         self.GID = GID
         self.IID = IIDs[0]
         self.virtualDAT = virtualDAT
-        self.s3dMeshes = [S3D(virtualDAT.getEntry(1523640343, GID, x)) for x in IIDs]
-        self.mainMesh = self.s3dMeshes[0]
-        self.bValid = True
+        IIDs = tuple(IIDs[:5]) + (0,) * (5 - len(IIDs[:5]))
+        self.s3dMeshes = [S3D(virtualDAT.getEntry(S3D_TYPE, GID, x) if x else None) for x in IIDs]
+        self.mainMesh = next((m for m in self.s3dMeshes if m.entry is not None), self.s3dMeshes[0])
+        self.is_valid = self.bValid = self.mainMesh.entry is not None
         self.descName = self.name
-        for mesh in self.s3dMeshes:
-            if mesh.entry is None:
-                self.bValid = False
-
-        return
 
     def PreLoad(self, virtualDAT, s3DTexturesHolder):
         for mesh in self.s3dMeshes:
@@ -948,7 +934,7 @@ class SC4ModelMesh():
         self.GID = GID
         self.IID = IID
         self.virtualDAT = virtualDAT
-        self.mainMesh = S3D(virtualDAT.getEntry(1523640343, GID, IID + 0))
+        self.mainMesh = S3D(virtualDAT.getEntry(S3D_TYPE, GID, IID + 0))
         self.is_valid = True
         self.descName = self.name
         if self.mainMesh.entry is None:
@@ -998,7 +984,9 @@ class SC4ModelMesh():
 
 class SC4Model():
 
-    def __init__(self, GID, IID, virtualDAT):
+    def __init__(self, GID, IID, virtualDAT, iids=None, complete_only=False):
+        """iids: 5 zooms x 4 views of instance ids (RKT2); default is the RKT1 layout from IID.
+        With complete_only, an incomplete model reads no XML and makes no meshes. Only use its complete flag."""
         self.name = '0x%08X-0x%08X' % (GID, IID)
         # Always define descName; an xml SC4PLUGINDESC entry overrides it below
         # when present. Without this default, models lacking that xml raise
@@ -1007,41 +995,14 @@ class SC4Model():
         self.GID = GID
         self.IID = IID
         self.virtualDAT = virtualDAT
-        mainMesh = virtualDAT.getEntry(1523640343, GID, IID + 0)
-        self.s3dMeshes = [None, None, None, None, None]
-        self.s3dMeshes[0] = [mainMesh, virtualDAT.getEntry(1523640343, GID, IID + 48) or mainMesh,
-                             virtualDAT.getEntry(1523640343, GID, IID + 32) or mainMesh,
-                             virtualDAT.getEntry(1523640343, GID, IID + 16) or mainMesh]
-        self.s3dMeshes[1] = [
-            virtualDAT.getEntry(1523640343, GID, IID + 256) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 304) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 288) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 272) or mainMesh]
-        self.s3dMeshes[2] = [
-            virtualDAT.getEntry(1523640343, GID, IID + 512) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 560) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 544) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 528) or mainMesh]
-        self.s3dMeshes[3] = [
-            virtualDAT.getEntry(1523640343, GID, IID + 768) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 816) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 800) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 784) or mainMesh]
-        self.s3dMeshes[4] = [
-            virtualDAT.getEntry(1523640343, GID, IID + 1024) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 1072) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 1056) or mainMesh,
-            virtualDAT.getEntry(1523640343, GID, IID + 1040) or mainMesh]
-        nbrInit = 0
-        for zoom in self.s3dMeshes:
-            for rot in zoom:
-                if rot == mainMesh:
-                    nbrInit += 1
-
-        if nbrInit > 1:
-            self.is_valid = False
+        if iids is None:
+            iids = [[(IID + zoom * 0x100 + slot * 0x10) & 0xFFFFFFFF for slot in _VIEW_SLOTS] for zoom in range(5)]
+        entries = [[virtualDAT.getEntry(S3D_TYPE, GID, i) if i else None for i in row] for row in iids]
+        # complete: every zoom and view exists, which is how the model catalog tells RKT1 from single meshes
+        self.complete = all(e is not None for row in entries for e in row)
+        self.is_valid = any(e is not None for row in entries for e in row)
+        if not self.is_valid or (complete_only and not self.complete):
             return
-        self.is_valid = True
         xmlEntry = virtualDAT.getEntry(2289530369, GID, IID)
         if xmlEntry:
             xmlEntry.read_file(None, True, True)
@@ -1067,11 +1028,8 @@ class SC4Model():
         else:
             self.name = self.name + xmlNotFound
             self.descName = self.name
-        for zoom in range(0, 5):
-            self.s3dMeshes[zoom] = [S3D(entry) for entry in self.s3dMeshes[zoom]]
-
-        self.mainMesh = self.s3dMeshes[0][0]
-        return
+        self.s3dMeshes = [[S3D(entry) for entry in row] for row in entries]
+        self.mainMesh = next(m for row in self.s3dMeshes for m in row if m.entry is not None)
 
     def draw(self, viewer, fileNameStatic, nZoom=-1, nRot=0, state=0):
         viewer.pre_angle = 0
