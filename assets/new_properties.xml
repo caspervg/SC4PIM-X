@@ -11293,7 +11293,7 @@ This selection will filter the display to only show plug-ins that are ploppable 
 </PROPERTIES>
 </CATEGORY>
 
-<CATEGORY Name="Education" ID="0x2c8fbc37" ParentID="0xcc8fbc2d" img="img_education.gif">
+<CATEGORY Name="Education" ID="0x2c8fbc37" ParentID="0xcc8fbc2d" img="img_Education.gif">
 <HELP>
 This selection will filter the display to only show Education plug-ins.
 </HELP>
@@ -11951,7 +11951,7 @@ This selection will filter the display to only show Neutral plug-ins. To create 
 </PROPERTIES> 
 </CATEGORY>
 
-<CATEGORY Name="Hospital" ID="0xccb23662" ParentID="0xcc8fbc2d" img="img_health.gif">
+<CATEGORY Name="Hospital" ID="0xccb23662" ParentID="0xcc8fbc2d" img="img_Health.gif">
 <HELP>
 This selection will filter the display to only show Hospital plug-ins.  To create a Hospital plug-in drag a model to this category. In the lot editor this plug-in building can be found by choosing and replacing the building on CV3x4_LargeMedicalCenter_0313 or CV1x2_UrgentCareClinic_0311.
 </HELP>
@@ -12126,7 +12126,7 @@ This selection will filter the display to only show Fire Station plug-ins.  To c
 </PROPERTIES>
 </CATEGORY>
 
-<CATEGORY Name="Police" ID="0x6cb236a7" ParentID="0xcc8fbc2d" img="img_police.gif">
+<CATEGORY Name="Police" ID="0x6cb236a7" ParentID="0xcc8fbc2d" img="img_Police.gif">
 <HELP>
 This selection will filter the display to only show Police plug-ins.
 </HELP>
@@ -12223,7 +12223,7 @@ This selection will filter the display to only show Jail plug-ins.  To create a 
 </PROPERTIES>
 </CATEGORY>
 
-<CATEGORY Name="Power" ID="0x4cb23866" ParentID="0xcc8fbc2d" img="img_power.gif">
+<CATEGORY Name="Power" ID="0x4cb23866" ParentID="0xcc8fbc2d" img="img_Power.gif">
   <HELP>
     This selection will filter the display to only show Power plug-ins.  To create a Power plug-in drag a model to this category. In the lot editor this plug-in building can be found by choosing and replacing the building on the power plant lots.
   </HELP>
@@ -13192,7 +13192,7 @@ This selection will filter the display to only show Jail plug-ins.  To create a 
   </PROPERTIES>
 </CATEGORY>
 
-<CATEGORY Name="Water" ID="0x6c8fbc50" ParentID="0xcc8fbc2d" img="img_water.gif">
+<CATEGORY Name="Water" ID="0x6c8fbc50" ParentID="0xcc8fbc2d" img="img_Water.gif">
 <HELP>
 This selection will filter the display to only show Water plug-ins.
 </HELP>
@@ -13433,7 +13433,7 @@ This selection will filter the display to only show Sanitizer plug-ins.  To crea
 </PROPERTIES>
 </CATEGORY>
 
-<CATEGORY Name="Transportation" ID="0x0c8fbc5e" ParentID="0xcc8fbc2d" img="img_misc.gif">
+<CATEGORY Name="Transportation" ID="0x0c8fbc5e" ParentID="0xcc8fbc2d" img="img_Misc.gif">
 <HELP>
 This selection will filter the display to only show Transportation plug-ins.
 </HELP>
@@ -13844,7 +13844,7 @@ This selection will filter the display to only show Car Ferry Terminal plug-ins.
 </PROPERTIES>
 </CATEGORY>
 
-<CATEGORY Name="Seaport" ID="0xccb2391f" ParentID="0x0c8fbc5e" img="img_seaport.gif">
+<CATEGORY Name="Seaport" ID="0xccb2391f" ParentID="0x0c8fbc5e" img="img_Seaport.gif">
 <HELP>
 This selection will filter the display to only show Seaport plug-ins.  To create a Seaport plug-in drag a model to this category. In the lot editor this plug-in building can be found by choosing and replacing the building on Seaport lots.
 </HELP>
@@ -14279,7 +14279,7 @@ This selection will filter the display to only show Seaport plug-ins.  To create
 </PROPERTIES>
 </CATEGORY>
 
-<CATEGORY Name="Waterfront" ID="0xccb23a00" ParentID="0x0c8fbc5e" img="img_seaport.gif">
+<CATEGORY Name="Waterfront" ID="0xccb23a00" ParentID="0x0c8fbc5e" img="img_Seaport.gif">
 <HELP>
 This selection will filter the display to only show Other Seaport plug-ins.
 </HELP>
@@ -14354,7 +14354,7 @@ This selection will filter the display to only show Seaport object plug-ins.
 </PROPERTIES> 
 </CATEGORY>
 
-<CATEGORY Name="Airport" ID="0x0c8fbd1c" ParentID="0x0c8fbc5e" img="img_airport.gif">
+<CATEGORY Name="Airport" ID="0x0c8fbd1c" ParentID="0x0c8fbc5e" img="img_Airport.gif">
 <HELP>
 This selection will filter the display to only show Airport plug-ins.  To create an Airport plug-in drag a model to this category. In the lot editor this plug-in building can be found by choosing and replacing the building on PZ4x16_AirportLandingStrip3.
 </HELP>
@@ -15008,7 +15008,7 @@ This selection will filter the display to only show Medium International Airport
 </PROPERTIES>
 </CATEGORY>
 
-<CATEGORY Name="Air-Candy" ID="0x0c8fcc00" ParentID="0x0c8fbc5e" img="img_airport.gif">
+<CATEGORY Name="Air-Candy" ID="0x0c8fcc00" ParentID="0x0c8fbc5e" img="img_Airport.gif">
 <HELP>
 This selection will filter the display to only show Other Airport plug-ins.
 </HELP>
@@ -15609,7 +15609,7 @@ This selection will filter the display to only show High-Tech Industry landmarks
 </PROPERTIES>
 </CATEGORY>
 
-<CATEGORY Name="Reward Menu" ID="0x2d8fbc6c" ParentID="0xcc8fbc2d" img="img_reward.gif">
+<CATEGORY Name="Reward Menu" ID="0x2d8fbc6c" ParentID="0xcc8fbc2d" img="img_Reward.gif">
 <HELP>
 This selection will filter the display to only show Reward plug-ins.
 </HELP>
