@@ -679,3 +679,22 @@ def test_the_editor_header_shows_the_status_and_the_file_of_the_t21():
     finally:
         editor_module.status_label = original
     assert text == "T21: Lamps   Base   SimCity_1.dat"
+
+
+def test_a_click_in_the_list_keeps_the_tab_with_an_open_editor(monkeypatch):
+    def click(editor):
+        replaced, added = [], []
+        page = SimpleNamespace(exemplar=SimpleNamespace(modified=False), lotEditorWin=editor)
+        viewer = SimpleNamespace(s3d_mesh=None)
+        nb = SimpleNamespace(
+            descriptors=[object()], currentPage=0, parent=SimpleNamespace(viewer=viewer),
+            GetCurrentPage=lambda: page, ReplaceCurrentPage=lambda d, v: replaced.append(d),
+            SetPageImage=lambda *a: None, _find_tab=lambda d: None, Freeze=lambda: None, Thaw=lambda: None,
+            AddPage=lambda *a: added.append(a[0]), ChangeSelection=lambda i: None, GetPageCount=lambda: 2)
+        monkeypatch.setattr(App, "NoteBookPanel", lambda _nb, d, _v: d)
+        desc = SimpleNamespace(name="T21", cats=[1])
+        SC4NoteBook.AddNewDesc(nb, desc, SimpleNamespace(categories={1: SimpleNamespace(imgIdx=0)}), True)
+        return replaced == [desc], added == [desc]
+
+    assert click(None) == (True, False)
+    assert click(object()) == (False, True)

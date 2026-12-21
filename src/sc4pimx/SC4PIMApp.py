@@ -6089,7 +6089,8 @@ class SC4NoteBook(wx.Notebook):
 
         if bAdd and len(self.descriptors):
             panel = self.GetCurrentPage()
-            if not panel.exemplar.modified:
+            # Another item in this tab closes its editor, so a tab with an open editor stays.
+            if not panel.exemplar.modified and not panel.lotEditorWin:
                 self.ReplaceCurrentPage(descriptor, virtualDAT)
                 self.SetPageImage(self.currentPage, img)
                 return self.currentPage
