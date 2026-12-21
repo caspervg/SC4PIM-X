@@ -270,3 +270,29 @@ def test_a_closed_column_filter_leaves_no_window(frame):
     wx.CallLater(50, loop.Exit)
     loop.Run()
     assert popups() == []
+
+
+def test_a_column_with_too_many_values_shows_a_menu_and_no_popup(monkeypatch):
+    from sc4pimx import T21ListColumns
+
+    labels, shown = [], []
+
+    class Menu:
+        def Append(self, _id, label):
+            labels.append(label)
+            return SimpleNamespace(Enable=lambda on: None)
+
+        def Destroy(self):
+            shown.append("destroyed")
+
+    monkeypatch.setattr(wx, "Menu", Menu)
+    monkeypatch.setattr(wx, "GetMousePosition", lambda: (0, 0))
+    monkeypatch.setattr(T21ListColumns, "ColumnFilterPopup", lambda *a: pytest.fail("a popup opened"))
+    count = T21ListColumns.COLUMN_FILTER_MAX_VALUES + 1
+    lc = SimpleNamespace(columns=["name"], all_datas=list(range(count)), scope_filter=None,
+                         _column_tokens=lambda d, key: {str(d)}, PopupMenu=lambda menu: shown.append("menu"))
+
+    T21ListColumns.ColumnFilterMixin.OnListHeaderRightClick(lc, SimpleNamespace(GetColumn=lambda: 0))
+
+    assert labels == [translation.LEXColumnFilterTooMany % count]
+    assert shown == ["menu", "destroyed"]

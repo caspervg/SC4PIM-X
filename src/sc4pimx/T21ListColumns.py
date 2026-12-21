@@ -141,12 +141,11 @@ class ColumnFilterMixin:
                 counts[token] = counts.get(token, 0) + 1
         pos = wx.GetMousePosition()
         if len(counts) > COLUMN_FILTER_MAX_VALUES:
-            popup = _OneShotPopup(self)
-            text = wx.StaticText(popup, label=LEXColumnFilterTooMany % len(counts))
-            text.SetPosition((6, 6))
-            popup.SetClientSize(text.GetSize() + (12, 12))
-            popup.Position(pos, (0, 0))
-            popup.Popup()
+            # A menu, not a popup window: a popup without a control that takes the focus can stay open on Windows.
+            menu = wx.Menu()
+            menu.Append(wx.ID_ANY, LEXColumnFilterTooMany % len(counts)).Enable(False)
+            self.PopupMenu(menu)
+            menu.Destroy()
             return
         values = sorted(counts, key=lambda t: column_token_sort_key(key, t))
 
