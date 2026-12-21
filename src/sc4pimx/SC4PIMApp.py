@@ -3179,7 +3179,7 @@ class NoteBookPanel(wx.Panel):
         self.exemplar = descriptor.exemplar
         self.virtual_dat = virtual_dat
         self.lotEditorWin = None
-        # A shadowed T21 is read-only: the game uses the T21 that replaces it, so edits have no effect.
+        # The game uses the T21 that replaces a shadowed T21, so the editor shows a warning.
         self.is_shadowed_copy = bool(getattr(descriptor, 'is_shadowed', False))
         self.RebuildViewer()
         self.bClose = wx.Button(self, -1, propertyPageClose)
@@ -3825,9 +3825,6 @@ class NoteBookPanel(wx.Panel):
         return True
 
     def OnSaveTab(self, event):
-        if self.is_shadowed_copy:
-            wx.MessageBox(LEXT21ShadowedReadOnlyMsg, LEXT21ShadowedReadOnlyTitle, wx.OK | wx.ICON_INFORMATION, self)
-            return
         filename = self.exemplar.entry.fileName
         if is_protected_archive(filename, self._maxis_folder()):
             msg = LEXT21ReadOnlyBaseMsg if self.exemplar.IsT21() else (legacyFileErrorMsg % filename)
@@ -5013,7 +5010,7 @@ class NoteBookPanel(wx.Panel):
             return
         from .T21PropertiesDlg import T21PropertiesDialog
 
-        read_only = self.is_shadowed_copy or is_base_game_entry(self.exemplar.entry, self._maxis_folder())
+        read_only = is_base_game_entry(self.exemplar.entry, self._maxis_folder())
         reason = ""
         if read_only:
             reason = LEXT21ShadowedReadOnlyBar if self.is_shadowed_copy else LEXT21ReadOnlyBaseBar
@@ -6089,7 +6086,8 @@ class SC4NoteBook(wx.Notebook):
 
         if bAdd and len(self.descriptors):
             panel = self.GetCurrentPage()
-            if not panel.exemplar.modified:
+            # Another item in this tab closes its editor, so a tab with an open editor stays.
+            if not panel.exemplar.modified and not panel.lotEditorWin:
                 self.ReplaceCurrentPage(descriptor, virtualDAT)
                 self.SetPageImage(self.currentPage, img)
                 return self.currentPage
@@ -6494,7 +6492,7 @@ class MainFrame(wx.Frame):
         self.listItems.Bind(wx.EVT_LIST_BEGIN_DRAG, self.OnBeginDrag)
         self.listItems.Bind(wx.EVT_LIST_COL_END_DRAG, self.OnListColResize)
         self.Bind(wx.EVT_LIST_ITEM_SELECTED, self.OnItemListSelected, self.listItems)
-        self.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.OnItemListSelected, self.listItems)
+        self.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.OnItemListActivated, self.listItems)
         self.Bind(wx.EVT_LIST_ITEM_FOCUSED, self.OnItemListSelected, self.listItems)
         self.nb = SC4NoteBook(rightDownPanel, self)
         boxLeft = wx.BoxSizer(wx.VERTICAL)
@@ -7855,6 +7853,15 @@ class MainFrame(wx.Frame):
             elif self.listItemsCat.__class__.__name__ == 'DictWrapper':
                 self.FillPropList(row, not wx.GetKeyState(wx.WXK_CONTROL))
         return
+
+    def OnItemListActivated(self, event):
+        """Double-click or Enter: show the item, and open a T21 in the T21 Editor."""
+        self.OnItemListSelected(event)
+        idx = event.GetIndex()
+        if 0 <= idx < len(self.listItems.list_datas):
+            row = self.listItems.list_datas[idx]
+            if isinstance(row, T21Desc):
+                self.nb.open_t21_editor(row, self.virtualDAT)
 
     def OnTreeSearch(self, event):
         self.tree.FindCategory(self.treeSearch.GetValue(), after_selection=False)

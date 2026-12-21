@@ -314,18 +314,20 @@ class T21EditorMixin:
         return bar
 
     def _sync_t21_read_only_bar(self):
-        """Show the read-only line for a base-game or a shadowed T21, and hide it for the others."""
+        """Show the line for a read-only or a shadowed T21, and hide it for the others."""
         bar = getattr(self, "t21ReadOnlyBar", None)
         if bar is None:
             return
-        read_only = self.is_t21 and self._t21_cfg is not None and self._t21_is_read_only()
-        if read_only:
-            text, can_copy = self._t21_read_only_reason()
+        is_t21 = self.is_t21 and self._t21_cfg is not None
+        read_only = is_t21 and self._t21_is_read_only()
+        show = read_only or (is_t21 and bool(getattr(self._own_page(), "is_shadowed_copy", False)))
+        if show:
+            text, can_copy = self._t21_read_only_reason() if read_only else (LEXT21ShadowedBar, False)
             self._t21_read_only_lbl.SetLabel(text)
             self._t21_copy_btn.Show(can_copy)
             bar.Layout()
-        if bar.IsShown() != read_only:
-            bar.Show(read_only)
+        if bar.IsShown() != show:
+            bar.Show(show)
             bar.GetParent().Layout()
 
     def _t21_read_only_reason(self):
@@ -530,8 +532,6 @@ class T21EditorMixin:
             values[:] = self._shown_row(shown)
 
     def _t21_is_read_only(self):
-        if getattr(self._own_page(), "is_shadowed_copy", False):
-            return True
         return is_base_game_entry(self.exemplar.entry, getattr(getattr(self, "virtualDAT", None), "maxis_folder", None))
 
     def _t21_tile_viewer(self, tid):

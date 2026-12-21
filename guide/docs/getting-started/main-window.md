@@ -68,6 +68,9 @@ preview.
 
 Each open item has its own tab. The tab shows the item icon and name.
 
+- Select an item in the Resource List to show it in the current tab. If the current tab has
+  unsaved changes or an open editor window, the item opens in a new tab.
+- Hold `Ctrl` while you select an item to always open it in a new tab.
 - Middle-click a tab to close it.
 - Right-click a tab to open the tab menu: **Close Tab**, **Close Other Tabs**, **Close All Tabs**,
   or **Save All**.

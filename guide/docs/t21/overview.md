@@ -48,6 +48,7 @@ Some facts that surprise modders:
 | Category tree, **Network Lots (T21)** | All T21s of the loaded files |
 | **T21** menu → **New T21…** | Create a T21 for a network tile. See [New, Copy, Override and Remove](./new-and-copy). |
 | **T21** menu → **T21s per Tile…** | Every tile ID with its T21s, the pick odds and the errors. See [T21s per Tile and the Tile Picker](./tiles-and-picks). |
+| Double-click a T21 in the list | The [T21 Editor](./t21-editor) with that T21 |
 | Right-click the property table of a T21 | **Visual T21 Editor**, **T21 Properties…**, **Copy T21…** |
 | [T21 Editor](./t21-editor) | The tile, the props, the neighbouring tiles and the pattern |
 | [T21 Properties](./t21-properties) | All placement rules in one dialog |

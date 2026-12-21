@@ -176,14 +176,17 @@ def test_the_override_does_not_take_the_tab_of_a_shadowed_t21():
     assert SC4NoteBook._find_tab(nb, shadowed) == 0
 
 
-def test_a_shadowed_t21_tab_does_not_save(monkeypatch):
-    shown = []
-    monkeypatch.setattr(App.wx, "MessageBox", lambda *a: shown.append(a))
-    page = SimpleNamespace(is_shadowed_copy=True, exemplar=None)
+def test_only_a_base_game_t21_is_read_only():
+    from sc4pimx.SC4LotPreview import LotEditorWin
 
-    App.NoteBookPanel.OnSaveTab(page, None)
+    def read_only(standard):
+        entry = SimpleNamespace(bStandard=standard, fileName="lhd.dat")
+        ed = SimpleNamespace(exemplar=SimpleNamespace(entry=entry), virtualDAT=SimpleNamespace(maxis_folder=None),
+                             _own_page=lambda: SimpleNamespace(is_shadowed_copy=True))
+        return LotEditorWin._t21_is_read_only(ed)
 
-    assert shown and shown[0][0] == App.LEXT21ShadowedReadOnlyMsg
+    assert read_only(True)
+    assert not read_only(False)
 
 
 def test_a_read_only_t21_does_not_change(monkeypatch):
@@ -602,7 +605,7 @@ def test_a_drag_on_a_read_only_t21_asks_once(monkeypatch):
 
 def test_the_read_only_line_shows_why_and_offers_a_copy_for_a_base_game_t21():
     from sc4pimx.SC4LotPreview import LotEditorWin
-    from sc4pimx.translation import LEXT21ReadOnlyBaseBar, LEXT21ShadowedReadOnlyBar
+    from sc4pimx.translation import LEXT21ReadOnlyBaseBar, LEXT21ShadowedBar, LEXT21ShadowedReadOnlyBar
 
     ed = _read_only_editor(True)
     LotEditorWin._sync_t21_read_only_bar(ed)
@@ -614,6 +617,12 @@ def test_the_read_only_line_shows_why_and_offers_a_copy_for_a_base_game_t21():
     LotEditorWin._sync_t21_read_only_bar(ed)
     assert ed._t21_read_only_lbl.calls["SetLabel"] == (LEXT21ShadowedReadOnlyBar,)
     assert ed._t21_copy_btn.calls["Show"] == (False,)  # a copy of a shadowed T21 is not what the game uses
+
+    ed = _read_only_editor(False, shadowed=True)
+    LotEditorWin._sync_t21_read_only_bar(ed)
+    assert ed.t21ReadOnlyBar.shown  # editable, with a warning
+    assert ed._t21_read_only_lbl.calls["SetLabel"] == (LEXT21ShadowedBar,)
+    assert ed._t21_copy_btn.calls["Show"] == (False,)
 
     ed = _read_only_editor(False)
     LotEditorWin._sync_t21_read_only_bar(ed)
@@ -679,3 +688,36 @@ def test_the_editor_header_shows_the_status_and_the_file_of_the_t21():
     finally:
         editor_module.status_label = original
     assert text == "T21: Lamps   Base   SimCity_1.dat"
+
+
+def test_a_click_in_the_list_keeps_the_tab_with_an_open_editor(monkeypatch):
+    def click(editor):
+        replaced, added = [], []
+        page = SimpleNamespace(exemplar=SimpleNamespace(modified=False), lotEditorWin=editor)
+        viewer = SimpleNamespace(s3d_mesh=None)
+        nb = SimpleNamespace(
+            descriptors=[object()], currentPage=0, parent=SimpleNamespace(viewer=viewer),
+            GetCurrentPage=lambda: page, ReplaceCurrentPage=lambda d, v: replaced.append(d),
+            SetPageImage=lambda *a: None, _find_tab=lambda d: None, Freeze=lambda: None, Thaw=lambda: None,
+            AddPage=lambda *a: added.append(a[0]), ChangeSelection=lambda i: None, GetPageCount=lambda: 2)
+        monkeypatch.setattr(App, "NoteBookPanel", lambda _nb, d, _v: d)
+        desc = SimpleNamespace(name="T21", cats=[1])
+        SC4NoteBook.AddNewDesc(nb, desc, SimpleNamespace(categories={1: SimpleNamespace(imgIdx=0)}), True)
+        return replaced == [desc], added == [desc]
+
+    assert click(None) == (True, False)
+    assert click(object()) == (False, True)
+
+
+def test_a_double_click_in_the_list_opens_only_a_t21_in_the_editor():
+    selected, opened = [], []
+    t21 = App.T21Desc.__new__(App.T21Desc)
+    frame = SimpleNamespace(listItems=SimpleNamespace(list_datas=[t21, SimpleNamespace(name="Lot")]), virtualDAT=None,
+                            OnItemListSelected=selected.append,
+                            nb=SimpleNamespace(open_t21_editor=lambda desc, vdat: opened.append(desc)))
+
+    for index in (0, 1, -1):
+        App.MainFrame.OnItemListActivated(frame, SimpleNamespace(GetIndex=lambda i=index: i))
+
+    assert len(selected) == 3
+    assert len(opened) == 1 and opened[0] is t21

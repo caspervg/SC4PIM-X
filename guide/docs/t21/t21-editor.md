@@ -15,8 +15,8 @@ game picks on them.
 
 Do one of these steps:
 
-- Select **Network Lots (T21)** in the category tree. Double-click a T21 in the list. Then
-  right-click the property table and click **Visual T21 Editor**.
+- Select **Network Lots (T21)** in the category tree. Double-click a T21 in the list.
+- Right-click the property table of a T21 and click **Visual T21 Editor**.
 - In [T21s per Tile](./tiles-and-picks), select a T21 and click **Open in T21 Editor**.
 - In the T21 Editor, double-click a neighbouring tile. See
   [Open the T21 of a Neighbouring Tile](#open-the-t21-of-a-neighbouring-tile).
@@ -52,8 +52,10 @@ toolbar then tells you so, and the editor does not move, add or remove its props
 **Change it** or **Add a new T21** (see [New, Copy, Override and Remove](./new-and-copy)). The
 editor then shows the copy, in the same neighbourhood, and you can edit it.
 
-A **Shadowed** T21 is also read-only. It opens in its own tab, apart from the T21 that replaces
-it. Edit the T21 that replaces it instead.
+You can edit a **Shadowed** T21 in a plugin file, for example the RHD and LHD versions of one T21.
+It opens in its own tab, apart from the T21 that replaces it. The yellow line tells you that the
+game does not use this copy while the other file loads later. A base-game T21 that a plugin file
+replaces stays read-only.
 
 ## T21 Toolbar
 

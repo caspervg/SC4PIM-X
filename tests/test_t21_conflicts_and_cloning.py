@@ -478,3 +478,41 @@ def test_pattern_cells_leave_out_the_t21s_that_the_odds_leave_out():
     claims = pattern_claims([ok, no_zone, size0])
     assert len(claims) == 4
     assert claims[0][0] == [ok] and claims[1][1] == []
+
+
+def test_a_save_of_a_shadowed_t21_changes_only_its_own_file(tmp_path):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from sc4pimx.SC4PIMApp import NoteBookPanel
+
+    vdat = make_vdat()
+    paths = [str(tmp_path / name) for name in ("lhd.dat", "rhd.dat")]
+    for path, name in zip(paths, ("LHD", "RHD")):
+        entry, _ = _make_t21(vdat, 0x9001, name=name, file_name=path)
+        sibling, _ = _make_t21(vdat, 0x9002, name=name + " sibling", file_name=path)
+        write_t21_entries_to_dat(path, [entry, sibling], None)
+        vdat.addEntries(DatFile(path, None, True).entries, None, False, False)
+    tgi = (EXEMPLAR_TYPE_ID, T21_GROUP_ID, 0x9001)
+    [old] = vdat.shadowed_entries[tgi]
+    desc = vdat.AddT21Entry(old, shadowed=True)
+
+    def nothing(*_args):
+        return None
+
+    frame = SimpleNamespace(listItems=SimpleNamespace(Refresh=nothing),
+                            tree=SimpleNamespace(GetSelection=nothing, GetItemData=nothing))
+    page = SimpleNamespace(
+        is_shadowed_copy=True, descriptor=desc, exemplar=desc.exemplar, virtual_dat=vdat, lotEditorWin=None,
+        parent=SimpleNamespace(parent=frame), _maxis_folder=nothing, bSave=SimpleNamespace(Enable=nothing),
+        cbCompressOnSave=SimpleNamespace(GetValue=lambda: False, SetValue=nothing),
+        listProperties=SimpleNamespace(DeleteAllItems=nothing), FillTheList=nothing, _show_name_in_tab=nothing)
+    page._safe_exemplar_name = lambda: NoteBookPanel._safe_exemplar_name(page)
+    page.InternalSave = lambda path: NoteBookPanel.InternalSave(page, path)
+    T.apply_t21_config(desc.exemplar, replace(desc.to_config(), name="LHD edited"), vdat.properties)
+
+    NoteBookPanel.OnSaveTab(page, None)
+
+    names = [{tgi[2]: props[PROP_EXEMPLAR_NAME] for tgi, props in _read_dat(path, vdat).items()} for path in paths]
+    assert names == [{0x9001: ["LHD edited"], 0x9002: ["LHD sibling"]}, {0x9001: ["RHD"], 0x9002: ["RHD sibling"]}]
+    assert vdat.t21ShadowedDescriptors == [desc] and desc.name == "LHD edited"
