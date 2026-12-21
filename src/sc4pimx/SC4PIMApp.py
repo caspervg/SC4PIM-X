@@ -6495,7 +6495,7 @@ class MainFrame(wx.Frame):
         self.listItems.Bind(wx.EVT_LIST_BEGIN_DRAG, self.OnBeginDrag)
         self.listItems.Bind(wx.EVT_LIST_COL_END_DRAG, self.OnListColResize)
         self.Bind(wx.EVT_LIST_ITEM_SELECTED, self.OnItemListSelected, self.listItems)
-        self.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.OnItemListSelected, self.listItems)
+        self.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.OnItemListActivated, self.listItems)
         self.Bind(wx.EVT_LIST_ITEM_FOCUSED, self.OnItemListSelected, self.listItems)
         self.nb = SC4NoteBook(rightDownPanel, self)
         boxLeft = wx.BoxSizer(wx.VERTICAL)
@@ -7856,6 +7856,15 @@ class MainFrame(wx.Frame):
             elif self.listItemsCat.__class__.__name__ == 'DictWrapper':
                 self.FillPropList(row, not wx.GetKeyState(wx.WXK_CONTROL))
         return
+
+    def OnItemListActivated(self, event):
+        """Double-click or Enter: show the item, and open a T21 in the T21 Editor."""
+        self.OnItemListSelected(event)
+        idx = event.GetIndex()
+        if 0 <= idx < len(self.listItems.list_datas):
+            row = self.listItems.list_datas[idx]
+            if isinstance(row, T21Desc):
+                self.nb.open_t21_editor(row, self.virtualDAT)
 
     def OnTreeSearch(self, event):
         self.tree.FindCategory(self.treeSearch.GetValue(), after_selection=False)

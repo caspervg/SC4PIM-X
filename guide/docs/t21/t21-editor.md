@@ -15,8 +15,8 @@ game picks on them.
 
 Do one of these steps:
 
-- Select **Network Lots (T21)** in the category tree. Double-click a T21 in the list. Then
-  right-click the property table and click **Visual T21 Editor**.
+- Select **Network Lots (T21)** in the category tree. Double-click a T21 in the list.
+- Right-click the property table of a T21 and click **Visual T21 Editor**.
 - In [T21s per Tile](./tiles-and-picks), select a T21 and click **Open in T21 Editor**.
 - In the T21 Editor, double-click a neighbouring tile. See
   [Open the T21 of a Neighbouring Tile](#open-the-t21-of-a-neighbouring-tile).

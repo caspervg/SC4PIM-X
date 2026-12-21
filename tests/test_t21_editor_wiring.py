@@ -698,3 +698,17 @@ def test_a_click_in_the_list_keeps_the_tab_with_an_open_editor(monkeypatch):
 
     assert click(None) == (True, False)
     assert click(object()) == (False, True)
+
+
+def test_a_double_click_in_the_list_opens_only_a_t21_in_the_editor():
+    selected, opened = [], []
+    t21 = App.T21Desc.__new__(App.T21Desc)
+    frame = SimpleNamespace(listItems=SimpleNamespace(list_datas=[t21, SimpleNamespace(name="Lot")]), virtualDAT=None,
+                            OnItemListSelected=selected.append,
+                            nb=SimpleNamespace(open_t21_editor=lambda desc, vdat: opened.append(desc)))
+
+    for index in (0, 1, -1):
+        App.MainFrame.OnItemListActivated(frame, SimpleNamespace(GetIndex=lambda i=index: i))
+
+    assert len(selected) == 3
+    assert len(opened) == 1 and opened[0] is t21
