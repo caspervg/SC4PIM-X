@@ -176,14 +176,17 @@ def test_the_override_does_not_take_the_tab_of_a_shadowed_t21():
     assert SC4NoteBook._find_tab(nb, shadowed) == 0
 
 
-def test_a_shadowed_t21_tab_does_not_save(monkeypatch):
-    shown = []
-    monkeypatch.setattr(App.wx, "MessageBox", lambda *a: shown.append(a))
-    page = SimpleNamespace(is_shadowed_copy=True, exemplar=None)
+def test_only_a_base_game_t21_is_read_only():
+    from sc4pimx.SC4LotPreview import LotEditorWin
 
-    App.NoteBookPanel.OnSaveTab(page, None)
+    def read_only(standard):
+        entry = SimpleNamespace(bStandard=standard, fileName="lhd.dat")
+        ed = SimpleNamespace(exemplar=SimpleNamespace(entry=entry), virtualDAT=SimpleNamespace(maxis_folder=None),
+                             _own_page=lambda: SimpleNamespace(is_shadowed_copy=True))
+        return LotEditorWin._t21_is_read_only(ed)
 
-    assert shown and shown[0][0] == App.LEXT21ShadowedReadOnlyMsg
+    assert read_only(True)
+    assert not read_only(False)
 
 
 def test_a_read_only_t21_does_not_change(monkeypatch):
@@ -602,7 +605,7 @@ def test_a_drag_on_a_read_only_t21_asks_once(monkeypatch):
 
 def test_the_read_only_line_shows_why_and_offers_a_copy_for_a_base_game_t21():
     from sc4pimx.SC4LotPreview import LotEditorWin
-    from sc4pimx.translation import LEXT21ReadOnlyBaseBar, LEXT21ShadowedReadOnlyBar
+    from sc4pimx.translation import LEXT21ReadOnlyBaseBar, LEXT21ShadowedBar, LEXT21ShadowedReadOnlyBar
 
     ed = _read_only_editor(True)
     LotEditorWin._sync_t21_read_only_bar(ed)
@@ -614,6 +617,12 @@ def test_the_read_only_line_shows_why_and_offers_a_copy_for_a_base_game_t21():
     LotEditorWin._sync_t21_read_only_bar(ed)
     assert ed._t21_read_only_lbl.calls["SetLabel"] == (LEXT21ShadowedReadOnlyBar,)
     assert ed._t21_copy_btn.calls["Show"] == (False,)  # a copy of a shadowed T21 is not what the game uses
+
+    ed = _read_only_editor(False, shadowed=True)
+    LotEditorWin._sync_t21_read_only_bar(ed)
+    assert ed.t21ReadOnlyBar.shown  # editable, with a warning
+    assert ed._t21_read_only_lbl.calls["SetLabel"] == (LEXT21ShadowedBar,)
+    assert ed._t21_copy_btn.calls["Show"] == (False,)
 
     ed = _read_only_editor(False)
     LotEditorWin._sync_t21_read_only_bar(ed)

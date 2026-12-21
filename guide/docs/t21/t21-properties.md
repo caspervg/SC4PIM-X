@@ -22,8 +22,9 @@ change at once. The T21 is saved to its file only when you click **Save**.
 
 For a read-only T21, all controls are disabled, a line at the top tells why, and the dialog has
 **Close** instead of **OK** and **Cancel**. For a base-game T21, click **Copy T21…** to make a copy
-in your Plugins folder, and change the copy. A shadowed copy has no **Copy T21…** button: change the
-T21 that replaces it. See [New, Copy, Override and Remove](./new-and-copy).
+in your Plugins folder, and change the copy. A base-game T21 that a plugin file replaces has no
+**Copy T21…** button: change the T21 that replaces it. See
+[New, Copy, Override and Remove](./new-and-copy).
 
 ## Name and Network Tiles
 

@@ -3179,7 +3179,7 @@ class NoteBookPanel(wx.Panel):
         self.exemplar = descriptor.exemplar
         self.virtual_dat = virtual_dat
         self.lotEditorWin = None
-        # A shadowed T21 is read-only: the game uses the T21 that replaces it, so edits have no effect.
+        # The game uses the T21 that replaces a shadowed T21, so the editor shows a warning.
         self.is_shadowed_copy = bool(getattr(descriptor, 'is_shadowed', False))
         self.RebuildViewer()
         self.bClose = wx.Button(self, -1, propertyPageClose)
@@ -3825,9 +3825,6 @@ class NoteBookPanel(wx.Panel):
         return True
 
     def OnSaveTab(self, event):
-        if self.is_shadowed_copy:
-            wx.MessageBox(LEXT21ShadowedReadOnlyMsg, LEXT21ShadowedReadOnlyTitle, wx.OK | wx.ICON_INFORMATION, self)
-            return
         filename = self.exemplar.entry.fileName
         if is_protected_archive(filename, self._maxis_folder()):
             msg = LEXT21ReadOnlyBaseMsg if self.exemplar.IsT21() else (legacyFileErrorMsg % filename)
@@ -5013,7 +5010,7 @@ class NoteBookPanel(wx.Panel):
             return
         from .T21PropertiesDlg import T21PropertiesDialog
 
-        read_only = self.is_shadowed_copy or is_base_game_entry(self.exemplar.entry, self._maxis_folder())
+        read_only = is_base_game_entry(self.exemplar.entry, self._maxis_folder())
         reason = ""
         if read_only:
             reason = LEXT21ShadowedReadOnlyBar if self.is_shadowed_copy else LEXT21ReadOnlyBaseBar
