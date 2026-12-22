@@ -1,194 +1,107 @@
-"""Shader support for SC4-style S3D preview lighting."""
+"""GLSL programs for the S3D preview lighting and projective shadows."""
 import math
 
 import numpy
 from OpenGL.GL import (
-    GL_FRAGMENT_SHADER,
-    GL_INVALID_INDEX,
-    GL_LINK_STATUS,
-    GL_STREAM_DRAW,
-    GL_TRUE,
-    GL_UNIFORM_BUFFER,
-    GL_VERTEX_SHADER,
-    glBindBuffer,
-    glBindBufferBase,
-    glBindVertexArray,
-    glBufferData,
-    glBufferSubData,
-    glDeleteBuffers,
-    glDeleteProgram,
-    glDeleteVertexArrays,
-    glGenBuffers,
-    glGenVertexArrays,
-    glGetProgramInfoLog,
-    glGetProgramiv,
-    glGetUniformBlockIndex,
-    glGetUniformLocation,
-    glUniform1f,
-    glUniform1i,
-    glUniform3f,
-    glUniform4f,
-    glUniformBlockBinding,
-    glUniformMatrix3fv,
-    glUniformMatrix4fv,
-    glUseProgram,
+    GL_FRAGMENT_SHADER, GL_INVALID_INDEX, GL_LINK_STATUS, GL_STREAM_DRAW, GL_TRUE, GL_UNIFORM_BUFFER,
+    GL_VERTEX_SHADER, glBindBuffer, glBindBufferBase, glBindVertexArray, glBufferData, glBufferSubData,
+    glDeleteBuffers, glDeleteProgram, glDeleteVertexArrays, glGenBuffers, glGenVertexArrays, glGetProgramInfoLog,
+    glGetProgramiv, glGetUniformBlockIndex, glGetUniformLocation, glUniform1f, glUniform1i, glUniform3f, glUniform4f,
+    glUniformBlockBinding, glUniformMatrix4fv, glUseProgram,
 )
 from OpenGL.GL.shaders import compileProgram, compileShader
 
-# OpenGL 3.3 guarantees GL_MAX_UNIFORM_BLOCK_SIZE >= 16384 bytes (256 mat4s).
+# GL 3.3 guarantees a 16 KiB uniform block, i.e. 256 mat4.
 MAX_S3D_INSTANCES = 256
 _INSTANCE_UBO_BINDING = 0
 _INSTANCE_UBO_BYTES = MAX_S3D_INSTANCES * 16 * 4
 
 
-def _compile_program(*shaders):
-    """compileProgram wrapper that binds a temporary VAO.
-
-    macOS Core Profile raises ShaderValidationError if no VAO is bound during
-    glValidateProgram, which PyOpenGL calls inside compileProgram.
-    """
-    tmp_vao = int(glGenVertexArrays(1))
-    glBindVertexArray(tmp_vao)
-    try:
-        return compileProgram(*shaders)
-    finally:
-        glBindVertexArray(0)
-        glDeleteVertexArrays(1, [tmp_vao])
-
-
 def _normalize(vec3):
-    length = math.sqrt(sum(component * component for component in vec3))
+    length = math.sqrt(sum(c * c for c in vec3))
     if length <= 1.0e-6:
         return (0.0, 1.0, 0.0)
-    return tuple(component / length for component in vec3)
+    return tuple(c / length for c in vec3)
 
 
-# Approximate the proven Mac GetModelLight/GetColor path:
-# GetColor(terrainNormal) -> lerp toward white by (1 - terrainShadowAmount)
-# -> multiply by current global light color.
+# Modelled on the Mac game's GetModelLight/GetColor.
 DAY_PRESET = {
-    'global_color': (1.0, 1.0, 1.0),
-    'ambient_color': (0.05, 0.05, 0.05),
-    'sun_dir': _normalize((-1.0, 1.0, 1.0)),
-    'sun_color': (1.0, 1.0, 0.8),
-    'sky_dir': _normalize((1.0, 0.5, -1.0)),
-    'sky_color': (0.0, 0.1, 0.5),
-    'terrain_normal': (0.0, 1.0, 0.0),
-    'terrain_shadow_amount': 0.40,
-    'use_environment_map': False,
-    'environment_color': (1.0, 1.0, 1.0),
+    "global_color": (1.0, 1.0, 1.0),
+    "ambient_color": (0.05, 0.05, 0.05),
+    "sun_dir": _normalize((-1.0, 1.0, 1.0)),
+    "sun_color": (1.0, 1.0, 0.8),
+    "sky_dir": _normalize((1.0, 0.5, -1.0)),
+    "sky_color": (0.0, 0.1, 0.5),
+    "terrain_normal": (0.0, 1.0, 0.0),
+    "terrain_shadow_amount": 0.40,
+    "use_environment_map": False,
+    "environment_color": (1.0, 1.0, 1.0),
 }
+NIGHT_PRESET = {**DAY_PRESET, "global_color": (0.50, 0.50, 0.50)}
+_LIGHT_VECTORS = ("global_color", "ambient_color", "sun_dir", "sun_color", "sky_dir", "sky_color", "terrain_normal")
 
-NIGHT_PRESET = {
-    'global_color': (0.50, 0.50, 0.50),
-    'ambient_color': (0.05, 0.05, 0.05),
-    'sun_dir': _normalize((-1.0, 1.0, 1.0)),
-    'sun_color': (1.0, 1.0, 0.8),
-    'sky_dir': _normalize((1.0, 0.5, -1.0)),
-    'sky_color': (0.0, 0.1, 0.5),
-    'terrain_normal': (0.0, 1.0, 0.0),
-    'terrain_shadow_amount': 0.40,
-    'use_environment_map': False,
-    'environment_color': (1.0, 1.0, 1.0),
-}
-
-
-VERTEX_SHADER = """
-#version 330 core
-
-// Explicit core-profile attributes and CPU-computed matrices keep all model
-// draws on the same hardware path on Windows, Linux and macOS.
+VERTEX_SHADER = SHADOW_VERTEX_SHADER = """#version 330 core
 layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec2 a_texcoord;
-
 uniform mat4 u_mvp;
 uniform int u_instanced;
-
-layout(std140) uniform InstanceTransforms {
-    mat4 u_instance_mvp[256];
-};
-
+layout(std140) uniform InstanceTransforms { mat4 u_instance_mvp[256]; };
 out vec2 v_texcoord;
-
-void main(void)
-{
-    mat4 model_mvp = u_instanced != 0 ? u_instance_mvp[gl_InstanceID] : u_mvp;
+void main() {
     v_texcoord = a_texcoord;
-    gl_Position = model_mvp * vec4(a_position, 1.0);
+    gl_Position = (u_instanced != 0 ? u_instance_mvp[gl_InstanceID] : u_mvp) * vec4(a_position, 1.0);
 }
 """
 
-
-FRAGMENT_SHADER = """
-#version 330 core
-
+_FRAGMENT_HEAD = """#version 330 core
 uniform sampler2D u_texture;
-uniform sampler2D u_night_texture;
-uniform int u_night;
-uniform vec3 u_global_color;
-uniform vec3 u_ambient_color;
-uniform vec3 u_sun_dir;
-uniform vec3 u_sun_color;
-uniform vec3 u_sky_dir;
-uniform vec3 u_sky_color;
-uniform vec3 u_terrain_normal;
-uniform float u_terrain_shadow_amount;
-uniform int u_use_environment_map;
-uniform vec3 u_environment_color;
-uniform float u_prelit;
-uniform float u_emissive;
 uniform int u_alpha_func;
 uniform float u_alpha_threshold;
 uniform int u_textured;
-
 in vec2 v_texcoord;
 out vec4 out_color;
-
-bool alpha_passes(float alpha)
-{
-    if (u_alpha_func == 0) return false;
-    if (u_alpha_func == 1) return alpha < u_alpha_threshold;
-    if (u_alpha_func == 2) return abs(alpha - u_alpha_threshold) <= (1.0 / 255.0);
-    if (u_alpha_func == 3) return alpha <= u_alpha_threshold;
-    if (u_alpha_func == 4) return alpha > u_alpha_threshold;
-    if (u_alpha_func == 5) return abs(alpha - u_alpha_threshold) > (1.0 / 255.0);
-    if (u_alpha_func == 6) return alpha >= u_alpha_threshold;
+bool alpha_passes(float a) {
+    float t = u_alpha_threshold, step8 = 1.0 / 255.0;
+    switch (u_alpha_func) {
+        case 0: return false;
+        case 1: return a < t;
+        case 2: return abs(a - t) <= step8;
+        case 3: return a <= t;
+        case 4: return a > t;
+        case 5: return abs(a - t) > step8;
+        case 6: return a >= t;
+    }
     return true;
 }
+"""
 
-vec3 sc4_getcolor(vec3 normal)
-{
-    if (u_use_environment_map != 0)
-        return clamp(u_environment_color, 0.0, 1.0);
-    float sun_amount = max(dot(normal, normalize(u_sun_dir)), 0.0);
-    float sky_amount = max(dot(normal, normalize(u_sky_dir)), 0.0);
-    vec3 lit = u_ambient_color;
-    lit += sun_amount * u_sun_color;
-    lit += sky_amount * u_sky_color;
-    return clamp(lit, 0.0, 1.0);
+FRAGMENT_SHADER = _FRAGMENT_HEAD + """
+uniform sampler2D u_night_texture;
+uniform int u_night;
+uniform vec3 u_global_color, u_ambient_color, u_sun_dir, u_sun_color, u_sky_dir, u_sky_color;
+uniform vec3 u_terrain_normal, u_environment_color;
+uniform float u_terrain_shadow_amount, u_prelit, u_emissive;
+uniform int u_use_environment_map;
+vec3 model_light() {
+    vec3 base;
+    if (u_use_environment_map != 0) {
+        base = u_environment_color;
+    } else {
+        vec3 n = normalize(u_terrain_normal);
+        base = u_ambient_color + max(dot(n, normalize(u_sun_dir)), 0.0) * u_sun_color
+            + max(dot(n, normalize(u_sky_dir)), 0.0) * u_sky_color;
+    }
+    base = clamp(base, 0.0, 1.0);
+    return clamp(mix(base, vec3(1.0), 1.0 - u_terrain_shadow_amount) * u_global_color, 0.0, 1.0);
 }
-
-vec3 sc4_getmodellight()
-{
-    vec3 base = sc4_getcolor(normalize(u_terrain_normal));
-    vec3 shadow_lifted = mix(base, vec3(1.0, 1.0, 1.0), 1.0 - u_terrain_shadow_amount);
-    return clamp(shadow_lifted * u_global_color, 0.0, 1.0);
-}
-
-void main(void)
-{
+void main() {
+    // red marks a missing texture
     vec4 texel = u_textured != 0 ? texture(u_texture, v_texcoord) : vec4(1.0, 0.0, 0.0, 1.0);
-    if (!alpha_passes(texel.a))
-        discard;
-    // Framebuffer-blended materials (light flares / lit windows) are
-    // self-illuminated: keep them full-bright so their glow is not dimmed by
-    // night lighting and washed out under additive blending.
-    float unlit = max(u_prelit, u_emissive);
-    vec3 lighting = mix(sc4_getmodellight(), vec3(1.0, 1.0, 1.0), unlit);
-    out_color = vec4(texel.rgb * lighting, texel.a);
-    // Nightlights: the game's second texture layer in decal mode. It goes over
-    // the lit colour, so lit windows keep full brightness; the day alpha stays.
+    if (!alpha_passes(texel.a)) discard;
+    vec3 light = mix(model_light(), vec3(1.0), max(u_prelit, u_emissive));
+    out_color = vec4(texel.rgb * light, texel.a);
+    // night lights are a decal over the lit colour; the day alpha stays
     if (u_textured != 0 && u_night != 0) {
         vec4 night = texture(u_night_texture, v_texcoord);
         out_color.rgb = mix(out_color.rgb, night.rgb, night.a);
@@ -196,57 +109,45 @@ void main(void)
 }
 """
 
+SHADOW_FRAGMENT_SHADER = _FRAGMENT_HEAD + """
+uniform vec4 u_uv_bounds;
+void main() {
+    const float eps = 0.00001;
+    if (u_textured != 0 && (any(lessThan(v_texcoord, u_uv_bounds.xy - eps))
+            || any(greaterThan(v_texcoord, u_uv_bounds.zw + eps))))
+        discard;
+    if (!alpha_passes(u_textured != 0 ? texture(u_texture, v_texcoord).a : 1.0)) discard;
+    out_color = vec4(1.0);  // colour writes are off; the caller composites through the stencil mask
+}
+"""
 
-def _create_instance_ubo(program):
-    block_index = glGetUniformBlockIndex(program, 'InstanceTransforms')
-    if block_index != GL_INVALID_INDEX:
-        glUniformBlockBinding(program, block_index, _INSTANCE_UBO_BINDING)
-    ubo = int(glGenBuffers(1))
-    glBindBuffer(GL_UNIFORM_BUFFER, ubo)
-    glBufferData(GL_UNIFORM_BUFFER, _INSTANCE_UBO_BYTES, None, GL_STREAM_DRAW)
-    glBindBuffer(GL_UNIFORM_BUFFER, 0)
-    return ubo
+
+def _compile_program(*shaders):
+    # macOS core profile fails validation inside compileProgram unless a VAO is bound.
+    vao = int(glGenVertexArrays(1))
+    glBindVertexArray(vao)
+    try:
+        return compileProgram(*shaders)
+    finally:
+        glBindVertexArray(0)
+        glDeleteVertexArrays(1, [vao])
 
 
-class SC4LightingProgram:
-    """Small wrapper around the S3D preview lighting shader."""
-
-    def __init__(self):
-        self.program = _compile_program(
-            compileShader(VERTEX_SHADER, GL_VERTEX_SHADER),
-            compileShader(FRAGMENT_SHADER, GL_FRAGMENT_SHADER),
-        )
+class _InstancedProgram:
+    def __init__(self, vertex, fragment, uniforms):
+        self.program = _compile_program(compileShader(vertex, GL_VERTEX_SHADER),
+                                        compileShader(fragment, GL_FRAGMENT_SHADER))
         if glGetProgramiv(self.program, GL_LINK_STATUS) != GL_TRUE:
             raise RuntimeError(glGetProgramInfoLog(self.program))
-        self._uniforms = {
-            'texture': glGetUniformLocation(self.program, 'u_texture'),
-            'night_texture': glGetUniformLocation(self.program, 'u_night_texture'),
-            'night': glGetUniformLocation(self.program, 'u_night'),
-            'global_color': glGetUniformLocation(self.program, 'u_global_color'),
-            'ambient_color': glGetUniformLocation(self.program, 'u_ambient_color'),
-            'sun_dir': glGetUniformLocation(self.program, 'u_sun_dir'),
-            'sun_color': glGetUniformLocation(self.program, 'u_sun_color'),
-            'sky_dir': glGetUniformLocation(self.program, 'u_sky_dir'),
-            'sky_color': glGetUniformLocation(self.program, 'u_sky_color'),
-            'terrain_normal': glGetUniformLocation(self.program, 'u_terrain_normal'),
-            'terrain_shadow_amount': glGetUniformLocation(self.program, 'u_terrain_shadow_amount'),
-            'use_environment_map': glGetUniformLocation(self.program, 'u_use_environment_map'),
-            'environment_color': glGetUniformLocation(self.program, 'u_environment_color'),
-            'prelit': glGetUniformLocation(self.program, 'u_prelit'),
-            'emissive': glGetUniformLocation(self.program, 'u_emissive'),
-            'mvp': glGetUniformLocation(self.program, 'u_mvp'),
-            'instanced': glGetUniformLocation(self.program, 'u_instanced'),
-            'alpha_func': glGetUniformLocation(self.program, 'u_alpha_func'),
-            'alpha_threshold': glGetUniformLocation(self.program, 'u_alpha_threshold'),
-            'textured': glGetUniformLocation(self.program, 'u_textured'),
-        }
-        self._instance_ubo = _create_instance_ubo(self.program)
-        # Identity of the lighting_state dict whose values are currently
-        # uploaded. Uniforms persist in the program object, so when the same
-        # (cached, immutable) dict comes back the ~12 lighting uploads are
-        # skipped — with per-exemplar states deduped to a handful of shared
-        # dicts this drops lighting uploads from per-mesh to per-transition.
-        self._current_lighting = None
+        names = ["texture", "mvp", "instanced", "alpha_func", "alpha_threshold", "textured", *uniforms]
+        self._uniforms = {name: glGetUniformLocation(self.program, "u_" + name) for name in names}
+        block = glGetUniformBlockIndex(self.program, "InstanceTransforms")
+        if block != GL_INVALID_INDEX:
+            glUniformBlockBinding(self.program, block, _INSTANCE_UBO_BINDING)
+        self._instance_ubo = int(glGenBuffers(1))
+        glBindBuffer(GL_UNIFORM_BUFFER, self._instance_ubo)
+        glBufferData(GL_UNIFORM_BUFFER, _INSTANCE_UBO_BYTES, None, GL_STREAM_DRAW)
+        glBindBuffer(GL_UNIFORM_BUFFER, 0)
         self._bound = False
         self._instanced_mode = None
         self._material_state = None
@@ -256,287 +157,144 @@ class SC4LightingProgram:
             glUseProgram(self.program)
             self._bound = True
 
-    def _set_lighting(self, lighting_state):
-        if lighting_state is self._current_lighting:
+    def _set_instanced(self, mode):
+        if self._instanced_mode != mode:
+            glUniform1i(self._uniforms["instanced"], mode)
+            self._instanced_mode = mode
+
+    def _upload_matrix(self, mvp):
+        # math matrices are row-major, hence transpose=GL_TRUE
+        glUniformMatrix4fv(self._uniforms["mvp"], 1, GL_TRUE, numpy.ascontiguousarray(mvp, dtype=numpy.float32))
+
+    def _upload_instances(self, mvps):
+        data = numpy.ascontiguousarray(numpy.asarray(mvps, dtype=numpy.float32).transpose(0, 2, 1))
+        glBindBufferBase(GL_UNIFORM_BUFFER, _INSTANCE_UBO_BINDING, self._instance_ubo)
+        glBufferSubData(GL_UNIFORM_BUFFER, 0, data.nbytes, data)
+
+    def unbind(self):
+        self._bound = False
+        glUseProgram(0)
+
+    def release_gl(self):
+        self._bound = False
+        if getattr(self, "_instance_ubo", 0):
+            glDeleteBuffers(1, [self._instance_ubo])
+            self._instance_ubo = 0
+        if self.program:
+            glDeleteProgram(self.program)
+            self.program = 0
+
+
+class SC4LightingProgram(_InstancedProgram):
+    def __init__(self):
+        super().__init__(VERTEX_SHADER, FRAGMENT_SHADER, (
+            "night_texture", "night", *_LIGHT_VECTORS, "terrain_shadow_amount", "use_environment_map",
+            "environment_color", "prelit", "emissive"))
+        self._current_lighting = None
+
+    def _set_lighting(self, state):
+        # State dicts are cached and immutable, and uniforms persist: upload only when the dict changes.
+        if state is self._current_lighting:
             return
-        self._current_lighting = lighting_state
-        glUniform1i(self._uniforms['texture'], 0)
-        glUniform1i(self._uniforms['night_texture'], 1)
-        self._set_vec3('global_color', lighting_state['global_color'])
-        self._set_vec3('ambient_color', lighting_state['ambient_color'])
-        self._set_vec3('sun_dir', lighting_state['sun_dir'])
-        self._set_vec3('sun_color', lighting_state['sun_color'])
-        self._set_vec3('sky_dir', lighting_state['sky_dir'])
-        self._set_vec3('sky_color', lighting_state['sky_color'])
-        self._set_vec3('terrain_normal', lighting_state['terrain_normal'])
-        glUniform1f(
-            self._uniforms['terrain_shadow_amount'],
-            float(lighting_state['terrain_shadow_amount']),
-        )
-        glUniform1i(
-            self._uniforms['use_environment_map'],
-            1 if lighting_state.get('use_environment_map') else 0,
-        )
-        self._set_vec3(
-            'environment_color', lighting_state.get('environment_color', (1.0, 1.0, 1.0)),
-        )
-        glUniform1f(self._uniforms['prelit'], 1.0 if lighting_state.get('prelit') else 0.0)
+        self._current_lighting = state
+        uniforms = self._uniforms
+        glUniform1i(uniforms["texture"], 0)
+        glUniform1i(uniforms["night_texture"], 1)
+        for name in _LIGHT_VECTORS:
+            self._set_vec3(name, state[name])
+        glUniform1f(uniforms["terrain_shadow_amount"], float(state["terrain_shadow_amount"]))
+        glUniform1i(uniforms["use_environment_map"], 1 if state.get("use_environment_map") else 0)
+        self._set_vec3("environment_color", state.get("environment_color", (1.0, 1.0, 1.0)))
+        glUniform1f(uniforms["prelit"], 1.0 if state.get("prelit") else 0.0)
+
+    def _set_vec3(self, name, value):
+        glUniform3f(self._uniforms[name], float(value[0]), float(value[1]), float(value[2]))
 
     def bind(self, lighting_state, mvp, normal_matrix=None):
         self._use()
         self._set_lighting(lighting_state)
-        if self._instanced_mode != 0:
-            glUniform1i(self._uniforms['instanced'], 0)
-            self._instanced_mode = 0
-        self._upload_explicit_matrices(mvp, normal_matrix)
+        self._set_instanced(0)
+        self._upload_matrix(mvp)
 
     def bind_instanced(self, lighting_state, mvps, normal_matrices=None):
-        """Bind lighting plus up to MAX_S3D_INSTANCES per-instance transforms."""
         count = len(mvps)
         if count == 0 or count > MAX_S3D_INSTANCES:
-            raise ValueError(
-                f'S3D instance batch must contain 1..{MAX_S3D_INSTANCES} transforms'
-            )
+            raise ValueError(f"S3D instance batch must contain 1..{MAX_S3D_INSTANCES} transforms")
         if normal_matrices is not None and len(normal_matrices) != count:
-            raise ValueError(
-                f'S3D instance batch must contain 1..{MAX_S3D_INSTANCES} matching transforms'
-            )
+            raise ValueError(f"S3D instance batch must contain 1..{MAX_S3D_INSTANCES} matching transforms")
         self._use()
         self._set_lighting(lighting_state)
-        if self._instanced_mode != 1:
-            glUniform1i(self._uniforms['instanced'], 1)
-            self._instanced_mode = 1
-        mvp_data = numpy.ascontiguousarray(
-            numpy.asarray(mvps, dtype=numpy.float32).transpose(0, 2, 1)
-        )
-        glBindBufferBase(GL_UNIFORM_BUFFER, _INSTANCE_UBO_BINDING, self._instance_ubo)
-        glBufferSubData(GL_UNIFORM_BUFFER, 0, mvp_data.nbytes, mvp_data)
+        self._set_instanced(1)
+        self._upload_instances(mvps)
 
-    def set_material(self, alpha_func=7, alpha_threshold=0.0, textured=True,
-                     emissive=False, night=False):
+    def set_material(self, alpha_func=7, alpha_threshold=0.0, textured=True, emissive=False, night=False):
         state = (int(alpha_func), float(alpha_threshold), 1 if textured else 0, 1.0 if emissive else 0.0,
                  1 if night else 0)
         if state == self._material_state:
             return
         self._material_state = state
-        glUniform1i(self._uniforms['alpha_func'], state[0])
-        glUniform1f(self._uniforms['alpha_threshold'], state[1])
-        glUniform1i(self._uniforms['textured'], state[2])
-        glUniform1f(self._uniforms['emissive'], state[3])
-        glUniform1i(self._uniforms['night'], state[4])
-
-    def _upload_explicit_matrices(self, mvp, normal_matrix=None):
-        """Upload caller-computed math matrices (row-major -> transpose=GL_TRUE)."""
-        mvp = numpy.ascontiguousarray(mvp, dtype=numpy.float32)
-        glUniformMatrix4fv(self._uniforms['mvp'], 1, GL_TRUE, mvp)
-
-    def unbind(self):
-        self._bound = False
-        glUseProgram(0)
-
-    def release_gl(self):
-        self._bound = False
-        if getattr(self, '_instance_ubo', 0):
-            glDeleteBuffers(1, [self._instance_ubo])
-            self._instance_ubo = 0
-        if self.program:
-            glDeleteProgram(self.program)
-            self.program = 0
-
-    def _set_vec3(self, name, value):
-        glUniform3f(self._uniforms[name], float(value[0]), float(value[1]), float(value[2]))
+        glUniform1i(self._uniforms["alpha_func"], state[0])
+        glUniform1f(self._uniforms["alpha_threshold"], state[1])
+        glUniform1i(self._uniforms["textured"], state[2])
+        glUniform1f(self._uniforms["emissive"], state[3])
+        glUniform1i(self._uniforms["night"], state[4])
 
 
-SHADOW_VERTEX_SHADER = """
-#version 330 core
-
-layout(location = 0) in vec3 a_position;
-layout(location = 1) in vec3 a_normal;   // unused; kept for VAO layout parity
-layout(location = 2) in vec2 a_texcoord;
-
-uniform mat4 u_mvp;
-uniform int u_instanced;
-
-layout(std140) uniform InstanceTransforms {
-    mat4 u_instance_mvp[256];
-};
-
-out vec2 v_texcoord;
-
-void main(void)
-{
-    mat4 model_mvp = u_instanced != 0 ? u_instance_mvp[gl_InstanceID] : u_mvp;
-    v_texcoord = a_texcoord;
-    gl_Position = model_mvp * vec4(a_position, 1.0);
-}
-"""
-
-
-SHADOW_FRAGMENT_SHADER = """
-#version 330 core
-
-uniform sampler2D u_texture;
-uniform int u_alpha_func;
-uniform float u_alpha_threshold;
-uniform int u_textured;
-uniform vec4 u_uv_bounds;
-
-in vec2 v_texcoord;
-out vec4 out_color;
-
-bool alpha_passes(float alpha)
-{
-    if (u_alpha_func == 0) return false;
-    if (u_alpha_func == 1) return alpha < u_alpha_threshold;
-    if (u_alpha_func == 2) return abs(alpha - u_alpha_threshold) <= (1.0 / 255.0);
-    if (u_alpha_func == 3) return alpha <= u_alpha_threshold;
-    if (u_alpha_func == 4) return alpha > u_alpha_threshold;
-    if (u_alpha_func == 5) return abs(alpha - u_alpha_threshold) > (1.0 / 255.0);
-    if (u_alpha_func == 6) return alpha >= u_alpha_threshold;
-    return true;
-}
-
-void main(void)
-{
-    const float bounds_epsilon = 0.00001;
-    if (u_textured != 0 &&
-        (v_texcoord.x < u_uv_bounds.x - bounds_epsilon ||
-         v_texcoord.y < u_uv_bounds.y - bounds_epsilon ||
-         v_texcoord.x > u_uv_bounds.z + bounds_epsilon ||
-         v_texcoord.y > u_uv_bounds.w + bounds_epsilon))
-        discard;
-    // The model's prerendered texture alpha is the silhouette: a fragment that
-    // passes the model's own alpha test belongs to the caster and casts shadow.
-    float alpha = u_textured != 0 ? texture(u_texture, v_texcoord).a : 1.0;
-    if (!alpha_passes(alpha))
-        discard;
-    // Colour writes are disabled during coverage accumulation. A value is
-    // still required by GLSL, but the caller composites the profile colour
-    // exactly once through the completed stencil mask.
-    out_color = vec4(1.0);
-}
-"""
-
-
-class SC4ShadowProgram:
-    """Projective ground-decal shadow caster with an alpha-masked silhouette.
-
-    Mirrors the ``SC4LightingProgram`` draw interface (``bind_instanced`` /
-    ``set_material`` / ``unbind``) so it can be passed straight to
-    ``S3DMesh.draw``/``draw_instanced``. The mesh supplies a fitted ground
-    receiver decal; this program preserves texture-alpha discard while the
-    caller records surviving fragments in a stencil coverage mask.
-    """
+class SC4ShadowProgram(_InstancedProgram):
+    """Alpha-masked shadow decal caster with the draw interface of SC4LightingProgram."""
 
     def __init__(self):
-        self.program = _compile_program(
-            compileShader(SHADOW_VERTEX_SHADER, GL_VERTEX_SHADER),
-            compileShader(SHADOW_FRAGMENT_SHADER, GL_FRAGMENT_SHADER),
-        )
-        if glGetProgramiv(self.program, GL_LINK_STATUS) != GL_TRUE:
-            raise RuntimeError(glGetProgramInfoLog(self.program))
-        self._uniforms = {
-            'texture': glGetUniformLocation(self.program, 'u_texture'),
-            'mvp': glGetUniformLocation(self.program, 'u_mvp'),
-            'instanced': glGetUniformLocation(self.program, 'u_instanced'),
-            'alpha_func': glGetUniformLocation(self.program, 'u_alpha_func'),
-            'alpha_threshold': glGetUniformLocation(self.program, 'u_alpha_threshold'),
-            'textured': glGetUniformLocation(self.program, 'u_textured'),
-            'uv_bounds': glGetUniformLocation(self.program, 'u_uv_bounds'),
-        }
-        self._instance_ubo = _create_instance_ubo(self.program)
+        super().__init__(SHADOW_VERTEX_SHADER, SHADOW_FRAGMENT_SHADER, ("uv_bounds",))
         self._texture_initialized = False
-        self._bound = False
-        self._instanced_mode = None
-        self._material_state = None
         self._uv_bounds_state = None
 
     def _use(self):
-        if not self._bound:
-            glUseProgram(self.program)
-            self._bound = True
+        super()._use()
         if not self._texture_initialized:
             self._texture_initialized = True
-            glUniform1i(self._uniforms['texture'], 0)
+            glUniform1i(self._uniforms["texture"], 0)
 
     def bind(self, lighting_state, mvp, normal_matrix=None):
         self._use()
-        if self._instanced_mode != 0:
-            glUniform1i(self._uniforms['instanced'], 0)
-            self._instanced_mode = 0
-        mvp = numpy.ascontiguousarray(mvp, dtype=numpy.float32)
-        glUniformMatrix4fv(self._uniforms['mvp'], 1, GL_TRUE, mvp)
+        self._set_instanced(0)
+        self._upload_matrix(mvp)
 
     def bind_instanced(self, lighting_state, mvps, normal_matrices=None):
-        count = len(mvps)
-        if count == 0 or count > MAX_S3D_INSTANCES:
-            raise ValueError(
-                f'shadow instance batch must contain 1..{MAX_S3D_INSTANCES} transforms'
-            )
+        if not 0 < len(mvps) <= MAX_S3D_INSTANCES:
+            raise ValueError(f"shadow instance batch must contain 1..{MAX_S3D_INSTANCES} transforms")
         self._use()
-        if self._instanced_mode != 1:
-            glUniform1i(self._uniforms['instanced'], 1)
-            self._instanced_mode = 1
-        mvp_data = numpy.ascontiguousarray(
-            numpy.asarray(mvps, dtype=numpy.float32).transpose(0, 2, 1)
-        )
-        glBindBufferBase(GL_UNIFORM_BUFFER, _INSTANCE_UBO_BINDING, self._instance_ubo)
-        glBufferSubData(GL_UNIFORM_BUFFER, 0, mvp_data.nbytes, mvp_data)
+        self._set_instanced(1)
+        self._upload_instances(mvps)
 
-    def set_material(self, alpha_func=7, alpha_threshold=0.0, textured=True,
-                     emissive=False, night=False):
+    def set_material(self, alpha_func=7, alpha_threshold=0.0, textured=True, emissive=False, night=False):
         state = (int(alpha_func), float(alpha_threshold), 1 if textured else 0)
         if state == self._material_state:
             return
         self._material_state = state
-        glUniform1i(self._uniforms['alpha_func'], state[0])
-        glUniform1f(self._uniforms['alpha_threshold'], state[1])
-        glUniform1i(self._uniforms['textured'], state[2])
+        glUniform1i(self._uniforms["alpha_func"], state[0])
+        glUniform1f(self._uniforms["alpha_threshold"], state[1])
+        glUniform1i(self._uniforms["textured"], state[2])
 
     def set_uv_bounds(self, bounds):
-        state = (float(bounds[0]), float(bounds[1]), float(bounds[2]), float(bounds[3]))
-        if state == self._uv_bounds_state:
-            return
-        self._uv_bounds_state = state
-        glUniform4f(self._uniforms['uv_bounds'], state[0], state[1], state[2], state[3])
-
-    def unbind(self):
-        self._bound = False
-        glUseProgram(0)
-
-    def release_gl(self):
-        self._bound = False
-        if getattr(self, '_instance_ubo', 0):
-            glDeleteBuffers(1, [self._instance_ubo])
-            self._instance_ubo = 0
-        if self.program:
-            glDeleteProgram(self.program)
-            self.program = 0
+        state = tuple(float(v) for v in bounds[:4])
+        if state != self._uv_bounds_state:
+            self._uv_bounds_state = state
+            glUniform4f(self._uniforms["uv_bounds"], *state)
 
 
 def approximate_model_light(lighting_state):
-    """CPU-side counterpart to the preview shader's GetModelLight approximation."""
-    if lighting_state.get('use_environment_map'):
-        base = [
-            min(max(float(channel), 0.0), 1.0)
-            for channel in lighting_state.get('environment_color', (1.0, 1.0, 1.0))
-        ]
+    """CPU counterpart of the shader's model_light()."""
+
+    def clamp(value):
+        return min(max(value, 0.0), 1.0)
+
+    if lighting_state.get("use_environment_map"):
+        base = [clamp(float(c)) for c in lighting_state.get("environment_color", (1.0, 1.0, 1.0))]
     else:
-        terrain_normal = _normalize(lighting_state['terrain_normal'])
-        sun_dir = _normalize(lighting_state['sun_dir'])
-        sky_dir = _normalize(lighting_state['sky_dir'])
-        sun_amount = max(sum(a * b for a, b in zip(terrain_normal, sun_dir)), 0.0)
-        sky_amount = max(sum(a * b for a, b in zip(terrain_normal, sky_dir)), 0.0)
-        base = []
-        for ambient, sun, sky in zip(
-            lighting_state['ambient_color'],
-            lighting_state['sun_color'],
-            lighting_state['sky_color'],
-        ):
-            base.append(min(max(ambient + sun_amount * sun + sky_amount * sky, 0.0), 1.0))
-    shadow_mix = 1.0 - float(lighting_state['terrain_shadow_amount'])
-    lit = []
-    for channel, global_channel in zip(base, lighting_state['global_color']):
-        value = channel + (1.0 - channel) * shadow_mix
-        lit.append(min(max(value * global_channel, 0.0), 1.0))
-    return tuple(lit)
+        normal = _normalize(lighting_state["terrain_normal"])
+        sun, sky = (max(sum(a * b for a, b in zip(normal, _normalize(lighting_state[key]))), 0.0)
+                    for key in ("sun_dir", "sky_dir"))
+        base = [clamp(a + sun * s + sky * k) for a, s, k in zip(
+            *(lighting_state[key] for key in ("ambient_color", "sun_color", "sky_color")))]
+    mix = 1.0 - float(lighting_state["terrain_shadow_amount"])
+    return tuple(clamp((c + (1.0 - c) * mix) * g) for c, g in zip(base, lighting_state["global_color"]))

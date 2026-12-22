@@ -1,15 +1,13 @@
-"""Drag and drop support for tree controls in SC4PIM."""
+"""Drag and drop onto tree controls."""
 import pickle
 
 import wx
 
 
 class DropData(wx.CustomDataObject):
-
     def __init__(self):
-        wx.CustomDataObject.__init__(self, wx.DataFormat('SC4FilterDropData'))
+        wx.CustomDataObject.__init__(self, wx.DataFormat("SC4FilterDropData"))
         self.setObject(None)
-        return
 
     def setObject(self, obj):
         self.SetData(pickle.dumps(obj))
@@ -19,6 +17,7 @@ class DropData(wx.CustomDataObject):
 
 
 class DropTarget(wx.DropTarget):
+    """Calls callbackFile(filenames, item) for files, else callbackItem(dragged object, item)."""
 
     def __init__(self, tree, callbackItem, callbackFile):
         wx.DropTarget.__init__(self)
@@ -31,25 +30,21 @@ class DropTarget(wx.DropTarget):
     def _makeObjects(self):
         self.data = DropData()
         self.fileObject = wx.FileDataObject()
-        comp = wx.DataObjectComposite()
-        comp.Add(self.data)
-        comp.Add(self.fileObject)
-        self.comp = comp
-        self.SetDataObject(comp)
-
-    def _saveSelection(self):
-        self.selections = self.tree.GetSelections()
-        self.tree.UnselectAll()
+        self.comp = wx.DataObjectComposite()
+        self.comp.Add(self.data)
+        self.comp.Add(self.fileObject)
+        self.SetDataObject(self.comp)
 
     def _restoreSelection(self):
+        # The tree's selection is set aside during the drag.
         self.tree.UnselectAll()
-        for i in self.selections:
-            self.tree.SelectItem(i)
-
+        for item in self.selections:
+            self.tree.SelectItem(item)
         self.selections = []
 
     def OnEnter(self, x, y, d):
-        self._saveSelection()
+        self.selections = self.tree.GetSelections()
+        self.tree.UnselectAll()
         return d
 
     def OnLeave(self):
@@ -61,18 +56,16 @@ class DropTarget(wx.DropTarget):
         return True
 
     def OnDragOver(self, x, y, d):
-        item, flags = self.tree.HitTest((x, y))
+        item, _ = self.tree.HitTest((x, y))
         if item:
             self.tree.EnsureVisible(item)
             try:
                 data = self.tree.GetPyData(item)
             except Exception:
                 data = None
-
-            if data:
-                if data.__class__.__name__ == 'DictWrapper':
-                    if len(data.childs) == 0:
-                        return d
+            # only childless categories accept drops
+            if data and data.__class__.__name__ == "DictWrapper" and len(data.childs) == 0:
+                return d
         return wx.DragNone
 
     def OnData(self, x, y, d):

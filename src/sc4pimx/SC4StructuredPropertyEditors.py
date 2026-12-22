@@ -1,87 +1,48 @@
-"""Small structured editors for common building/lot property shapes."""
-
+"""Editors for common building and lot property shapes; each returns comma-separated property text."""
 import struct
 
 import wx
 
+from .SC4CurveEditor import ValueDialog, ask, selected_row
 from .SC4DatTools import format_float_value, hex2str
-from .TablerIcons import dialog_button, icon_button
-from .translation import *  # noqa: F401,F403
+from .translation import *
 
 POLLUTION_VECTOR_IDS = {0x27812851, 0xAA5832F3, 0x68EE9764}
 EFFECT_PAIR_IDS = {0x2781284F, 0x27812850, 0xCA5B9305}
 DEMAND_PAIR_IDS = {0x27812834, 0x27812840, 0x27812841}
-
-# new_properties.xml exposes a Type *name*; the parsed Prop carries the matching
-# numeric typeValue. The single-value editors key off the name for dispatch and
-# off the typeValue for round-trip formatting (mirroring Prop.ToStr exactly).
 _INTEGER_TYPES = {"Uint32", "Sint32", "Uint8", "Sint64"}
 _NUMERIC_TYPES = _INTEGER_TYPES | {"Float32"}
-
-# typeValue -> (min, max) and hex width, matching the clamping in Prop's text
-# parser (SC4DatTools.convH) so a chosen/typed value never overflows its type.
-_TYPE_BOUNDS = {
-    256: (0, 0xFF),  # Uint8
-    768: (0, 0xFFFFFFFF),  # Uint32
-    1792: (-2147483648, 2147483647),  # Sint32
-    2048: (-(2**63), 2**63 - 1),  # Sint64
-}
+# keyed by Prop.typeValue
+_BOOL, _FLOAT = 2816, 2304
+_TYPE_BOUNDS = {256: (0, 0xFF), 768: (0, 0xFFFFFFFF), 1792: (-(2**31), 2**31 - 1), 2048: (-(2**63), 2**63 - 1)}
 _TYPE_HEX_SIZE = {256: 8, 768: 32, 1792: 32, 2048: 64}
 
 
-def _monospace_font(base_font):
-    """A monospace wx.Font at the base font's size, so hex digits line up."""
-    try:
-        available = set(wx.FontEnumerator.GetFacenames())
-    except Exception:
-        available = set()
-    size = base_font.GetPointSize()
-    for name in ("Consolas", "Cascadia Mono", "Courier New"):
-        if name in available:
-            return wx.Font(size, wx.FONTFAMILY_TELETYPE, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL, faceName=name)
-    return wx.Font(size, wx.FONTFAMILY_TELETYPE, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL)
-
-
-def _has_named_options(prop_def):
-    return bool(_option_items(prop_def))
-
-
-def _has_declared_range(prop_def):
-    # readPropertyDef only attaches minVal/maxVal when the XML declares one.
-    return getattr(prop_def, "minVal", None) is not None and getattr(prop_def, "maxVal", None) is not None
+def option_items(prop_def):
+    """[(value, name)] of the numeric OPTIONs, sorted by name."""
+    options = getattr(prop_def, "Options", {}) or {}
+    return sorted((item for item in options.items() if isinstance(item[0], int)), key=lambda item: item[1].lower())
 
 
 def editor_kind(prop, prop_def):
+    """"vector", "pairs", "bool", "enum", "scalar", "grid", "list" or None."""
     prop_id = int(getattr(prop, "id", 0))
-    values = list(getattr(prop, "values", ()))
+    size = len(getattr(prop, "values", ()))
     prop_type = getattr(prop_def, "Type", "")
-    if prop_id in POLLUTION_VECTOR_IDS and len(values) == 4 and prop_type in ("Sint32", "Float32"):
+    if prop_type in ("Sint32", "Float32") and (
+            prop_id in POLLUTION_VECTOR_IDS and size == 4 or prop_id in EFFECT_PAIR_IDS and size == 2):
         return "vector"
-    if prop_id in EFFECT_PAIR_IDS and len(values) == 2 and prop_type in ("Sint32", "Float32"):
-        return "vector"
-    if prop_id in DEMAND_PAIR_IDS and len(values) >= 2 and len(values) % 2 == 0 and prop_type == "Uint32":
+    if prop_id in DEMAND_PAIR_IDS and size >= 2 and size % 2 == 0 and prop_type == "Uint32":
         return "pairs"
-    # Generic editors driven by new_properties.xml metadata and the actual data.
-    # A property is edited as a single value when it holds exactly one -- either
-    # a fixed scalar (Count == 1) or a variable-length property (Count <= 0) that
-    # currently has a lone entry, e.g. Catalog Monthly Cost (Count=-1). Fixed
-    # arrays (Count >= 2) use the table; variable-length data with zero or many
-    # entries uses the growable table.
     count = getattr(prop_def, "Count", 1)
-    n = len(values)
-    # Variable-length + named options: always use the table editor (dropdown
-    # entry + raw hex box), even with one value, so it can grow in place.
-    if count <= 0 and prop_type in _INTEGER_TYPES and _has_named_options(prop_def):
+    named = prop_type in _INTEGER_TYPES and bool(option_items(prop_def))
+    # Variable length stays a growable list even with one value; Count=0 with one value does so only if named.
+    if count <= 0 and named or count == -1 and prop_type in _NUMERIC_TYPES:
         return "list"
-    # Count=-1 means variable-length: always use the growable table, even with
-    # one value. Properties that are really single-valued should be fixed to
-    # Count="1" in new_properties.xml.
-    if count == -1 and prop_type in _NUMERIC_TYPES:
-        return "list"
-    if n == 1 and count <= 1:
+    if size == 1 and count <= 1:
         if prop_type == "Bool":
             return "bool"
-        if prop_type in _INTEGER_TYPES and _has_named_options(prop_def):
+        if named:
             return "enum"
         if prop_type in _NUMERIC_TYPES:
             return "scalar"
@@ -93,146 +54,22 @@ def editor_kind(prop, prop_def):
     return None
 
 
-def edit_structured_property(parent, title, prop, prop_def):
-    kind = editor_kind(prop, prop_def)
-    if kind == "vector":
-        return _edit_vector(parent, title, prop, prop_def)
-    if kind == "pairs":
-        return _edit_pairs(parent, title, prop, prop_def)
-    if kind in ("bool", "enum", "scalar"):
-        return _edit_single_value(parent, title, prop, prop_def, kind)
-    if kind in ("grid", "list"):
-        return _edit_table(parent, title, prop, prop_def, variable=(kind == "list"))
-    return None
-
-
-def _column_labels(prop_def, count):
-    labels = []
-    options = getattr(prop_def, "Options", {}) or {}
-    for idx in range(count):
-        labels.append(options.get("COL:%d" % idx, "Value %d" % (idx + 1)))
-    return labels
-
-
-def _centre_on_top_level(dialog, parent):
-    top = wx.GetTopLevelParent(parent)
-    if top is None:
-        dialog.CentreOnParent()
-        return
-    top_pos = top.GetScreenPosition()
-    top_size = top.GetSize()
-    dlg_size = dialog.GetSize()
-    x = top_pos.x + max(0, (top_size.width - dlg_size.width) // 2)
-    y = top_pos.y + max(0, (top_size.height - dlg_size.height) // 2)
-    dialog.SetPosition((x, y))
-
-
-def _format_value(prop_type, value):
-    if prop_type == "Float32":
-        return format_float_value(float(value))
-    return str(int(value))
-
-
-def _parse_value(prop_type, text):
-    if prop_type == "Float32":
-        return float(text)
-    return int(text, 0)
-
-
-def _values_to_text(prop_type, values):
-    return ",".join(_format_value(prop_type, value) for value in values)
-
-
 def demand_pairs(values):
     return [(int(values[i]), int(values[i + 1])) for i in range(0, len(values), 2)]
 
 
 def demand_pairs_to_text(pairs):
-    values = []
-    for demand_id, amount in pairs:
-        values.append(hex2str(demand_id))
-        values.append(str(int(amount)))
-    return ",".join(values)
+    return ",".join(text for demand_id, amount in pairs for text in (hex2str(demand_id), str(int(amount))))
 
 
 def option_label(prop_def, value):
-    options = getattr(prop_def, "Options", {}) or {}
-    name = options.get(int(value))
-    if name:
-        return name
-    return hex2str(int(value))
-
-
-def _option_items(prop_def):
-    options = getattr(prop_def, "Options", {}) or {}
-    items = [(value, name) for value, name in options.items() if isinstance(value, int)]
-    items.sort(key=lambda item: item[1].lower())
-    return items
-
-
-def _edit_vector(parent, title, prop, prop_def):
-    dlg = VectorEditorDialog(parent, title, getattr(prop_def, "Name", title), prop.values, prop_def)
-    try:
-        _centre_on_top_level(dlg, parent)
-        if dlg.ShowModal() == wx.ID_OK:
-            return dlg.GetValueText()
-    finally:
-        dlg.Destroy()
-    return None
-
-
-def _edit_pairs(parent, title, prop, prop_def):
-    dlg = DemandPairEditorDialog(parent, title, getattr(prop_def, "Name", title), prop.values, prop_def)
-    try:
-        _centre_on_top_level(dlg, parent)
-        if dlg.ShowModal() == wx.ID_OK:
-            return dlg.GetValueText()
-    finally:
-        dlg.Destroy()
-    return None
-
-
-def _edit_single_value(parent, title, prop, prop_def, kind):
-    dlg = SingleValuePropertyDialog(parent, title, prop, prop_def, kind)
-    try:
-        _centre_on_top_level(dlg, parent)
-        if dlg.ShowModal() == wx.ID_OK:
-            return dlg.GetValueText()
-    finally:
-        dlg.Destroy()
-    return None
-
-
-def _edit_table(parent, title, prop, prop_def, variable):
-    dlg = TablePropertyDialog(parent, title, prop, prop_def, variable)
-    try:
-        _centre_on_top_level(dlg, parent)
-        if dlg.ShowModal() == wx.ID_OK:
-            return dlg.GetValueText()
-    finally:
-        dlg.Destroy()
-    return None
-
-
-def _grid_labels(prop_def, n):
-    """Field labels for a fixed grid: COL options, else TGI for a triple, else Value N."""
-    options = getattr(prop_def, "Options", {}) or {}
-    cols = [options.get("COL:%d" % i) for i in range(n)]
-    if n == 3 and all(c is None for c in cols):
-        return [propEditTgiType, propEditTgiGroup, propEditTgiInstance]
-    return [cols[i] if cols[i] else propEditValueN % (i + 1) for i in range(n)]
+    return (getattr(prop_def, "Options", {}) or {}).get(int(value)) or hex2str(int(value))
 
 
 def _scalar_to_text(type_value, value, show_as_hex=True):
-    """Format a single value for display/round-trip, honouring ShowAsHex.
-
-    Integers render as 0x-hex or plain decimal per the property's ShowAsHex
-    flag; both forms re-parse cleanly through Prop's text parser. Floats and
-    bools have a single canonical form.
-    """
-    if type_value == 2816:  # Bool
+    if type_value == _BOOL:
         return "True" if value else "False"
-    if type_value == 2304:  # Float32
+    if type_value == _FLOAT:
         return "%.08f" % float(value)
     if show_as_hex:
         return hex2str(int(value), _TYPE_HEX_SIZE.get(type_value, 32), upper=True)
@@ -240,239 +77,207 @@ def _scalar_to_text(type_value, value, show_as_hex=True):
 
 
 def _parse_scalar(type_value, text):
-    """Parse user text into a number; raises ValueError on bad input."""
     text = text.strip()
-    if type_value == 2304:  # Float32
-        return float(text)
-    return int(text, 0)  # accepts decimal and 0x-prefixed hex
+    return float(text) if type_value == _FLOAT else int(text, 0)
 
 
 def _scalar_bounds(type_value, prop_def):
-    """Effective (min, max) for a numeric value: the XML range narrows the type range."""
+    """(min, max) or Nones; a declared XML range narrows the type range."""
     low, high = _TYPE_BOUNDS.get(type_value, (None, None))
-    if _has_declared_range(prop_def):
-        decl_low, decl_high = prop_def.minVal, prop_def.maxVal
-        low = decl_low if low is None else max(low, decl_low)
-        high = decl_high if high is None else min(high, decl_high)
+    declared_low, declared_high = getattr(prop_def, "minVal", None), getattr(prop_def, "maxVal", None)
+    if declared_low is not None and declared_high is not None:
+        low = declared_low if low is None else max(low, declared_low)
+        high = declared_high if high is None else min(high, declared_high)
     return low, high
 
 
-def _conversion_text(type_value, value):
-    """A live readout pairing a number with its alternate form.
+def _parse_checked(type_value, prop_def, text):
+    """(value, None) or (None, error message)."""
+    try:
+        value = _parse_scalar(type_value, text)
+    except ValueError:
+        return None, propEditInvalidNumber
+    low, high = _scalar_bounds(type_value, prop_def)
+    if low is not None and high is not None and not low <= value <= high:
+        return None, propEditRangeError % (low, high)
+    return value, None
 
-    Integers show the hex form alongside the signed decimal; floats show their
-    raw IEEE-754 32-bit pattern, which is how some SC4 tools display them.
-    """
-    if type_value == 2304:  # Float32
+
+def _conversion_text(type_value, value):
+    """A float with its raw bits, or an integer with its hex form."""
+    if type_value == _FLOAT:
         bits = struct.unpack("<I", struct.pack("<f", float(value)))[0]
         return propEditFloatRaw % (format_float_value(float(value)), bits)
     return propEditIntConv % (hex2str(int(value), _TYPE_HEX_SIZE.get(type_value, 32), upper=True), int(value))
 
 
-class VectorEditorDialog(wx.Dialog):
+def _monospace_font(base_font):
+    try:
+        available = set(wx.FontEnumerator.GetFacenames())
+    except Exception:
+        available = set()
+    args = (base_font.GetPointSize(), wx.FONTFAMILY_TELETYPE, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL)
+    for name in ("Consolas", "Cascadia Mono", "Courier New"):
+        if name in available:
+            return wx.Font(*args, faceName=name)
+    return wx.Font(*args)
 
+
+def _gray_text(parent, text):
+    label = wx.StaticText(parent, -1, text)
+    label.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
+    return label
+
+
+def _form(dialog, rows):
+    """Two-column label/control grid."""
+    form = wx.FlexGridSizer(len(rows), 2, 6, 8)
+    form.AddGrowableCol(1)
+    for label, control in rows:
+        form.Add(wx.StaticText(dialog, -1, label), 0, wx.ALIGN_CENTER_VERTICAL)
+        form.Add(control, 1, wx.EXPAND)
+    return form
+
+
+class _PropertyDialog(ValueDialog):
+    def __init__(self, parent, title, heading=None, resizable=False):
+        super().__init__(parent, title, resizable)
+        self.sizer = wx.BoxSizer(wx.VERTICAL)
+        if heading is not None:
+            self.sizer.Add(wx.StaticText(self, -1, heading), 0, wx.EXPAND | wx.ALL, 8)
+
+    def finish(self, border=8, min_size=None):
+        self.add_footer(self.sizer, border)
+        if min_size is None:
+            self.SetSizerAndFit(self.sizer)
+        else:
+            self.SetMinSize(min_size)
+            self.SetSizer(self.sizer)
+            self._refresh()
+            self.Fit()
+
+
+class VectorEditorDialog(_PropertyDialog):
     def __init__(self, parent, title, prop_name, values, prop_def):
-        wx.Dialog.__init__(self, parent, -1, title)
-        self._value_text = None
-        self._prop_type = getattr(prop_def, "Type", "")
-        labels = _column_labels(prop_def, len(values))
-
-        sizer = wx.BoxSizer(wx.VERTICAL)
-        sizer.Add(wx.StaticText(self, -1, prop_name), 0, wx.EXPAND | wx.ALL, 8)
-        form = wx.FlexGridSizer(len(values), 2, 6, 8)
-        form.AddGrowableCol(1)
-        self.controls = []
-        for label, value in zip(labels, values):
-            form.Add(wx.StaticText(self, -1, label), 0, wx.ALIGN_CENTER_VERTICAL)
-            ctrl = wx.TextCtrl(self, -1, _format_value(self._prop_type, value))
-            form.Add(ctrl, 1, wx.EXPAND)
-            self.controls.append(ctrl)
-        sizer.Add(form, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-
-        buttons = wx.StdDialogButtonSizer()
-        ok_btn = dialog_button(self, wx.ID_OK)
-        cancel_btn = dialog_button(self, wx.ID_CANCEL)
-        ok_btn.SetDefault()
-        ok_btn.Bind(wx.EVT_BUTTON, self._on_ok)
-        buttons.AddButton(ok_btn)
-        buttons.AddButton(cancel_btn)
-        buttons.Realize()
-        sizer.Add(buttons, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-        self.SetSizerAndFit(sizer)
-
-    def GetValueText(self):
-        return self._value_text
+        super().__init__(parent, title, prop_name)
+        self._is_float = getattr(prop_def, "Type", "") == "Float32"
+        options = getattr(prop_def, "Options", {}) or {}
+        self.controls = [
+            wx.TextCtrl(self, -1, format_float_value(float(v)) if self._is_float else str(int(v))) for v in values]
+        labels = [options.get("COL:%d" % i, "Value %d" % (i + 1)) for i in range(len(values))]
+        self.sizer.Add(_form(self, list(zip(labels, self.controls))), 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        self.finish()
 
     def _on_ok(self, _event):
-        values = []
         try:
-            for ctrl in self.controls:
-                values.append(_parse_value(self._prop_type, ctrl.GetValue().strip()))
+            texts = [control.GetValue().strip() for control in self.controls]
+            values = [format_float_value(float(t)) if self._is_float else str(int(t, 0)) for t in texts]
         except ValueError:
-            wx.MessageBox("Enter valid numeric values.", "Invalid values", wx.OK | wx.ICON_ERROR, self)
+            self.fail("Enter valid numeric values.", "Invalid values")
             return
-        self._value_text = _values_to_text(self._prop_type, values)
-        self.EndModal(wx.ID_OK)
+        self.accept(",".join(values))
 
 
-class DemandPairEditorDialog(wx.Dialog):
+class _RowsDialog(_PropertyDialog):
+    """A list of self._values with edit/add/delete/move; subclasses give _cells(row, value) and _prompt(value)."""
 
-    def __init__(self, parent, title, prop_name, values, prop_def):
-        wx.Dialog.__init__(self, parent, -1, title, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
-        self._prop_def = prop_def
-        self._value_text = None
-        self._pairs = demand_pairs(values)
-
-        sizer = wx.BoxSizer(wx.VERTICAL)
-        sizer.Add(wx.StaticText(self, -1, prop_name), 0, wx.EXPAND | wx.ALL, 8)
+    def add_list(self, columns, buttons):
         self.list = wx.ListCtrl(self, -1, style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
-        self.list.InsertColumn(0, propEditDemandColType, width=150)
-        self.list.InsertColumn(1, propEditDemandColId, width=95)
-        self.list.InsertColumn(2, propEditDemandColAmount, width=85)
+        for index, (label, width) in enumerate(columns):
+            self.list.InsertColumn(index, label, width=width)
         self.list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_edit)
-        sizer.Add(self.list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-
-        row_buttons = wx.BoxSizer(wx.HORIZONTAL)
-        add_btn = icon_button(self, "plus", propEditListAdd)
-        edit_btn = icon_button(self, "pencil", propEditListEdit)
-        del_btn = icon_button(self, "trash", propEditListDelete)
-        up_btn = icon_button(self, "arrow-up", propEditListUp)
-        down_btn = icon_button(self, "arrow-down", propEditListDown)
-        add_btn.Bind(wx.EVT_BUTTON, self._on_add)
-        edit_btn.Bind(wx.EVT_BUTTON, self._on_edit)
-        del_btn.Bind(wx.EVT_BUTTON, self._on_delete)
-        up_btn.Bind(wx.EVT_BUTTON, self._on_up)
-        down_btn.Bind(wx.EVT_BUTTON, self._on_down)
-        for btn in (add_btn, edit_btn, del_btn, up_btn, down_btn):
-            row_buttons.Add(btn, 0, wx.RIGHT, 4)
-        sizer.Add(row_buttons, 0, wx.ALIGN_RIGHT | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-
-        buttons = wx.StdDialogButtonSizer()
-        ok_btn = dialog_button(self, wx.ID_OK)
-        cancel_btn = dialog_button(self, wx.ID_CANCEL)
-        ok_btn.SetDefault()
-        ok_btn.Bind(wx.EVT_BUTTON, self._on_ok)
-        buttons.AddButton(ok_btn)
-        buttons.AddButton(cancel_btn)
-        buttons.Realize()
-        sizer.Add(buttons, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-
-        self.SetMinSize((420, 320))
-        self.SetSizer(sizer)
-        self._refresh()
-        self.Fit()
-
-    def GetValueText(self):
-        return self._value_text
+        self.sizer.Add(self.list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        specs = {
+            "add": ("plus", propEditListAdd, self._on_add),
+            "edit": ("pencil", propEditListEdit, self._on_edit),
+            "delete": ("trash", propEditListDelete, self._on_delete),
+            "up": ("arrow-up", propEditListUp, lambda _event: self._move(-1)),
+            "down": ("arrow-down", propEditListDown, lambda _event: self._move(1)),
+        }
+        self.add_buttons(self.sizer, [specs[name] for name in buttons])
 
     def _refresh(self, selected=None):
         self.list.DeleteAllItems()
-        for row, (demand_id, amount) in enumerate(self._pairs):
-            self.list.InsertItem(row, option_label(self._prop_def, demand_id))
-            self.list.SetItem(row, 1, hex2str(demand_id))
-            self.list.SetItem(row, 2, str(amount))
+        for row, value in enumerate(self._values):
+            first, *rest = self._cells(row, value)
+            self.list.InsertItem(row, first)
+            for column, text in enumerate(rest, 1):
+                self.list.SetItem(row, column, text)
         if selected is not None and 0 <= selected < self.list.GetItemCount():
             self.list.Select(selected)
             self.list.Focus(selected)
 
-    def _selected_row(self):
-        return self.list.GetNextItem(-1, wx.LIST_NEXT_ALL, wx.LIST_STATE_SELECTED)
-
-    def _on_add(self, _event):
-        default_id = _option_items(self._prop_def)[0][0] if _option_items(self._prop_def) else 0
-        dlg = DemandPairDialog(self, self._prop_def, default_id, 0)
-        try:
-            dlg.CentreOnParent()
-            if dlg.ShowModal() == wx.ID_OK:
-                self._pairs.append(dlg.GetPair())
-                self._refresh(len(self._pairs) - 1)
-        finally:
-            dlg.Destroy()
-
     def _on_edit(self, _event):
-        row = self._selected_row()
+        row = selected_row(self.list)
         if row < 0:
             return
-        demand_id, amount = self._pairs[row]
-        dlg = DemandPairDialog(self, self._prop_def, demand_id, amount)
-        try:
-            dlg.CentreOnParent()
-            if dlg.ShowModal() == wx.ID_OK:
-                self._pairs[row] = dlg.GetPair()
-                self._refresh(row)
-        finally:
-            dlg.Destroy()
+        value = self._prompt(self._values[row])
+        if value is not None:
+            self._values[row] = value
+            self._refresh(row)
+
+    def _on_add(self, _event):
+        value = self._prompt(None)
+        if value is not None:
+            self._values.append(value)
+            self._refresh(len(self._values) - 1)
 
     def _on_delete(self, _event):
-        row = self._selected_row()
+        row = selected_row(self.list)
         if row >= 0:
-            del self._pairs[row]
-            self._refresh(min(row, len(self._pairs) - 1))
+            del self._values[row]
+            self._refresh(min(row, len(self._values) - 1))
 
-    def _on_up(self, _event):
-        row = self._selected_row()
-        if row > 0:
-            self._pairs[row - 1], self._pairs[row] = self._pairs[row], self._pairs[row - 1]
-            self._refresh(row - 1)
+    def _move(self, step):
+        row = selected_row(self.list)
+        if row >= 0 and 0 <= row + step < len(self._values):
+            self._values[row], self._values[row + step] = self._values[row + step], self._values[row]
+            self._refresh(row + step)
 
-    def _on_down(self, _event):
-        row = self._selected_row()
-        if 0 <= row < len(self._pairs) - 1:
-            self._pairs[row + 1], self._pairs[row] = self._pairs[row], self._pairs[row + 1]
-            self._refresh(row + 1)
+
+class DemandPairEditorDialog(_RowsDialog):
+    def __init__(self, parent, title, prop_name, values, prop_def):
+        super().__init__(parent, title, prop_name, resizable=True)
+        self._prop_def = prop_def
+        self._values = demand_pairs(values)
+        self.add_list(((propEditDemandColType, 150), (propEditDemandColId, 95), (propEditDemandColAmount, 85)),
+                      ("add", "edit", "delete", "up", "down"))
+        self.finish(min_size=(420, 320))
+
+    def _cells(self, _row, pair):
+        return option_label(self._prop_def, pair[0]), hex2str(pair[0]), str(pair[1])
+
+    def _prompt(self, pair):
+        if pair is None:
+            items = option_items(self._prop_def)
+            pair = (items[0][0] if items else 0, 0)
+        return ask(DemandPairDialog(self, self._prop_def, *pair), DemandPairDialog.GetPair)
 
     def _on_ok(self, _event):
-        if not self._pairs:
-            wx.MessageBox(propEditDemandEmpty, propEditInvalidTitle, wx.OK | wx.ICON_ERROR, self)
+        if not self._values:
+            self.fail(propEditDemandEmpty, propEditInvalidTitle)
             return
-        self._value_text = demand_pairs_to_text(self._pairs)
-        self.EndModal(wx.ID_OK)
+        self.accept(demand_pairs_to_text(self._values))
 
 
-class DemandPairDialog(wx.Dialog):
-
+class DemandPairDialog(_PropertyDialog):
     def __init__(self, parent, prop_def, demand_id, amount):
-        wx.Dialog.__init__(self, parent, -1, propEditDemandPairTitle)
-        self._prop_def = prop_def
-        self._pair = None
-        self._items = _option_items(prop_def)
-
-        sizer = wx.BoxSizer(wx.VERTICAL)
-        form = wx.FlexGridSizer(3, 2, 6, 8)
-        form.AddGrowableCol(1)
-
-        form.Add(wx.StaticText(self, -1, propEditDemandKnownType), 0, wx.ALIGN_CENTER_VERTICAL)
+        super().__init__(parent, propEditDemandPairTitle)
+        self._items = option_items(prop_def)
         self.choice = wx.Choice(self, -1, choices=[name for _, name in self._items])
-        form.Add(self.choice, 1, wx.EXPAND)
-
-        form.Add(wx.StaticText(self, -1, propEditDemandColId), 0, wx.ALIGN_CENTER_VERTICAL)
         self.id_text = wx.TextCtrl(self, -1, hex2str(demand_id))
-        form.Add(self.id_text, 1, wx.EXPAND)
-
-        form.Add(wx.StaticText(self, -1, propEditDemandColAmount), 0, wx.ALIGN_CENTER_VERTICAL)
         self.amount_text = wx.TextCtrl(self, -1, str(int(amount)))
-        form.Add(self.amount_text, 1, wx.EXPAND)
-        sizer.Add(form, 1, wx.EXPAND | wx.ALL, 10)
-
-        for idx, (value, _) in enumerate(self._items):
+        self.sizer.Add(_form(self, ((propEditDemandKnownType, self.choice), (propEditDemandColId, self.id_text),
+                                    (propEditDemandColAmount, self.amount_text))), 1, wx.EXPAND | wx.ALL, 10)
+        for index, (value, _) in enumerate(self._items):
             if value == int(demand_id):
-                self.choice.SetSelection(idx)
+                self.choice.SetSelection(index)
                 break
         self.choice.Bind(wx.EVT_CHOICE, self._on_choice)
-
-        buttons = wx.StdDialogButtonSizer()
-        ok_btn = dialog_button(self, wx.ID_OK)
-        cancel_btn = dialog_button(self, wx.ID_CANCEL)
-        ok_btn.SetDefault()
-        ok_btn.Bind(wx.EVT_BUTTON, self._on_ok)
-        buttons.AddButton(ok_btn)
-        buttons.AddButton(cancel_btn)
-        buttons.Realize()
-        sizer.Add(buttons, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
-        self.SetSizerAndFit(sizer)
+        self.finish(10)
 
     def GetPair(self):
-        return self._pair
+        return self._result
 
     def _on_choice(self, _event):
         selection = self.choice.GetSelection()
@@ -481,118 +286,69 @@ class DemandPairDialog(wx.Dialog):
 
     def _on_ok(self, _event):
         try:
-            demand_id = int(self.id_text.GetValue().strip(), 0)
-            amount = int(self.amount_text.GetValue().strip(), 0)
+            demand_id, amount = (int(c.GetValue().strip(), 0) for c in (self.id_text, self.amount_text))
         except ValueError:
-            wx.MessageBox(
-                propEditDemandInvalidInteger,
-                propEditDemandInvalidPairTitle,
-                wx.OK | wx.ICON_ERROR,
-                self,
-            )
+            self.fail(propEditDemandInvalidInteger, propEditDemandInvalidPairTitle)
             return
-        if demand_id < 0 or demand_id > 0xFFFFFFFF:
-            wx.MessageBox(propEditDemandIdRange, propEditDemandInvalidPairTitle, wx.OK | wx.ICON_ERROR, self)
-            return
-        if amount < 0 or amount > 0xFFFFFFFF:
-            wx.MessageBox(propEditDemandAmountRange, propEditDemandInvalidPairTitle, wx.OK | wx.ICON_ERROR, self)
-            return
-        self._pair = (demand_id, amount)
-        self.EndModal(wx.ID_OK)
+        for value, message in ((demand_id, propEditDemandIdRange), (amount, propEditDemandAmountRange)):
+            if not 0 <= value <= 0xFFFFFFFF:
+                self.fail(message, propEditDemandInvalidPairTitle)
+                return
+        self.accept((demand_id, amount))
 
 
-class SingleValuePropertyDialog(wx.Dialog):
-    """Metadata-driven editor for a single-value property.
-
-    Picks its control from new_properties.xml: a checkbox for Bool, an editable
-    combo of named OPTIONs for enumerated integers (raw values stay typeable so
-    bitmask-style properties are never trapped), or a range-validated text field
-    for numbers that declare Min/MaxValue.
-    """
+class SingleValuePropertyDialog(_PropertyDialog):
+    """Checkbox for "bool", editable combo of OPTIONs for "enum" (raw values allowed), else a text field."""
 
     def __init__(self, parent, title, prop, prop_def, kind):
-        wx.Dialog.__init__(self, parent, -1, title)
-        self._kind = kind
+        super().__init__(parent, title, getattr(prop_def, "Name", "") or title)
+        self._kind, self._prop_def = kind, prop_def
         self._type_value = int(getattr(prop, "typeValue", 0))
-        self._prop_def = prop_def
         self._show_as_hex = bool(getattr(prop_def, "ShowAsHex", True))
-        self._value_text = None
-        self._items = _option_items(prop_def)
-        self._value_by_label = {label: value for value, label in self._items}
-        self._mono = _monospace_font(self.GetFont())
+        items = option_items(prop_def)
+        self._value_by_label = {label: value for value, label in items}
+        mono = _monospace_font(self.GetFont())
         current = prop.values[0]
+        if kind == "bool":
+            self._control = wx.CheckBox(self, -1, propEditBoolCheckbox)
+            self._control.SetValue(bool(current))
+        elif kind == "enum":
+            self._control = wx.ComboBox(self, -1, choices=[label for _, label in items], style=wx.CB_DROPDOWN)
+            known = next((label for value, label in items if value == int(current)), None)
+            self._control.SetValue(known if known is not None else self._fmt(current))
+        else:
+            self._control = wx.TextCtrl(self, -1, self._fmt(current))
+            if self._show_as_hex:
+                self._control.SetFont(mono)
+        self.sizer.Add(self._control, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
-        sizer = wx.BoxSizer(wx.VERTICAL)
-        name = getattr(prop_def, "Name", "") or title
-        sizer.Add(wx.StaticText(self, -1, name), 0, wx.EXPAND | wx.ALL, 8)
-
-        self._control = self._build_control(current)
-        sizer.Add(self._control, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-
-        hint = self._hint_text()
+        hint = ""
+        if kind == "enum":
+            hint = propEditEnumHint
+        elif kind == "scalar":
+            low, high = _scalar_bounds(self._type_value, prop_def)
+            if low is not None and high is not None:
+                hint = propEditRangeError % (low, high)
         if hint:
-            label = wx.StaticText(self, -1, hint)
-            label.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
-            sizer.Add(label, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-
-        # Live hex<->decimal (or float raw-bits) readout under numeric controls.
+            self.sizer.Add(_gray_text(self, hint), 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
         self._conv_label = None
-        if self._kind in ("enum", "scalar"):
-            self._conv_label = wx.StaticText(self, -1, "")
-            self._conv_label.SetFont(self._mono)
-            self._conv_label.SetForegroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
-            sizer.Add(self._conv_label, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        if kind != "bool":
+            self._conv_label = _gray_text(self, "")
+            self._conv_label.SetFont(mono)
+            self.sizer.Add(self._conv_label, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
             self._control.Bind(wx.EVT_TEXT, self._on_value_changed)
             self._update_conversion()
-
-        buttons = wx.StdDialogButtonSizer()
-        ok_btn = dialog_button(self, wx.ID_OK)
-        cancel_btn = dialog_button(self, wx.ID_CANCEL)
-        ok_btn.SetDefault()
-        ok_btn.Bind(wx.EVT_BUTTON, self._on_ok)
-        buttons.AddButton(ok_btn)
-        buttons.AddButton(cancel_btn)
-        buttons.Realize()
-        sizer.Add(buttons, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-        self.SetSizerAndFit(sizer)
-
-    def _build_control(self, current):
-        if self._kind == "bool":
-            ctrl = wx.CheckBox(self, -1, propEditBoolCheckbox)
-            ctrl.SetValue(bool(current))
-            return ctrl
-        if self._kind == "enum":
-            labels = [label for _, label in self._items]
-            ctrl = wx.ComboBox(self, -1, choices=labels, style=wx.CB_DROPDOWN)
-            known = next((label for value, label in self._items if value == int(current)), None)
-            ctrl.SetValue(known if known is not None else self._fmt(current))
-            return ctrl
-        ctrl = wx.TextCtrl(self, -1, self._fmt(current))
-        if self._show_as_hex:
-            ctrl.SetFont(self._mono)
-        return ctrl
+        self.finish()
 
     def _fmt(self, value):
         return _scalar_to_text(self._type_value, value, self._show_as_hex)
 
-    def _hint_text(self):
-        if self._kind == "enum":
-            return propEditEnumHint
-        if self._kind == "scalar":
-            low, high = _scalar_bounds(self._type_value, self._prop_def)
-            if low is not None and high is not None:
-                return propEditRangeError % (low, high)
-        return ""
-
     def _resolve_value(self, text):
-        """Best-effort numeric value of the current text, or None if unparseable."""
+        """The number meant by the text (an option label in "enum" mode), or raise ValueError."""
         text = text.strip()
         if self._kind == "enum" and text in self._value_by_label:
             return self._value_by_label[text]
-        try:
-            return _parse_scalar(self._type_value, text)
-        except ValueError:
-            return None
+        return _parse_scalar(self._type_value, text)
 
     def _on_value_changed(self, event):
         self._update_conversion()
@@ -601,173 +357,87 @@ class SingleValuePropertyDialog(wx.Dialog):
     def _update_conversion(self):
         if self._conv_label is None:
             return
-        value = self._resolve_value(self._control.GetValue())
-        self._conv_label.SetLabel("" if value is None else _conversion_text(self._type_value, value))
-
-    def GetValueText(self):
-        return self._value_text
-
-    def _reject(self, message):
-        wx.MessageBox(message, propEditInvalidTitle, wx.OK | wx.ICON_ERROR, self)
+        try:
+            value = self._resolve_value(self._control.GetValue())
+        except ValueError:
+            self._conv_label.SetLabel("")
+        else:
+            self._conv_label.SetLabel(_conversion_text(self._type_value, value))
 
     def _on_ok(self, _event):
         if self._kind == "bool":
-            self._value_text = _scalar_to_text(self._type_value, self._control.GetValue())
-            self.EndModal(wx.ID_OK)
+            self.accept(_scalar_to_text(self._type_value, self._control.GetValue()))
             return
-
-        text = self._control.GetValue().strip()
-        if self._kind == "enum" and text in self._value_by_label:
-            value = self._value_by_label[text]
-        else:
-            try:
-                value = _parse_scalar(self._type_value, text)
-            except ValueError:
-                self._reject(propEditInvalidNumber)
-                return
-
+        try:
+            value = self._resolve_value(self._control.GetValue())
+        except ValueError:
+            self.fail(propEditInvalidNumber, propEditInvalidTitle)
+            return
         low, high = _scalar_bounds(self._type_value, self._prop_def)
-        if low is not None and high is not None and not (low <= value <= high):
-            self._reject(propEditRangeError % (low, high))
+        if low is not None and high is not None and not low <= value <= high:
+            self.fail(propEditRangeError % (low, high), propEditInvalidTitle)
             return
-
-        self._value_text = self._fmt(value)
-        self.EndModal(wx.ID_OK)
+        self.accept(self._fmt(value))
 
 
-def _parse_checked(type_value, prop_def, text):
-    """Parse one numeric field and range-check it.
+class TablePropertyDialog(_RowsDialog):
+    """Fixed arrays get one labelled row per value; variable ones are indexed and growable.
 
-    Returns ``(value, None)`` on success or ``(None, message)`` on failure, so
-    grid/list/entry editors share identical parsing and bounds rules.
-    """
-    try:
-        value = _parse_scalar(type_value, text)
-    except ValueError:
-        return None, propEditInvalidNumber
-    low, high = _scalar_bounds(type_value, prop_def)
-    if low is not None and high is not None and not (low <= value <= high):
-        return None, propEditRangeError % (low, high)
-    return value, None
-
-
-class TablePropertyDialog(wx.Dialog):
-    """Table editor for multi-value properties, consistent with the other
-    list-based dialogs.
-
-    Fixed-count properties show a labelled row per value (TGI triples get
-    Type/Group/Instance) and are edited in place; variable-length ones add a
-    ``#`` index column and gain add/delete/reorder. Values are uppercase-hex
-    and monospace when ShowAsHex is set, and validated against the type/range.
-    A ``ListCtrl`` scrolls natively, so even Count=256 arrays stay usable.
+    The raw comma-separated field is what OK reads.
     """
 
     def __init__(self, parent, title, prop, prop_def, variable):
-        wx.Dialog.__init__(self, parent, -1, title, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        super().__init__(parent, title, getattr(prop_def, "Name", "") or title, resizable=True)
         self._type_value = int(getattr(prop, "typeValue", 0))
         self._prop_def = prop_def
         self._show_as_hex = bool(getattr(prop_def, "ShowAsHex", True))
         self._variable = variable
-        self._mono = _monospace_font(self.GetFont())
-        self._value_text = None
-        if variable:
-            self._values = list(prop.values)
-            self._labels = None
-            self._expected_n = None
-        else:
-            n = max(int(getattr(prop_def, "Count", len(prop.values))), len(prop.values), 1)
-            self._values = [prop.values[i] if i < len(prop.values) else 0 for i in range(n)]
-            self._labels = _grid_labels(prop_def, n)
-            self._expected_n = n
-
-        sizer = wx.BoxSizer(wx.VERTICAL)
-        name = getattr(prop_def, "Name", "") or title
-        sizer.Add(wx.StaticText(self, -1, name), 0, wx.EXPAND | wx.ALL, 8)
-
-        self.list = wx.ListCtrl(self, -1, style=wx.LC_REPORT | wx.LC_SINGLE_SEL)
-        if variable:
-            self.list.InsertColumn(0, propEditListColIndex, width=48)
-        else:
-            self.list.InsertColumn(0, propEditListColField, width=130)
-        self.list.InsertColumn(1, propEditListColValue, width=220)
-        self.list.SetFont(self._mono)
-        self.list.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._on_edit)
-        sizer.Add(self.list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-
-        row_buttons = wx.BoxSizer(wx.HORIZONTAL)
-        edit_btn = icon_button(self, "pencil", propEditListEdit)
-        edit_btn.Bind(wx.EVT_BUTTON, self._on_edit)
-        row_buttons.Add(edit_btn, 0, wx.RIGHT, 4)
-        if variable:
-            add_btn = icon_button(self, "plus", propEditListAdd)
-            del_btn = icon_button(self, "trash", propEditListDelete)
-            up_btn = icon_button(self, "arrow-up", propEditListUp)
-            down_btn = icon_button(self, "arrow-down", propEditListDown)
-            add_btn.Bind(wx.EVT_BUTTON, self._on_add)
-            del_btn.Bind(wx.EVT_BUTTON, self._on_delete)
-            up_btn.Bind(wx.EVT_BUTTON, self._on_up)
-            down_btn.Bind(wx.EVT_BUTTON, self._on_down)
-            for btn in (add_btn, del_btn, up_btn, down_btn):
-                row_buttons.Add(btn, 0, wx.RIGHT, 4)
-        sizer.Add(row_buttons, 0, wx.ALIGN_RIGHT | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-
-        # A raw comma-separated view so the whole value can be copied or pasted
-        # in one go; it stays the source of truth on OK, with the table writing
-        # into it. Edits here sync back to the table when focus leaves.
-        sizer.Add(wx.StaticText(self, -1, propEditRawLabel), 0, wx.LEFT | wx.RIGHT, 8)
+        mono = _monospace_font(self.GetFont())
+        self._values = list(prop.values)
+        self._labels = self._expected_n = None
+        if not variable:
+            size = max(int(getattr(prop_def, "Count", len(self._values))), len(self._values), 1)
+            self._values += [0] * (size - len(self._values))
+            options = getattr(prop_def, "Options", {}) or {}
+            cols = [options.get("COL:%d" % i) for i in range(size)]
+            if size == 3 and not any(c is not None for c in cols):
+                self._labels = [propEditTgiType, propEditTgiGroup, propEditTgiInstance]
+            else:
+                self._labels = [c or propEditValueN % (i + 1) for i, c in enumerate(cols)]
+            self._expected_n = size
+        first = (propEditListColIndex, 48) if variable else (propEditListColField, 130)
+        self.add_list((first, (propEditListColValue, 220)),
+                      ("edit", "add", "delete", "up", "down") if variable else ("edit",))
+        self.list.SetFont(mono)
+        self.sizer.Add(wx.StaticText(self, -1, propEditRawLabel), 0, wx.LEFT | wx.RIGHT, 8)
         self.raw = wx.TextCtrl(self, -1, "", style=wx.TE_MULTILINE)
-        self.raw.SetFont(self._mono)
+        self.raw.SetFont(mono)
         self.raw.SetMinSize((-1, 48))
         self.raw.Bind(wx.EVT_KILL_FOCUS, self._on_raw_focus)
-        sizer.Add(self.raw, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-
-        buttons = wx.StdDialogButtonSizer()
-        ok_btn = dialog_button(self, wx.ID_OK)
-        cancel_btn = dialog_button(self, wx.ID_CANCEL)
-        ok_btn.SetDefault()
-        ok_btn.Bind(wx.EVT_BUTTON, self._on_ok)
-        buttons.AddButton(ok_btn)
-        buttons.AddButton(cancel_btn)
-        buttons.Realize()
-        sizer.Add(buttons, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-        self.SetMinSize((360, 320))
-        self.SetSizer(sizer)
-        self._refresh()
-        self.Fit()
+        self.sizer.Add(self.raw, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        self.finish(min_size=(360, 320))
 
     def _fmt(self, value):
         return _scalar_to_text(self._type_value, value, self._show_as_hex)
 
-    def _label_for(self, row):
+    def _cells(self, row, value):
         if self._variable:
-            return str(row + 1)
-        if row < len(self._labels):
-            return self._labels[row]
-        return propEditValueN % (row + 1)
-
-    def GetValueText(self):
-        return self._value_text
+            label = str(row + 1)
+        else:
+            label = self._labels[row] if row < len(self._labels) else propEditValueN % (row + 1)
+        return label, self._fmt(value)
 
     def _refresh(self, selected=None, sync_raw=True):
-        self.list.DeleteAllItems()
-        for row, value in enumerate(self._values):
-            self.list.InsertItem(row, self._label_for(row))
-            self.list.SetItem(row, 1, self._fmt(value))
-        if selected is not None and 0 <= selected < self.list.GetItemCount():
-            self.list.Select(selected)
-            self.list.Focus(selected)
-        # Table edits push into the raw field; raw edits set sync_raw=False so
-        # the user's in-progress text is not overwritten from under them.
-        if sync_raw:
-            self.raw.SetValue(",".join(self._fmt(v) for v in self._values))
+        super()._refresh(selected)
+        if sync_raw:  # off while the user's own raw text is the source
+            self.raw.SetValue(",".join(map(self._fmt, self._values)))
 
     def _parse_raw(self):
-        """Parse the raw field into a value list; returns (values, error)."""
+        """(values, None) or (None, error message)."""
         text = self.raw.GetValue().strip()
-        tokens = [tok.strip() for tok in text.split(",")] if text else []
         values = []
-        for tok in tokens:
-            value, error = _parse_checked(self._type_value, self._prop_def, tok)
+        for token in text.split(",") if text else ():
+            value, error = _parse_checked(self._type_value, self._prop_def, token.strip())
             if error:
                 return None, error
             values.append(value)
@@ -780,121 +450,68 @@ class TablePropertyDialog(wx.Dialog):
             self._values = values
             self._refresh(sync_raw=False)
 
-    def _selected_row(self):
-        return self.list.GetNextItem(-1, wx.LIST_NEXT_ALL, wx.LIST_STATE_SELECTED)
-
     def _prompt(self, value):
-        dlg = NumberEntryDialog(self, self._prop_def, self._type_value, self._show_as_hex, value)
-        try:
-            dlg.CentreOnParent()
-            if dlg.ShowModal() == wx.ID_OK:
-                return dlg.GetValue()
-        finally:
-            dlg.Destroy()
-        return None
-
-    def _on_edit(self, _event):
-        row = self._selected_row()
-        if row < 0:
-            return
-        value = self._prompt(self._values[row])
-        if value is not None:
-            self._values[row] = value
-            self._refresh(row)
-
-    def _on_add(self, _event):
-        value = self._prompt(0)
-        if value is not None:
-            self._values.append(value)
-            self._refresh(len(self._values) - 1)
-
-    def _on_delete(self, _event):
-        row = self._selected_row()
-        if row >= 0:
-            del self._values[row]
-            self._refresh(min(row, len(self._values) - 1))
-
-    def _on_up(self, _event):
-        row = self._selected_row()
-        if row > 0:
-            self._values[row - 1], self._values[row] = self._values[row], self._values[row - 1]
-            self._refresh(row - 1)
-
-    def _on_down(self, _event):
-        row = self._selected_row()
-        if 0 <= row < len(self._values) - 1:
-            self._values[row + 1], self._values[row] = self._values[row], self._values[row + 1]
-            self._refresh(row + 1)
+        return ask(NumberEntryDialog(self, self._prop_def, self._type_value, self._show_as_hex,
+                                     0 if value is None else value), NumberEntryDialog.GetValue)
 
     def _on_ok(self, _event):
-        # The raw field is authoritative so a paste or manual edit is honoured
-        # even if focus never left it before OK was pressed.
         values, error = self._parse_raw()
+        if not error and self._variable and not values:
+            error = propEditListEmpty
+        elif not error and not self._variable and len(values) != self._expected_n:
+            error = propEditCountMismatch % self._expected_n
         if error:
-            wx.MessageBox(error, propEditInvalidTitle, wx.OK | wx.ICON_ERROR, self)
+            self.fail(error, propEditInvalidTitle)
             return
-        if self._variable:
-            if not values:
-                wx.MessageBox(propEditListEmpty, propEditInvalidTitle, wx.OK | wx.ICON_ERROR, self)
-                return
-        elif len(values) != self._expected_n:
-            wx.MessageBox(propEditCountMismatch % self._expected_n, propEditInvalidTitle, wx.OK | wx.ICON_ERROR, self)
-            return
-        self._value_text = ",".join(self._fmt(v) for v in values)
-        self.EndModal(wx.ID_OK)
+        self.accept(",".join(map(self._fmt, values)))
 
 
-class NumberEntryDialog(wx.Dialog):
-    """One-field numeric entry used by the table editor for add/edit."""
-
+class NumberEntryDialog(_PropertyDialog):
     def __init__(self, parent, prop_def, type_value, show_as_hex, value):
-        wx.Dialog.__init__(self, parent, -1, propEditEntryTitle)
-        self._prop_def = prop_def
-        self._type_value = type_value
-        self._value = None
-        self._items = _option_items(prop_def)
-        self._value_by_label = {label: v for v, label in self._items}
-
-        sizer = wx.BoxSizer(wx.VERTICAL)
-        current_text = _scalar_to_text(type_value, value, show_as_hex)
-        if self._items:
-            known = next((label for v, label in self._items if v == int(value)), None)
-            self.text = wx.ComboBox(
-                self, -1, known if known is not None else current_text,
-                choices=[label for _, label in self._items], style=wx.CB_DROPDOWN,
-            )
+        super().__init__(parent, propEditEntryTitle)
+        self._prop_def, self._type_value = prop_def, type_value
+        items = option_items(prop_def)
+        self._value_by_label = {label: v for v, label in items}
+        text = _scalar_to_text(type_value, value, show_as_hex)
+        if items:
+            known = next((label for v, label in items if v == int(value)), None)
+            self.text = wx.ComboBox(self, -1, known if known is not None else text,
+                                    choices=[label for _, label in items], style=wx.CB_DROPDOWN)
         else:
-            self.text = wx.TextCtrl(self, -1, current_text, style=wx.TE_PROCESS_ENTER)
+            self.text = wx.TextCtrl(self, -1, text, style=wx.TE_PROCESS_ENTER)
         if show_as_hex:
             self.text.SetFont(_monospace_font(self.GetFont()))
         self.text.Bind(wx.EVT_TEXT_ENTER, self._on_ok)
-        sizer.Add(self.text, 0, wx.EXPAND | wx.ALL, 10)
-
-        buttons = wx.StdDialogButtonSizer()
-        ok_btn = dialog_button(self, wx.ID_OK)
-        cancel_btn = dialog_button(self, wx.ID_CANCEL)
-        ok_btn.SetDefault()
-        ok_btn.Bind(wx.EVT_BUTTON, self._on_ok)
-        buttons.AddButton(ok_btn)
-        buttons.AddButton(cancel_btn)
-        buttons.Realize()
-        sizer.Add(buttons, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
-        self.SetSizerAndFit(sizer)
+        self.sizer.Add(self.text, 0, wx.EXPAND | wx.ALL, 10)
+        self.finish(10)
         self.text.SetFocus()
         self.text.SelectAll()
 
     def GetValue(self):
-        return self._value
+        return self._result
 
     def _on_ok(self, _event):
         text = self.text.GetValue().strip()
         if text in self._value_by_label:
-            self._value = self._value_by_label[text]
-            self.EndModal(wx.ID_OK)
+            self.accept(self._value_by_label[text])
             return
         value, error = _parse_checked(self._type_value, self._prop_def, text)
         if error:
-            wx.MessageBox(error, propEditInvalidTitle, wx.OK | wx.ICON_ERROR, self)
+            self.fail(error, propEditInvalidTitle)
             return
-        self._value = value
-        self.EndModal(wx.ID_OK)
+        self.accept(value)
+
+
+def edit_structured_property(parent, title, prop, prop_def):
+    """The new property text, or None when cancelled or there is no structured editor."""
+    kind = editor_kind(prop, prop_def)
+    if kind in ("vector", "pairs"):
+        cls = VectorEditorDialog if kind == "vector" else DemandPairEditorDialog
+        dlg = cls(parent, title, getattr(prop_def, "Name", title), prop.values, prop_def)
+    elif kind in ("bool", "enum", "scalar"):
+        dlg = SingleValuePropertyDialog(parent, title, prop, prop_def, kind)
+    elif kind in ("grid", "list"):
+        dlg = TablePropertyDialog(parent, title, prop, prop_def, variable=kind == "list")
+    else:
+        return None
+    return ask(dlg, parent=parent)

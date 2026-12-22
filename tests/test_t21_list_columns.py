@@ -267,7 +267,7 @@ def test_a_closed_column_filter_leaves_no_window(frame):
     [popup] = popups()
     popup.OnDismiss()  # wx calls it when the user clicks outside
     loop = wx.GUIEventLoop()  # wx deletes a popup when the app is idle
-    wx.CallLater(50, loop.Exit)
+    wx.CallLater(500, loop.Exit)  # GTK needs more than 50 ms to become idle
     loop.Run()
     assert popups() == []
 

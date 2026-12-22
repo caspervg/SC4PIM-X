@@ -1,9 +1,4 @@
-"""SC4Path parser and coordinate helpers.
-
-SC4Path files are line-oriented ASCII resources. The renderer-facing model in
-this module normalizes coordinate triples to east/north/height values while
-keeping parser warnings non-fatal so broken custom files can still be inspected.
-"""
+"""SC4Path parser; points are (x east, y north, height) in metres from the tile centre."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -15,20 +10,11 @@ SC4PATH_GIDS = (SC4PATH_MODEL_GID, SC4PATH_TEXTURE_GID)
 
 SUPPORTED_VERSIONS = ("1.0", "1.1", "1.2")
 EDGE_TOLERANCE = 0.35
-
-# SC4Path transport-type values. See Network Specs: there are exactly seven,
-# and value 5 is reserved/unused.
-TRANSPORT_TYPES = (
-    (1, "Car"),
-    (2, "Sim"),
-    (3, "Train"),
-    (4, "Subway"),
-    (5, "Unused"),
-    (6, "Elevated train"),
-    (7, "Monorail"),
-)
-
-TRANSPORT_LABELS = {value: label for value, label in TRANSPORT_TYPES}
+TRANSPORT_TYPES = ((1, "Car"), (2, "Sim"), (3, "Train"), (4, "Subway"), (5, "Unused"),
+                   (6, "Elevated train"), (7, "Monorail"))
+TRANSPORT_LABELS = dict(TRANSPORT_TYPES)
+# side -> (point index on that axis, expected coordinate, edge name); sides name the file's own axes
+_SIDES = {0: (0, -8.0, "x = -8"), 1: (1, 8.0, "y = +8"), 2: (0, 8.0, "x = +8"), 3: (1, -8.0, "y = -8")}
 
 
 @dataclass(frozen=True)
@@ -81,107 +67,126 @@ class SC4PathFile:
 
 
 class SC4PathParseError(ValueError):
-    """Raised when a file cannot be parsed as an SC4Path at all."""
+    pass
 
 
 class _Scanner:
     def __init__(self, text: str):
-        self.lines = text.splitlines()
-        self.index = 0
-        self.pending_comments: list[str] = []
+        self.lines = enumerate(text.splitlines(), 1)
+        self.comments: list[str] = []  # "--" lines seen since the last take_comments()
 
-    def next_value(self, label: str) -> tuple[str, int]:
-        while self.index < len(self.lines):
-            raw = self.lines[self.index]
-            line_no = self.index + 1
-            self.index += 1
-            value = raw.strip()
-            if not value:
-                continue
-            if value.startswith("--"):
-                self.pending_comments.append(value[2:].strip())
-                continue
-            return value, line_no
-        raise SC4PathParseError("Missing %s" % label)
+    def value(self):
+        """(next value line, its number), or None at the end."""
+        for line_no, raw in self.lines:
+            text = raw.strip()
+            if text.startswith("--"):
+                self.comments.append(text[2:].strip())
+            elif text:
+                return text, line_no
+        return None
 
-    def consume_comments(self) -> tuple[str, ...]:
-        comments = tuple(self.pending_comments)
-        self.pending_comments = []
+    def require(self, label: str) -> tuple[str, int]:
+        found = self.value()
+        if found is None:
+            raise SC4PathParseError("Missing %s" % label)
+        return found
+
+    def integer(self, label: str) -> int:
+        return _integer(*self.require(label), label)
+
+    def take_comments(self) -> tuple[str, ...]:
+        comments, self.comments = tuple(self.comments), []
         return comments
 
-    def has_more_values(self) -> bool:
-        while self.index < len(self.lines):
-            value = self.lines[self.index].strip()
-            if not value:
-                self.index += 1
-                continue
-            if value.startswith("--"):
-                self.pending_comments.append(value[2:].strip())
-                self.index += 1
-                continue
-            return True
-        return False
+    def record(self, label: str):
+        """(first integer of a path or stop, the comments preceding it, its line number)."""
+        text, line_no = self.require(label)
+        comments = self.take_comments()
+        return _integer(text, line_no, label), comments, line_no
+
+    def point(self, label: str) -> SC4PathPoint:
+        text, line_no = self.require(label)
+        try:
+            x, y, z = map(float, text.split(","))
+        except ValueError as exc:
+            raise SC4PathParseError("Line %d: invalid coordinate: %s" % (line_no, text)) from exc
+        return SC4PathPoint(x, y, z, line_no)
+
+
+def _integer(text: str, line_no: int, label: str) -> int:
+    try:
+        return int(text, 0)
+    except ValueError as exc:
+        raise SC4PathParseError("Line %d: invalid %s: %s" % (line_no, label, text)) from exc
+
+
+def _read_path(scanner: _Scanner, version: str) -> SC4PathSegment:
+    transport, comments, line_no = scanner.record("transport type")
+    number = scanner.integer("path number")
+    entry, exit_ = scanner.integer("entry side"), scanner.integer("exit side")
+    junction = scanner.integer("junction key") if version == "1.2" else 0
+    points = tuple(scanner.point("path point") for _ in range(scanner.integer("path point count")))
+    name = comments[-1] if comments else ""
+    return SC4PathSegment(name, comments, transport, number, entry, exit_, junction, points, line_no)
+
+
+def _read_stop(scanner: _Scanner) -> SC4StopPoint:
+    drive_side, comments, line_no = scanner.record("stop drive side")
+    transport, number = scanner.integer("stop transport type"), scanner.integer("stop path number")
+    entry, exit_ = scanner.integer("stop entry side"), scanner.integer("stop exit side")
+    point = scanner.point("stop point")
+    name = comments[-1] if comments else ""
+    return SC4StopPoint(name, comments, drive_side, transport, number, entry, exit_, point, line_no)
 
 
 def parse_sc4path(data: bytes | str) -> SC4PathFile:
-    """Parse an SC4Path resource.
-
-    Coordinate lines are interpreted as ``x,y,z``: east-west, north-south, then
-    height. That matches the Network Specs coordinate examples and edge values.
-    """
-    if isinstance(data, bytes):
-        text = data.decode("latin-1", errors="replace")
-    else:
-        text = str(data)
-
-    scanner = _Scanner(text.replace("\r\n", "\n").replace("\r", "\n"))
+    scanner = _Scanner(data.decode("latin-1", errors="replace") if isinstance(data, bytes) else str(data))
     warnings: list[str] = []
-
-    header, line_no = scanner.next_value("SC4PATHS header")
+    header, line_no = scanner.require("SC4PATHS header")
     if header.upper() != "SC4PATHS":
         raise SC4PathParseError("Line %d: expected SC4PATHS header" % line_no)
-
-    version, version_line = scanner.next_value("path version")
+    version, line_no = scanner.require("path version")
     if version not in SUPPORTED_VERSIONS:
-        warnings.append("Line %d: unsupported SC4Path version %s" % (version_line, version))
+        warnings.append("Line %d: unsupported SC4Path version %s" % (line_no, version))
+    normal_count = scanner.integer("normal path count")
+    stop_count = 0 if version == "1.0" else scanner.integer("stop path count")
+    terrain_key = scanner.integer("terrain variance key")
+    paths = tuple(_read_path(scanner, version) for _ in range(normal_count))
+    stops = tuple(_read_stop(scanner) for _ in range(stop_count))
+    extra = scanner.value()
+    if extra:
+        warnings.append("Line %d: extra value after expected paths: %s" % (extra[1], extra[0]))
+    _validate(paths, warnings)
+    return SC4PathFile(version, normal_count, stop_count, terrain_key, paths, stops, tuple(warnings))
 
-    normal_count = _read_int(scanner, "normal path count")
-    if version == "1.0":
-        stop_count = 0
-    else:
-        stop_count = _read_int(scanner, "stop path count")
-    terrain_key = _read_int(scanner, "terrain variance key")
 
-    paths: list[SC4PathSegment] = []
-    stops: list[SC4StopPoint] = []
-
-    for _idx in range(max(0, normal_count)):
-        paths.append(_read_path(scanner, version))
-    for _idx in range(max(0, stop_count)):
-        stops.append(_read_stop(scanner))
-
-    if scanner.has_more_values():
-        value, extra_line = scanner.next_value("extra value")
-        warnings.append("Line %d: extra value after expected paths: %s" % (extra_line, value))
-
-    _validate_paths(paths, warnings)
-    _validate_duplicate_zero_paths(paths, warnings)
-
-    return SC4PathFile(
-        version=version,
-        normal_count=normal_count,
-        stop_count=stop_count,
-        terrain_key=terrain_key,
-        paths=tuple(paths),
-        stops=tuple(stops),
-        warnings=tuple(warnings),
-    )
+def _validate(paths, warnings: list[str]) -> None:
+    for path in paths:
+        if not path.points:
+            warnings.append("Line %d: path has no plotting points" % path.line_no)
+            continue
+        for side, point, label in ((path.entry_side, path.points[0], "Entry"),
+                                   (path.exit_side, path.points[-1], "Exit")):
+            if side == 255:
+                continue
+            if side not in _SIDES:
+                warnings.append("Line %d: unknown %s side %d" % (path.line_no, label.lower(), side))
+                continue
+            axis, target, edge = _SIDES[side]
+            if abs((point.x_east, point.y_north)[axis] - target) > EDGE_TOLERANCE:
+                warnings.append("Line %d: %s point does not touch %s edge" % (point.line_no, label, edge))
+    seen = set()
+    for path in paths:
+        if path.path_number == 0:
+            key = (path.transport, path.entry_side, path.exit_side)
+            if key in seen:
+                warnings.append("Line %d: duplicate zero path number for transport %d entry %d exit %d"
+                                % (path.line_no, *key))
+            seen.add(key)
 
 
 @dataclass
 class SC4PathCatalogItem:
-    """One SC4Path entry as it appears in a VirtualDat, parsed lazily."""
-
     iid: int
     gid: int
     file_name: str = ""
@@ -197,43 +202,21 @@ class SC4PathCatalogItem:
     def transports(self) -> set[int]:
         if self.path_file is None:
             return set()
-        types = {p.transport for p in self.path_file.paths}
-        types |= {s.transport for s in self.path_file.stops}
-        return types
+        return {p.transport for p in (*self.path_file.paths, *self.path_file.stops)}
 
 
 def list_sc4path_entries(virtual_dat) -> list[SC4PathCatalogItem]:
-    """Return one catalog item per SC4Path entry in the loaded DBPFs.
-
-    Entries are not parsed here — call ``load_catalog_item`` on demand. The
-    catalog is stable across calls so callers can cache thumbnails by IID.
-    """
-    items: list[SC4PathCatalogItem] = []
-    seen: set[tuple[int, int]] = set()
-    for entry in getattr(virtual_dat, "allEntries", ()):  # tolerate missing attr in tests
+    """One unparsed item per (group, instance), sorted by instance then group."""
+    items: dict[tuple[int, int], SC4PathCatalogItem] = {}
+    for entry in getattr(virtual_dat, "allEntries", ()):
         tgi = getattr(entry, "tgi", None)
-        if not tgi or tgi[0] != SC4PATH_TYPE:
-            continue
-        if tgi[1] not in SC4PATH_GIDS:
-            continue
-        key = (tgi[1], tgi[2])
-        if key in seen:
-            continue
-        seen.add(key)
-        items.append(
-            SC4PathCatalogItem(
-                iid=tgi[2],
-                gid=tgi[1],
-                file_name=getattr(entry, "fileName", "") or "",
-                entry=entry,
-            )
-        )
-    items.sort(key=lambda it: (it.iid, it.gid))
-    return items
+        if tgi and tgi[0] == SC4PATH_TYPE and tgi[1] in SC4PATH_GIDS and (tgi[1], tgi[2]) not in items:
+            items[tgi[1], tgi[2]] = SC4PathCatalogItem(tgi[2], tgi[1], getattr(entry, "fileName", "") or "", entry)
+    return sorted(items.values(), key=lambda item: (item.iid, item.gid))
 
 
 def load_catalog_item(item: SC4PathCatalogItem) -> SC4PathCatalogItem:
-    """Parse the underlying entry on first access. Idempotent."""
+    """Parse on first call; failures are recorded in item.error."""
     if item.path_file is not None or item.error:
         return item
     entry = item.entry
@@ -245,7 +228,7 @@ def load_catalog_item(item: SC4PathCatalogItem) -> SC4PathCatalogItem:
         item.path_file = parse_sc4path(entry.content)
     except SC4PathParseError as exc:
         item.error = "parse error: %s" % exc
-    except Exception as exc:  # broad: any decode/decompress failure
+    except Exception as exc:
         item.error = "load error: %s" % exc
     finally:
         entry.rawContent = None
@@ -253,194 +236,24 @@ def load_catalog_item(item: SC4PathCatalogItem) -> SC4PathCatalogItem:
     return item
 
 
-def transport_summary(path_file: SC4PathFile | None) -> str:
-    """Short human-readable list of transport labels in a path file."""
-    if path_file is None:
-        return ""
-    types = sorted({p.transport for p in path_file.paths} |
-                   {s.transport for s in path_file.stops})
-    if not types:
-        return ""
-    return ", ".join(TRANSPORT_LABELS.get(t, "T%d" % t) for t in types)
-
-
-def path_bounds(path_file: SC4PathFile) -> tuple[float, float, float, float, float, float]:
-    """Return (min_x, min_y, min_z, max_x, max_y, max_z) over every point."""
-    xs: list[float] = []
-    ys: list[float] = []
-    zs: list[float] = []
-    for path in path_file.paths:
-        for point in path.points:
-            xs.append(point.x_east)
-            ys.append(point.y_north)
-            zs.append(point.z_height)
-    for stop in path_file.stops:
-        xs.append(stop.point.x_east)
-        ys.append(stop.point.y_north)
-        zs.append(stop.point.z_height)
-    if not xs:
-        return (-8.0, -8.0, 0.0, 8.0, 8.0, 0.0)
-    return (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
-
-
 def rotate_local_point(point: SC4PathPoint, orientation: int) -> SC4PathPoint:
-    """Rotate a tile-local path point by a lot-object orientation flag.
+    """Tile-local lot frame (+y south) for an orientation flag.
 
-    Returns lot-frame coordinates, where +y points South. At orientation 0 a
-    lot path's +x runs West and its +y South (a half turn from the file's
-    east/north naming): only then do path ends meet the tile's edge-mask
-    bytes and the lot's road textures. Each step then turns 90 degrees
-    clockwise (N -> E), like the edge mask.
+    At 0 the file's axes sit a half turn from the compass (only then do paths meet the lot's road textures);
+    each step turns 90 degrees clockwise like the edge mask.
     """
-    x = -point.x_east
-    y = point.y_north
-    for _idx in range(int(orientation) & 3):
+    x, y = -point.x_east, point.y_north
+    for _ in range(int(orientation) & 3):
         x, y = -y, x
     return SC4PathPoint(x, y, point.z_height, point.line_no)
 
 
 def point_to_lot_2d(tile_x: int, tile_y: int, orientation: int, point: SC4PathPoint) -> tuple[float, float]:
-    rotated = rotate_local_point(point, orientation)
-    return (
-        tile_x * 16.0 + 8.0 + rotated.x_east,
-        tile_y * 16.0 + 8.0 + rotated.y_north,
-    )
+    local = rotate_local_point(point, orientation)
+    return tile_x * 16.0 + 8.0 + local.x_east, tile_y * 16.0 + 8.0 + local.y_north
 
 
-def point_to_lot_3d(
-    tile_x: int,
-    tile_y: int,
-    orientation: int,
-    point: SC4PathPoint,
-    lift: float = 0.15,
-) -> tuple[float, float, float]:
-    rotated = rotate_local_point(point, orientation)
-    return (
-        tile_x * 16.0 + 8.0 + rotated.x_east,
-        rotated.z_height + lift,
-        tile_y * 16.0 + 8.0 + rotated.y_north,
-    )
-
-
-def _read_int(scanner: _Scanner, label: str) -> int:
-    value, line_no = scanner.next_value(label)
-    try:
-        return int(value, 0)
-    except ValueError as exc:
-        raise SC4PathParseError("Line %d: invalid %s: %s" % (line_no, label, value)) from exc
-
-
-def _read_point(scanner: _Scanner, label: str) -> SC4PathPoint:
-    value, line_no = scanner.next_value(label)
-    parts = [part.strip() for part in value.split(",")]
-    if len(parts) != 3:
-        raise SC4PathParseError("Line %d: invalid coordinate: %s" % (line_no, value))
-    try:
-        x_east, y_north, z_height = (float(part) for part in parts)
-    except ValueError as exc:
-        raise SC4PathParseError("Line %d: invalid coordinate: %s" % (line_no, value)) from exc
-    return SC4PathPoint(x_east, y_north, z_height, line_no)
-
-
-def _read_path(scanner: _Scanner, version: str) -> SC4PathSegment:
-    transport, line_no = scanner.next_value("transport type")
-    comments = scanner.consume_comments()
-    name = comments[-1] if comments else ""
-    try:
-        transport_value = int(transport, 0)
-    except ValueError as exc:
-        raise SC4PathParseError("Line %d: invalid transport type: %s" % (line_no, transport)) from exc
-    path_number = _read_int(scanner, "path number")
-    entry_side = _read_int(scanner, "entry side")
-    exit_side = _read_int(scanner, "exit side")
-    junction_key = _read_int(scanner, "junction key") if version == "1.2" else 0
-    point_count = _read_int(scanner, "path point count")
-    points = tuple(_read_point(scanner, "path point") for _idx in range(max(0, point_count)))
-    return SC4PathSegment(
-        name=name,
-        comments=comments,
-        transport=transport_value,
-        path_number=path_number,
-        entry_side=entry_side,
-        exit_side=exit_side,
-        junction_key=junction_key,
-        points=points,
-        line_no=line_no,
-    )
-
-
-def _read_stop(scanner: _Scanner) -> SC4StopPoint:
-    drive_side, line_no = scanner.next_value("stop drive side")
-    comments = scanner.consume_comments()
-    name = comments[-1] if comments else ""
-    try:
-        drive_side_value = int(drive_side, 0)
-    except ValueError as exc:
-        raise SC4PathParseError("Line %d: invalid stop drive side: %s" % (line_no, drive_side)) from exc
-    transport = _read_int(scanner, "stop transport type")
-    path_number = _read_int(scanner, "stop path number")
-    entry_side = _read_int(scanner, "stop entry side")
-    exit_side = _read_int(scanner, "stop exit side")
-    point = _read_point(scanner, "stop point")
-    return SC4StopPoint(
-        name=name,
-        comments=comments,
-        drive_side=drive_side_value,
-        transport=transport,
-        path_number=path_number,
-        entry_side=entry_side,
-        exit_side=exit_side,
-        point=point,
-        line_no=line_no,
-    )
-
-
-def _validate_paths(paths: list[SC4PathSegment], warnings: list[str]) -> None:
-    for path in paths:
-        if not path.points:
-            warnings.append("Line %d: path has no plotting points" % path.line_no)
-            continue
-        _validate_side(path, path.entry_side, path.points[0], "entry", warnings)
-        _validate_side(path, path.exit_side, path.points[-1], "exit", warnings)
-
-
-def _validate_side(
-    path: SC4PathSegment,
-    side: int,
-    point: SC4PathPoint,
-    label: str,
-    warnings: list[str],
-) -> None:
-    if side == 255:
-        return
-    # Sides name the file's own axes; in a lot they sit a half turn from the
-    # compass (see rotate_local_point), so report the edge by coordinate.
-    expected = {
-        0: (point.x_east, -8.0, "x = -8"),
-        1: (point.y_north, 8.0, "y = +8"),
-        2: (point.x_east, 8.0, "x = +8"),
-        3: (point.y_north, -8.0, "y = -8"),
-    }.get(side)
-    if expected is None:
-        warnings.append("Line %d: unknown %s side %d" % (path.line_no, label, side))
-        return
-    value, target, side_name = expected
-    if abs(value - target) > EDGE_TOLERANCE:
-        warnings.append(
-            "Line %d: %s point does not touch %s edge"
-            % (point.line_no, label.capitalize(), side_name)
-        )
-
-
-def _validate_duplicate_zero_paths(paths: list[SC4PathSegment], warnings: list[str]) -> None:
-    seen: set[tuple[int, int, int]] = set()
-    for path in paths:
-        if path.path_number != 0:
-            continue
-        key = (path.transport, path.entry_side, path.exit_side)
-        if key in seen:
-            warnings.append(
-                "Line %d: duplicate zero path number for transport %d entry %d exit %d"
-                % (path.line_no, path.transport, path.entry_side, path.exit_side)
-            )
-        seen.add(key)
+def point_to_lot_3d(tile_x: int, tile_y: int, orientation: int, point: SC4PathPoint,
+                    lift: float = 0.15) -> tuple[float, float, float]:
+    x, z = point_to_lot_2d(tile_x, tile_y, orientation, point)
+    return x, point.z_height + lift, z

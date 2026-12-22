@@ -1,138 +1,94 @@
-"""Main SC4PIM application with lot editor and data browser."""
-import datetime
+"""SC4PIM-X main window."""
 import faulthandler
-import functools
 import io
+import itertools
 import logging
 import os.path
-import random
 import re
-import shutil
 import struct
 import sys
 import threading
 import time
-import xml.dom.minidom
-from math import *
-from pathlib import Path
-from xml.sax.saxutils import quoteattr
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
+import wx
+import wx.adv
 import wx.lib.agw.ultimatelistctrl as ULC
 import wx.lib.mixins.listctrl as listmix
+import wx.lib.sized_controls as sc
+from PIL import Image
 
-from .SC4DataFunctions import (
-    FinalizeCategory,
-    model_is_prelit,
-    night_state_for,
-    readCategoryDef,
-    rkt4_records,
-)
-
-try:
-    import win32api
-    import win32con
-    HAS_WIN32 = True
-except ImportError:
-    HAS_WIN32 = False
-from . import SC4IconMakerDlg, config, treeDnD
+from . import SC4IconMakerDlg, UITheme, config, treeDnD
 from . import translation as translation_catalog
-from .ATCReader import ATC_PREVIEW_FRAME_MS
-from .ATCViewer import *
+from .AppData import *  # noqa: F401,F403
+from .ATCReader import ATC
+from .ATCViewer import ATCViewer
 from .ConvertLotBuildingDlg import MODE_OVERRIDE, ConvertLotBuildingDialog
-from .DependenciesDlg import *
+from .DependenciesDlg import DependenciesDlg
+from .LotDialogs import ComputeStagePurposeWealth, ImageDBBuilder, LotCreatorDlg
 from .logsetup import configure_logging
-from .paths import asset_path, ensure_user_data_dir, image_db_dir, image_db_path, is_user_override, override_label, user_data_path
+from .paths import (asset_path, ensure_user_data_dir, image_db_dir, image_db_path, is_user_override, override_label,
+                    user_data_path)
 from .S3DViewer import S3DViewer
-from .SC4Data import conversion_target_kind, list_convertible_categories, make_ltext_entry, model_viewer
-from .SC4DataFunctions import (
-    LOT_CONFIG_PROPERTY_FIRST as _LOT_CONFIG_PROPERTY_FIRST,
-    LOT_CONFIG_PROPERTY_LAST as _LOT_CONFIG_PROPERTY_LAST,
-)
-from .SC4DatTools import NoFreeIIDError, allocate_free_iid, write_entries_atomic
-from .SC4LotPreview import *
-from .SC4BaseGame import MAXIS_LOAD_ARCHIVES, MAXIS_LOCALE_ARCHIVE, is_base_game_entry, is_protected_archive
-from .SC4Constants import EXEMPLAR_TYPE
-from .SC4Constants import EXEMPLAR_TYPE as _BUILDING_EXEMPLAR_TYPE
-from .SC4Constants import LTEXT_TYPE as _LTEXT_TYPE
-from .SC4MenuScanner import EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP, invalidate_menu_cache
-from .SC4T21Data import (
-    PROP_PATTERN_SIZE,
-    SAME_ID_MODES,
-    T21_CATEGORY_ID,
-    T21_GROUP_ID,
-    T21Desc,
-    EXEMPLAR_TYPE_ID,
-    allocate_unique_t21_iid,
-    build_new_t21,
-    build_t21_copy,
-    format_tile_ids,
-    t21_display_name,
-)
+from .SC4BaseGame import MAXIS_LOAD_ARCHIVES, is_base_game_entry, is_protected_archive
+from .SC4Constants import EXEMPLAR_TYPE, LTEXT_TYPE
+from .SC4Data import ImageListLoaderProps, ImageListLoaderTexture
+from .SC4DataFunctions import FinalizeCategory, model_is_prelit, night_state_for
+from .SC4DatTools import COHORT_TYPE, Prop, SC4Exemplar, WriteADat, hex2str, write_entries_atomic
+from .SC4LotPreview import LotEditorWin
+from .SC4MenuScanner import (EXEMPLAR_PATCH_GROUP, SUBMENU_BUTTON_GROUP, SUBMENU_BUTTON_KIND, invalidate_menu_cache)
+from .SC4OpenGL import MyCanvasBase
+from .SC4Resources import (ATCProxy, BuildingDesc, Categorize, ConvertAPropToReadable, FloraDesc, FoundationDesc,
+                           GetCategories, IsFromCategory, IsFromCategoryDesc, LotDesc, PropDesc, SC4Model,
+                           SC4Model1MeshPerZoom, SC4ModelMesh, StandardModel, list_convertible_categories,
+                           model_viewer)
+from .SC4T21Data import (EXEMPLAR_TYPE_ID, PROP_PATTERN_SIZE, SAME_ID_MODES, T21_CATEGORY_ID, T21_GROUP_ID, T21Desc,
+                         allocate_unique_t21_iid, build_new_t21, build_t21_copy, format_tile_ids, t21_display_name)
 from .SC4T21Labels import rules_summary as t21_rules_summary
 from .SC4T21Labels import status_label
+from .settings import *  # noqa: F401,F403
 from .T21ListColumns import T21_RULE_COLUMNS, T21_SCOPES, ColumnFilterMixin, t21_column_text
-from .settings import *
 from .TablerIcons import dialog_button, dialog_button_sizer, icon_bitmap, icon_button, set_button_icon
 from .textutil import decode_sc4_string_prop, decode_sc4_text, decode_unicode_escape, encode_sc4_text, read_ltext
-from .translation import *
-from . import UITheme
+from .translation import *  # noqa: F401,F403
 from .UITheme import alternating_list_colours, property_table_colours
-from .util import DictWrapper, basic_cmp, clamp_to_tile
+from .util import DictWrapper
 from .version import get_version
+from .SC4VirtualDat import VirtualDat
 
 logger = logging.getLogger(__name__)
 
-offsetGID = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 17, 18, 19, 20, 35]
+T21_EDITOR_SIZE = (960, 820)
+_GREEN = ((20, 115, 55), (74, 222, 128))
+_RED = ((170, 35, 35), (248, 113, 113))
+_AMBER = ((150, 95, 0), (251, 191, 36))
+_GREY = ((95, 100, 105), (156, 163, 175))
+_PROP_VALUE_MAX_WIDTH = 6000
+_STARTUP_TIMESLICE_SECONDS = 0.010  # GUI-thread work between two event pumps
+_USER_GUIDE = 'https://caspervg.github.io/SC4PIM-X/'
+_LIST_WIDTH_SETTINGS = {'name': 'ColName', 'tgi': 'ColTGI', 'file': 'ColFile'}
+_PROP_COL_SETTINGS = ('PropColName', 'PropColNameValue', 'PropColType', 'PropColRep')
+_HEX_VALUE_RE = re.compile(r'^0x[0-9A-Fa-f]+(?:[\s,]+0x[0-9A-Fa-f]+)*$')
+# property ID -> (type, group) of the resource its value names
+_LINKED_RESOURCES = {709468037: (0, 2527069872), ITEM_ICON: (PNG_TYPE, PIM_GROUP),
+                     LOT_RESOURCE_KEY: (EXEMPLAR_TYPE, LOT_GROUP)}
+_PLAIN_EDITABLE = {32, OCCUPANT_SIZE, ITEM_NAME, ITEM_DESCRIPTION, ITEM_ICON, 1246398704, 1771767972,
+                   SLOPE_BEFORE_FOUNDATION, 3919251084, WEALTH, PURPOSE, FAMILY, FILLING_DEGREE, 2854081430, SUBMENUS}
+# (category, first CAM occupant group, lowest CAM stage); the last matching category counts
+_CAM_STAGES = ((747617173, 3049261992, 9), (1821359013, 3049262000, 9), (210746286, 3049262008, 9),
+               (2358229964, 3049261736, 9), (210746332, 3049261744, 9), (2895100907, 3049261752, 9),
+               (1821359093, 3049261760, 9), (3431971841, 3049261768, 9), (749358378, 3049262112, 1),
+               (747617303, 3049262760, 4), (1820235835, 3049262768, 4), (1821359580, 3049262776, 4))
+_GROW_CATEGORIES = {
+    'R$': 747617173, 'R$$': 1821359013, 'R$$$': 210746286, 'CS$': 2358229964, 'CS$$': 210746332,
+    'CS$$$': 2895100907, 'CO$$': 1821359093, 'CO$$$': 3431971841, 'IA': 749358378, 'ID Anchor': 747617304,
+    'ID Mech': 747617305, 'ID Out': 747617306, 'IM Anchor': 1820235836, 'IM Mech': 1820235837,
+    'IM Out': 1820235838, 'IHT Anchor': 1821359581, 'IHT Mech': 1821359582, 'IHT Out': 1821359583}
+_FAMILY_MESSAGE = ('Enter the family ID you want this building/prop to be part of\n\nPlease make sure you get your '
+                   'own family range\nTo get your own range go to \n   http://www.sc4devotion.com\n'
+                   '   http://www.simtropolis.com')
 _preload_config_result = None
 _faulthandler_file = None
-
-# Keep incremental GUI-thread startup work within roughly one display frame.
-# The continuation is queued with CallAfter, so wx can service pending paint
-# and input events without imposing a fixed sleep after every generator yield.
-_STARTUP_TIMESLICE_SECONDS = 0.010
-
-_PLOP_LOT_SEAPORT_CATEGORY = 0xCCB2391F
-_PLOP_LOT_AIRPORT_CATEGORY = 0x0C8FBD1C
-_PLOP_LOT_MUNICIPAL_AIRPORT_CATEGORY = 0x0C8FBD30
-_GROWABLE_LOT_AGRICULTURAL_FIELD_CATEGORY = 0x2CAA4E2A
-_GROWABLE_LOT_RCI_CATEGORY = 0xAC8FBB73
-# Safety cap on animated-prop GIF length (frames). Vanilla ATCs sit well under
-# this; the cap just bounds file size/time for a pathological frame count.
-_ATC_GIF_MAX_FRAMES = 120
-T21_EDITOR_SIZE = (960, 820)
-_LOT_CONFIG_BUILDING_TYPE = 0
-_LOT_CONFIG_TRANSIT_SWITCH_TYPE = 7
-_LOT_EXEMPLAR_GROUP = 0xA8FBD372
-_PIM_RESOURCE_GROUP = 0x6A386D26
-_PNG_ICON_TYPE = 0x856DDBAC
-_COHORT_TYPE = 0x05342861
-_BUILDING_UVNK = 0x8A416A99
-_BUILDING_IDK = 0xCA416AB5
-_BUILDING_ITEM_NAME = 0x899AFBAD
-_BUILDING_ITEM_DESCRIPTION = 0x8A2602A9
-_BUILDING_LOT_RESOURCE_KEY = 0xEA260589
-_BUILDING_ITEM_ICON = 0x8A2602B8
-_BUILDING_APPEARANCE_PROPERTIES = (
-    0x27812820, 0x27812821, 0x27812822, 0x27812823, 0x27812824, 0x27812825,
-    0x27812920, 0x27812921, 0x27812922, 0x27812923, 0x27812924, 0x27812925,
-    0x49C9C93C, 0x6A845768,
-)
-_PLOP_LOT_SEAPORT_STAGES = tuple(
-    (_PLOP_LOT_SEAPORT_CATEGORY + stage + 1, stage) for stage in range(1, 16)
-)
-_PLOP_LOT_MUNICIPAL_AIRPORT_STAGES = (
-    (0x7FF36953, 1),
-    *((_PLOP_LOT_MUNICIPAL_AIRPORT_CATEGORY + stage, stage) for stage in range(2, 16)),
-)
-_PLOP_LOT_AIRPORT_STAGES = (
-    (0x0C8FBD21, 1),
-    (0x0C8FBD22, 2),
-    (0x0C8FBD23, 3),
-    (0x0C8FBD47, 1),
-    (0x0C8FBD49, 2),
-    (0x0C8FBD4C, 3),
-)
 
 
 def _env_true(name):
@@ -146,807 +102,100 @@ def _exit_after(stage):
         sys.exit(0)
 
 
-def _plop_lot_configuration(category_matches):
-    """Return the stage, zone type, and wealth types for a new ploppable lot."""
-    if category_matches(_PLOP_LOT_SEAPORT_CATEGORY):
-        stage_categories = _PLOP_LOT_SEAPORT_STAGES
-        zoning = 12
-        wealth_types = (0,)
-    elif category_matches(_PLOP_LOT_MUNICIPAL_AIRPORT_CATEGORY):
-        stage_categories = _PLOP_LOT_MUNICIPAL_AIRPORT_STAGES
-        zoning = 11
-        wealth_types = (1, 2, 3)
-    elif category_matches(_PLOP_LOT_AIRPORT_CATEGORY):
-        stage_categories = _PLOP_LOT_AIRPORT_STAGES
-        zoning = 11
-        wealth_types = (1, 2, 3)
-    else:
-        stage_categories = ()
-        zoning = 15
-        wealth_types = (0,)
-
-    stage = next((value for category_id, value in stage_categories if category_matches(category_id)), 255)
-    return stage, zoning, wealth_types
-
-
-def _can_create_growable_lot(category_matches, entry_type):
-    """Return whether a building supports creating a growable lot."""
-    return entry_type == _BUILDING_EXEMPLAR_TYPE and (
-        category_matches(_GROWABLE_LOT_AGRICULTURAL_FIELD_CATEGORY)
-        or category_matches(_GROWABLE_LOT_RCI_CATEGORY)
-    )
-
-
-def _cohort_choice_sort_key(choice):
-    """Sort cohort choices without comparing the SC4Entry objects themselves."""
-    name, entry = choice
-    return name, entry.tgi
-
-
-def _non_building_lot_object_rows(props, row_offset=3):
-    """Return property-table rows for non-building lot-config objects."""
-    return [
-        row_offset + index
-        for index, prop in enumerate(props)
-        if (_LOT_CONFIG_PROPERTY_FIRST <= prop.id <= _LOT_CONFIG_PROPERTY_LAST
-            and prop.values and prop.values[0] != 0)
-    ]
-
-
-def _lot_config_rows(exemplar):
-    """Return resolved lot-config rows ordered by property ID."""
-    rows = exemplar.GetPropRange(_LOT_CONFIG_PROPERTY_FIRST, _LOT_CONFIG_PROPERTY_LAST + 1)
-    return [(prop_id, list(values)) for prop_id, values in sorted(rows.items())]
-
-
-def _lot_building_rows(exemplar):
-    return [
-        (prop_id, values) for prop_id, values in _lot_config_rows(exemplar)
-        if values and values[0] == _LOT_CONFIG_BUILDING_TYPE
-    ]
-
-
-def _converted_lot_row_values(rows, building_iid, preserve_transit_switches):
-    """Patch one building row and apply the target-dependent TE policy."""
-    converted = []
-    building_rows = 0
-    removed_transit_rows = 0
-    for prop_id, source_values in rows:
-        values = list(source_values)
-        if not values:
-            converted.append((prop_id, values))
-            continue
-        if values[0] == _LOT_CONFIG_BUILDING_TYPE:
-            if len(values) <= 12:
-                raise ValueError('The lot building row is shorter than 13 values.')
-            values[12] = building_iid
-            building_rows += 1
-        if values[0] == _LOT_CONFIG_TRANSIT_SWITCH_TYPE and not preserve_transit_switches:
-            removed_transit_rows += 1
-            continue
-        converted.append((prop_id, values))
-    if building_rows != 1:
-        raise ValueError('Conversion requires exactly one type-0 building row; found %d.' % building_rows)
-    return converted, removed_transit_rows
-
-
-def _new_entry(tgi, file_name, content):
-    buffer = struct.pack('<IIIII', tgi[0], tgi[1], tgi[2], 0, 0)
-    entry = SC4Entry(buffer, 0, file_name)
-    entry.content = entry.rawContent = content
-    entry.Maj()
-    return entry
-
-
-def _new_exemplar_entry(tgi, file_name, virtual_dat, content=None):
-    if content is None:
-        content = (
-            'EQZT1###\r\n'
-            'ParentCohort=Key:{0x00000000,0x00000000,0x00000000}\r\n'
-            'PropCount=0x00000000\r\n'
-        )
-    entry = _new_entry(tgi, file_name, content)
-    exemplar = SC4Exemplar(entry, virtual_dat)
-    exemplar.entry = entry
-    entry.exemplar = exemplar
-    return entry
-
-
-def _new_populated_exemplar_entry(tgi, file_name, virtual_dat, props, cohort=False):
-    """Create a normalized binary exemplar/cohort from property text lines."""
-    signature = 'CQZT1###' if cohort else 'EQZT1###'
-    content = (
-        signature + '\r\n'
-        'ParentCohort=Key:{0x00000000,0x00000000,0x00000000}\r\n'
-        'PropCount=0x00000000\r\n'
-    )
-    entry = _new_exemplar_entry(tgi, file_name, virtual_dat, content=content)
-    for prop in props:
-        entry.exemplar.AddTextProp(prop)
-    if cohort:
-        entry.exemplar.sig = 'CQZB1###'
-    entry.exemplar.Maj()
-    return entry
-
-
-def _new_exemplar_patch_entry(iid, file_name, virtual_dat, props):
-    """Create a cohort recognized by SC4ResourceLoadingHooks as an Exemplar Patch."""
-    return _new_populated_exemplar_entry(
-        (_COHORT_TYPE, EXEMPLAR_PATCH_GROUP, int(iid) & 0xFFFFFFFF),
-        file_name,
-        virtual_dat,
-        props,
-        cohort=True,
-    )
-
-
-def _new_submenu_button_entry(iid, file_name, virtual_dat, props):
-    """Create a Mayor Mode submenu button in the group recognized by the game."""
-    return _new_populated_exemplar_entry(
-        (_BUILDING_EXEMPLAR_TYPE, SUBMENU_BUTTON_GROUP, int(iid) & 0xFFFFFFFF),
-        file_name,
-        virtual_dat,
-        props,
-    )
-
-
-def _clone_exemplar_entry(source_exemplar, tgi, file_name, virtual_dat):
-    return _new_exemplar_entry(tgi, file_name, virtual_dat, source_exemplar.Rep())
-
-
-def _build_converted_building_entry(virtual_dat, source_exemplar, category, name,
-                                    tgi, lot_size, file_name, app_gid):
-    """Build fresh target semantics while retaining the source appearance."""
-    occupant_size = source_exemplar.GetProp(0x27812810)
-    if occupant_size is None or len(occupant_size) < 3:
-        raise ValueError(convertBuildingMissingOccupantSize)
-    filling = source_exemplar.GetProp(0x27812811)
-    filling_degree = float(filling[0]) if filling else 0.5
-    entry = _new_exemplar_entry(tgi, file_name, virtual_dat)
-    exemplar = entry.exemplar
-    exemplar.AddTextProp(CreateAPropFromString(virtual_dat.properties[32], name))
-    exemplar.AddTextProp(CreateAProp(virtual_dat.properties[0x27812810], tuple(occupant_size)))
-    exemplar.AddTextProp(CreateAProp(virtual_dat.properties[0x27812811], (filling_degree,)))
-
-    width, height, depth = occupant_size[:3]
-    scope = {
-        'Height': height, 'height': height,
-        'Width': width, 'width': width,
-        'Depth': depth, 'depth': depth,
-        'LotSizeX': int(lot_size[0]), 'LotSizeY': int(lot_size[1]),
-        'fillingDegree': filling_degree,
-        'Volume': width * height * depth * filling_degree,
-        'volume': width * height * depth * filling_degree,
-        'IID': tgi[2], 'GID': app_gid, 'exemplarName': name,
-    }
-    for prop_id in category.removeProperties.keys():
-        exemplar.RemoveProp(prop_id)
-    for line in build_category_props_for_preset(virtual_dat, exemplar, category, scope):
-        exemplar.AddTextProp(line)
-
-    # Category rules define function. These properties define the visual model
-    # and are deliberately copied afterwards so a reskin remains a reskin.
-    for prop_id in _BUILDING_APPEARANCE_PROPERTIES:
-        values = source_exemplar.GetProp(prop_id)
-        if values is not None and prop_id in virtual_dat.properties:
-            exemplar.AddTextProp(CreateAProp(virtual_dat.properties[prop_id], tuple(values)))
-    exemplar.Maj()
-    return entry
-
-
-def _conversion_lot_configuration(virtual_dat, building_exemplar, category, lot_size):
-    target_kind = conversion_target_kind(category)
-    if target_kind == 'ploppable':
-        stage, zoning, wealth_types = _plop_lot_configuration(
-            lambda category_id: IsAChild(category, category_id)
-        )
-        result = {
-            'kind': target_kind, 'stage': stage, 'zoning': tuple((zoning,)),
-            'wealth': tuple(wealth_types), 'purpose': (0,),
-        }
-        if IsAChild(category, _PLOP_LOT_SEAPORT_CATEGORY):
-            result['max_slope_before_foundation'] = (0.0,)
-        return result
-    if target_kind != 'growable':
-        raise ValueError(convertBuildingUnsupportedCategory)
-    if IsAChild(category, _GROWABLE_LOT_AGRICULTURAL_FIELD_CATEGORY):
-        stage, purpose, wealth = 1, 'IR', 0
-    else:
-        stage, purpose, wealth = ComputeStagePurposeWealth(
-            building_exemplar.GetProp(0x27812834),
-            building_exemplar.GetProp(0xAA1DD396),
-            int(lot_size[0]), int(lot_size[1]),
-        )
-    purposes = {'R': 1, 'CS': 2, 'CO': 3, 'IM': 7, 'ID': 6, 'IHT': 8, 'IR': 5}
-    if purpose not in purposes:
-        raise ValueError(convertBuildingUnsupportedPurpose % purpose)
-    zoning = virtual_dat.ComputeZoning(purpose, building_exemplar.GetProp(0x27812810)[1])
-    return {
-        'kind': target_kind, 'stage': int(stage), 'zoning': tuple(zoning),
-        'wealth': (int(wealth) + 1,), 'purpose': (purposes[purpose],),
-    }
-
-
-def _build_converted_lot_entry(virtual_dat, source_exemplar, building_iid,
-                               target_config, name, tgi, file_name, override_mode):
-    entry = _clone_exemplar_entry(source_exemplar, tgi, file_name, virtual_dat)
-    exemplar = entry.exemplar
-    rows = _lot_config_rows(source_exemplar)
-    preserve_te = target_config['kind'] == 'ploppable'
-    converted_rows, removed_te = _converted_lot_row_values(rows, building_iid, preserve_te)
-    if not preserve_te:
-        local_ids = {prop.id for prop in source_exemplar.props}
-        inherited_te = [
-            prop_id for prop_id, values in rows
-            if values and values[0] == _LOT_CONFIG_TRANSIT_SWITCH_TYPE and prop_id not in local_ids
-        ]
-        if inherited_te:
-            raise ValueError(convertBuildingInheritedTransitSwitches)
-    for prop_id, values in rows:
-        if values and values[0] == _LOT_CONFIG_TRANSIT_SWITCH_TYPE and not preserve_te:
-            exemplar.RemoveProp(prop_id)
-    for prop_id, values in converted_rows:
-        if values and values[0] == _LOT_CONFIG_BUILDING_TYPE:
-            exemplar.AddTextProp(CreateAProp(virtual_dat.properties[prop_id], tuple(values)))
-
-    exemplar.AddTextProp(CreateAPropFromString(virtual_dat.properties[32], name))
-    replacements = {
-        0x27812837: (target_config['stage'],),
-        0x88EDC793: target_config['zoning'],
-        0x88EDC795: target_config['wealth'],
-        0x88EDC796: target_config['purpose'],
-    }
-    if 'max_slope_before_foundation' in target_config:
-        replacements[0x88EDC792] = target_config['max_slope_before_foundation']
-    for prop_id, values in replacements.items():
-        exemplar.AddTextProp(CreateAProp(virtual_dat.properties[prop_id], tuple(values)))
-    if not override_mode:
-        exemplar.RemoveProp(0x88EDC791)  # LotConfigPropertyFamily: clones are independent.
-    exemplar.Maj()
-    return entry, removed_te
-
-
-def _allocate_conversion_iid(
-        virtual_dat, tgi_prefixes, candidate_factory=None, forbidden_ids=None):
-    try:
-        return allocate_free_iid(virtual_dat, tgi_prefixes, candidate_factory, forbidden_ids)
-    except NoFreeIIDError:
-        raise RuntimeError(convertBuildingNoFreeIID) from None
-
-
-def _used_occupant_group_ids(virtual_dat):
-    """Return known and loaded Occupant Group IDs unavailable to submenu buttons."""
-    values = set()
-    prop_def = getattr(virtual_dat, 'properties', {}).get(0xAA1DD396)
-    for value in getattr(prop_def, 'Options', {}) or {}:
-        try:
-            values.add(int(value) & 0xFFFFFFFF)
-        except (TypeError, ValueError):
-            continue
-    for entry in getattr(virtual_dat, 'allEntries', ()) or ():
-        exemplar = getattr(entry, 'exemplar', None)
-        if exemplar is None:
-            continue
-        try:
-            groups = exemplar.GetProp(0xAA1DD396) or ()
-        except Exception:
-            continue
-        for value in groups:
-            try:
-                values.add(int(value) & 0xFFFFFFFF)
-            except (TypeError, ValueError):
-                continue
-    return values
-
-
-def _entry_content_copy(entry):
-    old_raw = entry.rawContent
-    old_content = getattr(entry, 'content', None)
-    old_compressed = entry.compressed
-    if old_content is None:
-        entry.read_file(None, True, True)
-    content = bytes(entry.content)
-    if old_content is None:
-        entry.rawContent = old_raw
-        entry.content = old_content
-        entry.compressed = old_compressed
-    return content
-
-
-def _copy_ltext_chain(virtual_dat, source_key, target_key, file_name):
-    entries = []
-    if not source_key or len(source_key) < 3 or source_key[0] != _LTEXT_TYPE:
-        return entries
-    for offset in offsetGID:
-        source = virtual_dat.getEntry(source_key[0], source_key[1] + offset, source_key[2])
-        if source is None:
-            continue
-        target_tgi = (target_key[0], target_key[1] + offset, target_key[2])
-        entries.append(_new_entry(target_tgi, file_name, _entry_content_copy(source)))
-    return entries
-
-
-def _finish_building_text_resources(virtual_dat, source_exemplar, building_entry,
-                                    file_name, override_mode):
-    exemplar = building_entry.exemplar
-    entries = []
-    keys = (
-        (_BUILDING_UVNK, _BUILDING_ITEM_NAME, _PIM_RESOURCE_GROUP),
-        (_BUILDING_IDK, _BUILDING_ITEM_DESCRIPTION, building_entry.tgi[1]),
-    )
-    for key_prop, direct_prop, clone_group in keys:
-        source_key = source_exemplar.GetProp(key_prop)
-        if source_key and tuple(source_key) != (0, 0, 0):
-            target_key = tuple(source_key)
-            copied = []
-            if not override_mode and source_key[0] == _LTEXT_TYPE:
-                proposed_key = (source_key[0], clone_group, building_entry.tgi[2])
-                copied = _copy_ltext_chain(
-                    virtual_dat, source_key, proposed_key, file_name
-                )
-                if copied:
-                    target_key = proposed_key
-            elif override_mode:
-                copied = _copy_ltext_chain(
-                    virtual_dat, source_key, target_key, file_name
-                )
-            exemplar.AddTextProp(CreateAProp(virtual_dat.properties[key_prop], target_key))
-            exemplar.RemoveProp(direct_prop)
-            entries.extend(copied)
-        else:
-            exemplar.RemoveProp(key_prop)
-            direct = source_exemplar.GetProp(direct_prop)
-            if direct is None and direct_prop == _BUILDING_ITEM_NAME:
-                direct = exemplar.GetProp(32)
-            if direct is not None:
-                exemplar.AddTextProp(CreateAProp(virtual_dat.properties[direct_prop], tuple(direct)))
-    exemplar.Maj()
-    return entries
-
-
-_write_entries_atomic = write_entries_atomic
-
-
-def _next_backup_path(file_name):
-    """Return a non-destructive backup name next to *file_name*."""
-    candidate = file_name + '.bak'
-    suffix = 1
-    while os.path.exists(candidate):
-        candidate = file_name + '.bak.%d' % suffix
-        suffix += 1
-    return candidate
-
-
-def _plan_exemplar_submenu_updates(targets, submenu_id, removals=()):
-    """Group direct building-exemplar membership additions and removals by package."""
-    packages = {}
-    skipped = []
-    for target in targets:
-        if target.kind != 'building':
-            skipped.append((target, 'unsupported'))
-            continue
-        current = set(target.exemplar.GetProp(0xAA1DD399) or ())
-        if submenu_id in current:
-            skipped.append((target, 'present'))
-            continue
-        file_name = target.exemplar.entry.fileName
-        if not file_name or not os.path.isfile(file_name) or not os.access(file_name, os.W_OK):
-            skipped.append((target, 'unwritable'))
-            continue
-        packages.setdefault(file_name, []).append(target)
-    for target in removals:
-        if target.kind != 'building':
-            skipped.append((target, 'unsupported'))
-            continue
-        current = set(target.exemplar.GetProp(0xAA1DD399) or ())
-        if submenu_id not in current:
-            skipped.append((target, 'absent'))
-            continue
-        file_name = target.exemplar.entry.fileName
-        if not file_name or not os.path.isfile(file_name) or not os.access(file_name, os.W_OK):
-            skipped.append((target, 'unwritable'))
-            continue
-        packages.setdefault(file_name, []).append(target)
-    return packages, skipped
-
-
-def _set_exemplar_submenu_membership(virtual_dat, exemplar, submenu_id):
-    values = sorted(set(exemplar.GetProp(0xAA1DD399) or ()) | {submenu_id})
-    exemplar.AddTextProp(CreateAProp(virtual_dat.properties[0xAA1DD399], tuple(values)))
-    exemplar.Maj()
-
-
-def _remove_exemplar_submenu_membership(virtual_dat, exemplar, submenu_id):
-    values = sorted(set(exemplar.GetProp(0xAA1DD399) or ()) - {submenu_id})
-    if values:
-        exemplar.AddTextProp(CreateAProp(virtual_dat.properties[0xAA1DD399], tuple(values)))
-    else:
-        exemplar.RemoveProp(0xAA1DD399)
-    exemplar.Maj()
-
-
-def _execute_exemplar_submenu_updates(virtual_dat, packages, submenu_id, create_backups=True, remove_tgis=()):
-    """Apply a prepared direct-membership plan, writing each package once."""
-    updated = []
-    failures = []
-    backups = []
-    remove_set = set(remove_tgis)
-    for file_name, targets in packages.items():
-        originals = {
-            target.tgi: tuple(target.exemplar.GetProp(0xAA1DD399) or ())
-            for target in targets
-        }
-        try:
-            for target in targets:
-                if target.tgi in remove_set:
-                    _remove_exemplar_submenu_membership(virtual_dat, target.exemplar, submenu_id)
-                else:
-                    _set_exemplar_submenu_membership(virtual_dat, target.exemplar, submenu_id)
-            entries = list(virtual_dat.LoadedEntriesOfFile(file_name))
-            if not entries:
-                raise ValueError('Package has no indexed entries')
-            if create_backups:
-                backup = _next_backup_path(file_name)
-                shutil.copy2(file_name, backup)
-                backups.append(backup)
-            # bRecompress=False: the touched building exemplar(s) already
-            # decided their own compression state in Maj() (preserve pre-edit
-            # state by default); untouched siblings pulled in by the whole-file
-            # rewrite must never be swept into recompression here.
-            _write_entries_atomic(file_name, entries, bRecompress=False)
-            updated.extend(targets)
-        except Exception as exc:
-            logger.exception('Could not update submenu membership in %s', file_name)
-            for target in targets:
-                old = originals[target.tgi]
-                if old:
-                    target.exemplar.AddTextProp(
-                        CreateAProp(virtual_dat.properties[0xAA1DD399], old)
-                    )
-                else:
-                    target.exemplar.RemoveProp(0xAA1DD399)
-                target.exemplar.Maj()
-            failures.append((file_name, str(exc)))
-    invalidate_menu_cache(virtual_dat)
-    return updated, failures, backups
-
-
-def _source_building_candidates(virtual_dat, lot_exemplar, preferred_exemplar=None):
-    rows = _lot_building_rows(lot_exemplar)
-    if len(rows) != 1 or len(rows[0][1]) <= 12:
-        return []
-    building_iid = rows[0][1][12]
-    root = virtual_dat.categories.get(0x0C8FBB55)
-    descriptors = list(root.descriptors) if root is not None else []
-    direct = [
-        desc for desc in descriptors
-        if desc.exemplar.entry.tgi[0] == _BUILDING_EXEMPLAR_TYPE
-        and desc.exemplar.entry.tgi[2] == building_iid
-        and desc.exemplar.GetProp(16) == [2]
-    ]
-    if direct:
-        candidates = direct
-    else:
-        family = virtual_dat.categories.get(building_iid)
-        candidates = [] if family is None else [
-            desc for desc in family.descriptors
-            if desc.exemplar.entry.tgi[0] == _BUILDING_EXEMPLAR_TYPE
-            and desc.exemplar.GetProp(16) == [2]
-        ]
-    unique = {}
-    for desc in candidates:
-        unique[desc.exemplar.entry.tgi] = desc
-    result = sorted(unique.values(), key=lambda desc: (desc.name.casefold(), desc.exemplar.entry.tgi))
-    if preferred_exemplar is not None:
-        result.sort(key=lambda desc: desc.exemplar is not preferred_exemplar)
-    return result
-
-
-def _safe_conversion_file_stem(name):
-    stem = re.sub(r'[<>:"/\\|?*\x00-\x1F]+', '_', name).strip(' ._')
-    return stem[:80] or 'Converted_Building'
-
-
 def _default_plugins_root():
     return os.path.join(wx.StandardPaths.Get().GetDocumentsDir(), 'SimCity 4', 'Plugins')
 
 
-def _plugins_folder(frame):
-    """The Plugins folder of the user. New files go there, not into the working folder of the app."""
-    return getattr(frame, 'rootFolder', '') or _default_plugins_root()
-
-
-def load_order_key(path, scan_jobs):
-    """The place of *path* in the load order of *scan_jobs* (see MainFrame.LoadDatas), or None if no job loads it.
-    A file with a larger key loads later and wins a TGI. In a folder, VirtualDat loads the files first, then the
-    subfolders, each sorted by name without case."""
-    target = os.path.normcase(os.path.abspath(path))
-    found = None
-    for index, (kind, name, recurse) in enumerate(scan_jobs):
-        base = os.path.normcase(os.path.abspath(name))
-        if kind == 'file':
-            if base == target:
-                found = (index, ())
-            continue
-        try:
-            rel = os.path.relpath(target, base)
-        except ValueError:
-            continue  # another drive
-        parts = rel.split(os.sep)
-        if parts[0] == os.pardir or (len(parts) > 1 and not recurse):
-            continue
-        # A later job that loads the file again wins.
-        found = (index, tuple((1, p.lower()) for p in parts[:-1]) + ((0, parts[-1].lower()),))
-    return found
-
-
-def _ask_t21_copy(parent, virtual_dat, plugins_dir, *, name, src_path, gid, modes, scan_jobs=(), tgi=None):
-    """Show Copy T21, or New T21 for COPY_NEW. Returns (mode, path, iid, name, wins), or None on Cancel.
-    *wins* is False when the file loads before the file that gives the T21 of *tgi* now."""
-    from .T21ManagerDlg import CopyT21Dlg
-
-    maxis = virtual_dat.maxis_folder
-    tgis = virtual_dat.TGIIndex
-    winner = virtual_dat.getEntry(*tgi) if tgi is not None else None
-    dlg = CopyT21Dlg(
-        parent,
-        name=name,
-        src_path=src_path,
-        src_protected=bool(src_path) and is_protected_archive(src_path, maxis),
-        plugins_dir=plugins_dir,
-        stem_of=_safe_conversion_file_stem,
-        suggested_iid=allocate_unique_t21_iid(virtual_dat, gid),
-        iid_in_use=lambda iid: (EXEMPLAR_TYPE_ID, gid, iid) in tgis,
-        is_protected=lambda path: is_protected_archive(path, maxis),
-        modes=modes,
-        load_key=(lambda path: load_order_key(path, scan_jobs)) if scan_jobs else None,
-        winner_path=winner.fileName if winner is not None else '',
-        src_iid=tgi[2] if tgi is not None else None,
-    )
+def _modal(dlg, getter):
+    """The result of method *getter* if the dialog is accepted, else None; destroys the dialog."""
     try:
-        if dlg.ShowModal() != wx.ID_OK:
-            return None
-        return dlg.mode, dlg.path, dlg.iid, dlg.name, dlg.wins
+        return getattr(dlg, getter)() if dlg.ShowModal() == wx.ID_OK else None
     finally:
         dlg.Destroy()
 
 
-def _conversion_tgi_text(tgi):
-    return '0x%08X-0x%08X-0x%08X' % tuple(tgi)
+def _message(parent, message, title, style=wx.OK | wx.ICON_INFORMATION):
+    dlg = wx.MessageDialog(parent, message, title, style)
+    result = dlg.ShowModal()
+    dlg.Destroy()
+    return result
 
 
-def _conversion_pair_tgis(source_building_tgi, source_lot_tgi, author_gid,
-                          override_mode, new_iid=None):
-    """Apply the identity contract for override packages and new clones."""
-    if override_mode:
-        return tuple(source_building_tgi), tuple(source_lot_tgi)
-    if new_iid is None:
-        raise ValueError('A new independent conversion requires a fresh IID.')
-    return (
-        (_BUILDING_EXEMPLAR_TYPE, int(author_gid), int(new_iid)),
-        (_BUILDING_EXEMPLAR_TYPE, _LOT_EXEMPLAR_GROUP, int(new_iid)),
-    )
+def _colour(pair):
+    return UITheme.select(*pair)
 
 
-def _conversion_filename_stem(template, *, name, source, category, gid,
-                              building_iid, lot_iid):
-    values = {
-        'name': str(name),
-        'source': str(source),
-        'category': str(category),
-        'gid': '%08X' % (int(gid) & 0xFFFFFFFF),
-        'building_iid': '%08X' % (int(building_iid) & 0xFFFFFFFF),
-        'lot_iid': '%08X' % (int(lot_iid) & 0xFFFFFFFF),
-    }
+def _png_bytes(image):
+    output = io.BytesIO()
+    image.save(output, 'PNG')
+    return output.getvalue()
+
+
+def _render_lot_icon(parent, virtual_dat, exemplar, title):
+    frame = LotEditorWin(parent, -1, title, size=(800, 800))
     try:
-        rendered = str(template).format_map(values).strip()
-    except KeyError as exc:
-        raise ValueError(convertBuildingUnknownFilenamePlaceholder % exc.args[0]) from exc
-    except ValueError as exc:
-        raise ValueError(convertBuildingInvalidFilenameTemplate % exc) from exc
-    root, extension = os.path.splitext(rendered)
-    if extension.casefold() in ('.dat', '.sc4lot'):
-        rendered = root
-    return _safe_conversion_file_stem(rendered)
-
-
-def _override_output_directory(plugins_root, configured_directory, create=True):
-    """Resolve a configured relative override directory inside Plugins."""
-    root = Path(plugins_root).resolve()
-    configured = Path(str(configured_directory).strip() or '.')
-    if configured.is_absolute():
-        raise ValueError(convertBuildingOverrideDirectoryRelative)
-    target = (root / configured).resolve()
-    if target != root and root not in target.parents:
-        raise ValueError(convertBuildingOverrideDirectoryOutside)
-    if create:
-        target.mkdir(parents=True, exist_ok=True)
-    return str(target)
-
-
-def _unused_output_path(root_folder, stem, extension):
-    candidate = os.path.join(root_folder, stem + extension)
-    index = 2
-    while os.path.exists(candidate):
-        candidate = os.path.join(root_folder, '%s_%d%s' % (stem, index, extension))
-        index += 1
-    return candidate
-
-
-def _render_conversion_icon(parent, virtual_dat, source_lot_exemplar, file_name, icon_iid):
-    frame = LotEditorWin(parent, -1, convertBuildingIconPreviewTitle, size=(800, 800))
-    try:
-        frame.Display(source_lot_exemplar, virtual_dat, True)
+        frame.Display(exemplar, virtual_dat, True)
         frame.Show()
         frame.on_draw()
         frame.on_draw()
-        image = frame.Save()
-        icon_image = SC4IconMakerDlg.compose_lot_icon(image)
-        output = io.BytesIO()
-        try:
-            icon_image.save(output, 'PNG')
-            return _new_entry(
-                (_PNG_ICON_TYPE, _PIM_RESOURCE_GROUP, icon_iid),
-                file_name, output.getvalue(),
-            )
-        finally:
-            output.close()
+        return SC4IconMakerDlg.compose_lot_icon(frame.Save())
     finally:
-        # Destroy() skips EVT_CLOSE, leaving the Display() redraw timer pending.
+        # Destroy() would skip EVT_CLOSE and leave the redraw timer pending.
         frame.Close(True)
 
 
-def _deduplicate_entries(entries):
-    by_tgi = {}
-    order = []
-    for entry in entries:
-        if entry.tgi not in by_tgi:
-            order.append(entry.tgi)
-        by_tgi[entry.tgi] = entry
-    return [by_tgi[tgi] for tgi in order]
+def _draw_model(frame, model):
+    """Draw *model* in the preview of the main window with the chosen zoom, rotation and state."""
+    zoom = frame.cbZoom.GetClientData(frame.cbZoom.GetSelection())
+    rot = frame.cbRotation.GetClientData(frame.cbRotation.GetSelection())
+    state, night = frame._resolve_state()
+    frame._apply_night_mode(night)
+    model.draw(frame.viewer, frame.staticFileName, zoom, rot, state)
 
 
-def publish_new_t21_entry(nb, virtual_dat, entry, is_override=False, shadowed=False, open_tab=True):
-    """Register a new T21 entry, list it, and open it in a tab of *nb* if *open_tab*. Returns its descriptor.
-    *shadowed*: the file of *entry* loads before the file of the T21 with the same TGI, so the game keeps that T21."""
-    tgi = tuple(entry.tgi)
-    if shadowed:
-        virtual_dat.shadowed.setdefault(tgi, []).append(entry.fileName)
-        virtual_dat.shadowed_entries.setdefault(tgi, []).append(entry)
-        is_override = False
-    elif is_override:
-        # The copy wins the TGI: the T21s it replaces move to the shadowed list.
-        superseded = [d for d in list(virtual_dat.t21Descriptors) if d.tgi == tgi]
-        for old_desc in superseded:
-            virtual_dat.UnregisterT21Descriptor(old_desc)
-            old_desc.is_shadowed = True
-            virtual_dat.RegisterT21Descriptor(old_desc, shadowed=True)
-        _remove_descriptors_for_tgis(virtual_dat, (tgi,))
-    if not shadowed:
-        virtual_dat.addEntries([entry], None, False, False)
-    t21_cat = virtual_dat.categories.get(T21_CATEGORY_ID)
-    if t21_cat is not None and is_override:
-        for sh in virtual_dat.t21ShadowedDescriptors:
-            if sh.tgi == tgi and sh not in t21_cat.descriptors:
-                t21_cat.descriptors.append(sh)
-    desc = virtual_dat.AddT21Entry(entry, shadowed=shadowed, release_exemplar=False)
-    if is_override:
-        nb.RefreshOpenDescriptor(desc, virtual_dat)
-    if open_tab:
-        nb.AddNewDesc(desc, virtual_dat, False)
-    if nb.parent.listItemsCat is t21_cat:
-        nb.parent.FillItemsList(t21_cat)
-    nb.parent.tree.RefreshCounts()
-    return desc
+def _free_preview_mesh(frame):
+    viewer = frame.viewer
+    if viewer is not None and viewer.s3d_mesh is not None:
+        viewer.s3d_mesh.free_3d(viewer.s3d_textures_holder)
+        viewer.s3d_mesh = None
+        viewer.refresh(False)
 
 
-def _remove_descriptors_for_tgis(virtual_dat, tgis):
-    tgis = set(tgis)
-    for category in virtual_dat.categories.values():
-        category.descriptors[:] = [
-            desc for desc in category.descriptors
-            if desc.tgi not in tgis
-        ]
+# -- submenu actions -------------------------------------------------------------
 
-
-def _publish_new_entries(virtual_dat, entries):
-    """Index freshly written entries and keep the derived views in sync.
-
-    ``addEntries`` only maintains ``allEntries``/``TGIIndex``; the cohort list
-    is otherwise built once during Finalize, so a patch cohort written at
-    runtime would stay invisible to everything that reads ``cohorts`` (the
-    submenu membership model included) until the next restart.
-    """
-    virtual_dat.addEntries(entries, None, False, False)
-    cohorts = getattr(virtual_dat, 'cohorts', None)
-    if isinstance(cohorts, list):
-        known = {id(entry) for entry in cohorts}
-        for entry in entries:
-            if entry.tgi[0] == _COHORT_TYPE and id(entry) not in known:
-                cohorts.append(entry)
-    invalidate_menu_cache(virtual_dat)
+def _submenu_done(window, message, title, style=wx.OK | wx.ICON_INFORMATION):
+    wx.MessageBox(message, title, style, window)
 
 
 def create_submenu_flow(window, frame, virtual_dat, source_icon=None, parent_id=None):
-    """Author a brand-new Submenus-DLL button. Returns its button ID, or None.
-
-    Owns everything the New Submenu dialog deliberately does not: allocating a
-    free IID, writing the exemplar/LTEXT/icon entries and publishing them. The
-    dialog only collects the fields.
-    """
+    """Author a new submenu button and offer to fill it. Returns its button ID, or None."""
     from .SC4NewSubmenuDlg import open_new_submenu_dialog
 
-    prefixes = [
-        (_BUILDING_EXEMPLAR_TYPE, SUBMENU_BUTTON_GROUP),
-        (_PNG_ICON_TYPE, _PIM_RESOURCE_GROUP),
-        (_LTEXT_TYPE, _PIM_RESOURCE_GROUP),
-    ]
-    occupant_group_ids = _used_occupant_group_ids(virtual_dat)
-    suggested_id = _allocate_conversion_iid(
-        virtual_dat, prefixes, forbidden_ids=occupant_group_ids,
-    )
+    prefixes = [(EXEMPLAR_TYPE, SUBMENU_BUTTON_GROUP), (PNG_TYPE, PIM_GROUP), (LTEXT_TYPE, PIM_GROUP)]
+    taken = used_occupant_group_ids(virtual_dat)
 
-    result = open_new_submenu_dialog(
-        window, virtual_dat, suggested_id,
-        lambda: _allocate_conversion_iid(
-            virtual_dat, prefixes, forbidden_ids=occupant_group_ids),
-        source_icon=source_icon,
-        parent_id=parent_id,
-    )
+    def next_iid():
+        return free_iid(virtual_dat, prefixes, forbidden_ids=taken)
+
+    result = open_new_submenu_dialog(window, virtual_dat, next_iid(), next_iid, source_icon=source_icon,
+                                     parent_id=parent_id)
     if result is None:
         return None
-
     iid = result.button_id
-    if not all(virtual_dat.getEntry(t, g, iid) is None for t, g in prefixes):
-        wx.MessageBox(LEXNewSubmenuIdCollision, LEXNewSubmenuDialogTitle, wx.OK | wx.ICON_ERROR, window)
+    error = None
+    if any(virtual_dat.getEntry(t, g, iid) is not None for t, g in prefixes):
+        error = LEXNewSubmenuIdCollision
+    elif iid in taken:
+        error = LEXNewSubmenuOccupantGroupCollision % iid
+    if error:
+        _submenu_done(window, error, LEXNewSubmenuDialogTitle, wx.OK | wx.ICON_ERROR)
         return None
-    if iid in occupant_group_ids:
-        wx.MessageBox(
-            LEXNewSubmenuOccupantGroupCollision % iid,
-            LEXNewSubmenuDialogTitle,
-            wx.OK | wx.ICON_ERROR,
-            window,
-        )
-        return None
-
-    file_name = _unused_output_path(frame.rootFolder, _safe_conversion_file_stem(result.name), '.SC4Desc')
-
-    icon_tgi = (_PNG_ICON_TYPE, _PIM_RESOURCE_GROUP, iid)
-    name_ltext_tgi = (_LTEXT_TYPE, _PIM_RESOURCE_GROUP, iid)
-    desc_ltext_tgi = (_LTEXT_TYPE, frame.GID, iid)
-
-    cIO = io.BytesIO()
-    result.icon_image.save(cIO, 'PNG')
-    icon_entry = _new_entry(icon_tgi, file_name, cIO.getvalue())
-    cIO.close()
-    name_entry = make_ltext_entry(*name_ltext_tgi, result.name, file_name)
-    entries = [icon_entry, name_entry]
-
-    props = [
-        CreateAProp(virtual_dat.properties[16], (0x28,)),
-        CreateAPropFromString(virtual_dat.properties[32], result.name),
-        CreateAProp(virtual_dat.properties[0x8A2602B8], (iid,)),
-        CreateAProp(virtual_dat.properties[0x8A2602B9], (result.item_order,)),
-        CreateAProp(virtual_dat.properties[0x8A2602BB], (iid,)),
-        CreateAProp(virtual_dat.properties[0x8A2602CA], (result.parent_id,)),
-        CreateAProp(virtual_dat.properties[0x8A2602CC], (1,)),
-        CreateAProp(virtual_dat.properties[0x8A416A99], name_ltext_tgi),
-    ]
-    if result.description:
-        desc_entry = make_ltext_entry(*desc_ltext_tgi, result.description, file_name)
-        entries.append(desc_entry)
-        props.append(CreateAProp(virtual_dat.properties[0xCA416AB5], desc_ltext_tgi))
-
-    submenu_entry = _new_submenu_button_entry(iid, file_name, virtual_dat, props)
-    entries.append(submenu_entry)
-
-    _write_entries_atomic(file_name, entries)
-    _publish_new_entries(virtual_dat, entries)
-
-    wx.MessageBox(
-        LEXNewSubmenuSuccess % (result.name, iid, os.path.basename(file_name)),
-        LEXNewSubmenuDialogTitle, wx.OK | wx.ICON_INFORMATION, window,
-    )
+    file_name = unused_output_path(frame.rootFolder, safe_file_stem(result.name), '.SC4Desc')
+    entries = submenu_button_entries(virtual_dat, result, file_name, frame.GID)
+    write_entries_atomic(file_name, entries)
+    publish_new_entries(virtual_dat, entries)
+    _submenu_done(window, LEXNewSubmenuSuccess % (result.name, iid, os.path.basename(file_name)),
+                  LEXNewSubmenuDialogTitle)
     assignment = _choose_post_create_assignment(window, result.name)
     if assignment == 'exemplar':
         exemplar_into_submenu_flow(window, virtual_dat, parent_id=iid)
@@ -956,26 +205,19 @@ def create_submenu_flow(window, frame, virtual_dat, source_icon=None, parent_id=
 
 
 def _choose_post_create_assignment(window, submenu_name):
-    """Ask how a newly created submenu should receive its first members."""
-    dlg = wx.Dialog(window, -1, LEXSubmenuPostCreateTitle,
-                    style=wx.DEFAULT_DIALOG_STYLE)
+    dlg = wx.Dialog(window, -1, LEXSubmenuPostCreateTitle, style=wx.DEFAULT_DIALOG_STYLE)
     choice = {'value': None}
     root = wx.BoxSizer(wx.VERTICAL)
     message = wx.StaticText(dlg, -1, LEXSubmenuPostCreateHelp % submenu_name)
     message.Wrap(520)
     root.Add(message, 0, wx.EXPAND | wx.ALL, 12)
     buttons = wx.BoxSizer(wx.HORIZONTAL)
-
-    def add_button(label, value, icon=None):
+    for label, value in ((LEXSubmenuPostCreateExemplar, 'exemplar'), (LEXSubmenuPostCreatePatch, 'patch'),
+                         (LEXSubmenuPostCreateDone, None)):
         button = wx.Button(dlg, -1, label)
-        if icon:
-            set_button_icon(button, icon)
-        button.Bind(wx.EVT_BUTTON, lambda _event: (choice.update(value=value), dlg.EndModal(wx.ID_OK)))
+        button.Bind(wx.EVT_BUTTON,
+                    lambda _event, value=value: (choice.update(value=value), dlg.EndModal(wx.ID_OK)))
         buttons.Add(button, 0, wx.LEFT, 8)
-
-    add_button(LEXSubmenuPostCreateExemplar, 'exemplar')
-    add_button(LEXSubmenuPostCreatePatch, 'patch')
-    add_button(LEXSubmenuPostCreateDone, None)
     root.Add(buttons, 0, wx.ALIGN_RIGHT | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
     dlg.SetSizerAndFit(root)
     dlg.CentreOnParent()
@@ -987,889 +229,257 @@ def _choose_post_create_assignment(window, submenu_name):
 
 
 def exemplar_into_submenu_flow(window, virtual_dat, seed=None, parent_id=None):
-    """Assign buildings by editing their source exemplars and packages."""
+    """Assign buildings by editing their exemplars. Returns the number updated, or None if cancelled."""
     from .SC4SubmenuPatchDlg import MODE_EXEMPLAR, open_submenu_assignment_dialog
 
-    result = open_submenu_assignment_dialog(
-        window, virtual_dat, seed_target=seed, parent_id=parent_id,
-        mode=MODE_EXEMPLAR,
-    )
+    result = open_submenu_assignment_dialog(window, virtual_dat, seed_target=seed, parent_id=parent_id,
+                                            mode=MODE_EXEMPLAR)
     if result is None:
         return None
     removals = list(getattr(result, 'removals', ()))
-    packages, skipped = _plan_exemplar_submenu_updates(
-        result.targets, result.parent_id, removals=removals,
-    )
-    update_count = sum(len(targets) for targets in packages.values())
-    if not update_count:
-        wx.MessageBox(LEXSubmenuExemplarNothingToUpdate, LEXSubmenuExemplarBatchDialogTitle,
-                      wx.OK | wx.ICON_INFORMATION, window)
+    packages, skipped = plan_exemplar_submenu_updates(result.targets, result.parent_id, removals=removals)
+    count = sum(len(targets) for targets in packages.values())
+    if not count:
+        _submenu_done(window, LEXSubmenuExemplarNothingToUpdate, LEXSubmenuExemplarBatchDialogTitle)
         return 0
-    answer = wx.MessageBox(
-        LEXSubmenuExemplarConfirm % (update_count, len(packages), len(skipped)),
-        LEXSubmenuExemplarConfirmTitle,
-        wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
-        window,
-    )
-    if answer != wx.YES:
+    if wx.MessageBox(LEXSubmenuExemplarConfirm % (count, len(packages), len(skipped)),
+                     LEXSubmenuExemplarConfirmTitle, wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+                     window) != wx.YES:
         return None
-    updated, failures, backups = _execute_exemplar_submenu_updates(
-        virtual_dat, packages, result.parent_id,
-        create_backups=result.create_backups,
-        remove_tgis={t.tgi for t in removals},
-    )
+    updated, failures, backups = execute_exemplar_submenu_updates(
+        virtual_dat, packages, result.parent_id, create_backups=result.create_backups,
+        remove_tgis={target.tgi for target in removals})
     if failures:
-        details = '\n'.join('%s: %s' % (os.path.basename(path), error)
-                            for path, error in failures)
-        message = LEXSubmenuExemplarResultPartial % (len(updated), len(failures), details)
-        style = wx.OK | wx.ICON_WARNING
+        details = '\n'.join('%s: %s' % (os.path.basename(path), error) for path, error in failures)
+        _submenu_done(window, LEXSubmenuExemplarResultPartial % (len(updated), len(failures), details),
+                      LEXSubmenuExemplarResultTitle, wx.OK | wx.ICON_WARNING)
     else:
-        message = LEXSubmenuExemplarResultSuccess % (len(updated), len(packages), len(backups))
-        style = wx.OK | wx.ICON_INFORMATION
-    wx.MessageBox(message, LEXSubmenuExemplarResultTitle, style, window)
+        _submenu_done(window, LEXSubmenuExemplarResultSuccess % (len(updated), len(packages), len(backups)),
+                      LEXSubmenuExemplarResultTitle)
     return len(updated)
 
 
 def patch_into_submenu_flow(window, frame, virtual_dat, seed=None, parent_id=None):
-    """Assign existing items to a submenu via a patch cohort.
-
-    Returns how many items were patched, or None if the dialog was cancelled.
-    """
+    """Assign items with Exemplar Patch cohorts. Returns the number patched, or None if cancelled."""
     from .SC4SubmenuPatchDlg import open_submenu_patch_dialog
 
     result = open_submenu_patch_dialog(window, virtual_dat, seed_target=seed, parent_id=parent_id)
     if result is None:
         return None
-
-    building_targets = [t for t in result.targets if t.kind == 'building']
-    flora_targets = [t for t in result.targets if t.kind == 'flora']
-
-    def flat_targets(targets):
-        flat = []
-        for t in targets:
-            flat.append(t.tgi[1])
-            flat.append(t.tgi[2])
-        return tuple(flat)
-
-    prefixes = [(_COHORT_TYPE, EXEMPLAR_PATCH_GROUP)]
-    first_id = _allocate_conversion_iid(virtual_dat, prefixes)
-    second_id = first_id
-    if building_targets and flora_targets:
-        while second_id == first_id:
-            second_id = _allocate_conversion_iid(virtual_dat, prefixes)
-
-    file_name = _unused_output_path(
-        frame.rootFolder, 'SubmenuPatch_0x%08X' % result.parent_id, '.SC4Desc',
-    )
-    entries = []
-    patched_count = 0
-
-    def build_cohort(iid, props):
-        return _new_exemplar_patch_entry(iid, file_name, virtual_dat, props)
-
-    if building_targets:
-        entries.append(build_cohort(first_id, [
-            CreateAProp(virtual_dat.properties[0x0062E78A], flat_targets(building_targets)),
-            CreateAProp(virtual_dat.properties[0xAA1DD399], (result.parent_id,)),
-        ]))
-        patched_count += len(building_targets)
-
-    if flora_targets:
-        entries.append(build_cohort(second_id, [
-            CreateAProp(virtual_dat.properties[0x0062E78A], flat_targets(flora_targets)),
-            CreateAProp(virtual_dat.properties[0x8A2602CA], (result.parent_id,)),
-            CreateAProp(virtual_dat.properties[0x8A2602CC], (4,)),
-        ]))
-        patched_count += len(flora_targets)
-
-    _write_entries_atomic(file_name, entries)
-    _publish_new_entries(virtual_dat, entries)
-
-    wx.MessageBox(LEXSubmenuPatchSuccess % (patched_count, os.path.basename(file_name)),
-                  LEXSubmenuPatchDialogTitle, wx.OK | wx.ICON_INFORMATION, window)
-    return patched_count
+    buildings, flora = ([t for t in result.targets if t.kind == kind] for kind in ('building', 'flora'))
+    prefixes = [(COHORT_TYPE, EXEMPLAR_PATCH_GROUP)]
+    first_id = second_id = free_iid(virtual_dat, prefixes)
+    while buildings and flora and second_id == first_id:
+        second_id = free_iid(virtual_dat, prefixes)
+    file_name = unused_output_path(frame.rootFolder, 'SubmenuPatch_0x%08X' % result.parent_id, '.SC4Desc')
+    entries, count = [], 0
+    for iid, targets, values in ((first_id, buildings, ((SUBMENUS, (result.parent_id,)),)),
+                                 (second_id, flora, ((SUBMENU_PARENT, (result.parent_id,)), (0x8A2602CC, (4,))))):
+        if not targets:
+            continue
+        flat = tuple(v for t in targets for v in (t.tgi[1], t.tgi[2]))
+        lines = [prop_line(virtual_dat, key, value) for key, value in ((PATCH_TARGETS, flat), *values)]
+        entries.append(saved_exemplar(virtual_dat, (COHORT_TYPE, EXEMPLAR_PATCH_GROUP, int(iid) & 0xFFFFFFFF),
+                                      file_name, lines, cohort=True))
+        count += len(targets)
+    write_entries_atomic(file_name, entries)
+    publish_new_entries(virtual_dat, entries)
+    _submenu_done(window, LEXSubmenuPatchSuccess % (count, os.path.basename(file_name)), LEXSubmenuPatchDialogTitle)
+    return count
 
 
 def change_submenu_icon_flow(window, virtual_dat, menu_entry):
-    """Replace (or add) the PNG icon a submenu button points at.
-
-    Rewrites the package the icon lives in, keeping every other entry in that
-    file byte-for-byte -- the same whole-file rewrite the property page's Save
-    performs, which is the only safe way to touch one entry of a DBPF.
-    """
-    from .SC4MenuScanner import PNG_ICON_TYPE, menu_icon_entry, menu_icon_png
+    """Replace or add the PNG icon of a submenu button, rewriting only that entry of its package."""
+    from .SC4MenuScanner import menu_icon_entry, menu_icon_png
     from .SC4NewSubmenuDlg import open_submenu_icon_dialog
+
+    def fail(message, style=wx.OK | wx.ICON_ERROR):
+        _submenu_done(window, message, LEXSubmenuIconDialogTitle, style)
+        return False
 
     icon_entry = menu_icon_entry(virtual_dat, menu_entry)
     if icon_entry is not None:
-        target_file = icon_entry.fileName
-        old_icon_tgi = tuple(icon_entry.tgi)
+        target_file, old_tgi = icon_entry.fileName, tuple(icon_entry.tgi)
     elif menu_entry.tgi is not None and menu_entry.file_name:
-        # The button exists but has no icon resource yet: add one next to it.
-        target_file = menu_entry.file_name
-        old_icon_tgi = None
+        target_file, old_tgi = menu_entry.file_name, None
     else:
-        wx.MessageBox(LEXSubmenuIconNoTarget, LEXSubmenuIconDialogTitle, wx.OK | wx.ICON_INFORMATION, window)
-        return False
-    icon_tgi = (PNG_ICON_TYPE, _PIM_RESOURCE_GROUP,
-                menu_entry.icon_id if menu_entry.icon_id is not None else menu_entry.value)
-
+        return fail(LEXSubmenuIconNoTarget, wx.OK | wx.ICON_INFORMATION)
     current = None
     png = menu_icon_png(virtual_dat, menu_entry)
     if png:
         try:
-            cIO = io.BytesIO(png)
-            current = Image.open(cIO).convert('RGB')
-            current.load()
-            cIO.close()
+            current = Image.open(io.BytesIO(png)).convert('RGB')
         except Exception:
             current = None
-
     image = open_submenu_icon_dialog(window, menu_entry.label, current_image=current)
     if image is None:
         return False
-
     entries = list(virtual_dat.LoadedEntriesOfFile(target_file))
     if not entries:
-        wx.MessageBox(LEXSubmenuIconWriteFailed % target_file, LEXSubmenuIconDialogTitle,
-                      wx.OK | wx.ICON_ERROR, window)
-        return False
-
-    cIO = io.BytesIO()
-    image.save(cIO, 'PNG')
-    new_entry = _new_entry(icon_tgi, target_file, cIO.getvalue())
-    cIO.close()
-
+        return fail(LEXSubmenuIconWriteFailed % target_file)
+    icon_id = menu_entry.icon_id if menu_entry.icon_id is not None else menu_entry.value
+    replacement = new_entry((PNG_TYPE, PIM_GROUP, icon_id), target_file, _png_bytes(image))
     try:
         for entry in entries:
             entry.read_file(None, True, False)
-        rewritten = [new_entry if tuple(entry.tgi) == old_icon_tgi else entry for entry in entries]
-        if all(entry is not new_entry for entry in rewritten):
-            rewritten.append(new_entry)
-        _write_entries_atomic(target_file, rewritten)
+        rewritten = [replacement if tuple(entry.tgi) == old_tgi else entry for entry in entries]
+        if all(entry is not replacement for entry in rewritten):
+            rewritten.append(replacement)
+        write_entries_atomic(target_file, rewritten)
     except Exception as exc:
         logger.exception('Failed to write submenu icon into %s', target_file)
-        wx.MessageBox(LEXSubmenuIconWriteFailed % exc, LEXSubmenuIconDialogTitle,
-                      wx.OK | wx.ICON_ERROR, window)
-        return False
-
-    _publish_new_entries(virtual_dat, [new_entry])
-    wx.MessageBox(LEXSubmenuIconSuccess % (menu_entry.label, os.path.basename(target_file)),
-                  LEXSubmenuIconDialogTitle, wx.OK | wx.ICON_INFORMATION, window)
+        return fail(LEXSubmenuIconWriteFailed % exc)
+    publish_new_entries(virtual_dat, [replacement])
+    _submenu_done(window, LEXSubmenuIconSuccess % (menu_entry.label, os.path.basename(target_file)),
+                  LEXSubmenuIconDialogTitle)
     return True
-
-
-def _open_submenu_button_page(frame, virtual_dat, tgi):
-    """Open a discovered submenu button in the property editor.
-
-    Submenu buttons are not browsable assets, so they have no descriptor of
-    their own; wrapping the entry gives the generic property page (and its
-    save path) something to work with, which is how a submenu's name, parent
-    or item order gets corrected after the fact.
-    """
-    entry = virtual_dat.getEntry(*tgi)
-    if entry is None or getattr(entry, 'exemplar', None) is None:
-        return
-    frame.FillPropList(BuildingDesc(entry), False)
-
-
-def _remove_patch_submenu_member(virtual_dat, menu_id, target_tgi):
-    """Remove *target_tgi* from any writable patch cohort assigning it to *menu_id*."""
-    target_pair = (int(target_tgi[1]) & 0xFFFFFFFF, int(target_tgi[2]) & 0xFFFFFFFF)
-    touched = 0
-    cohorts = list(getattr(virtual_dat, 'cohorts', ()) or ())
-    for entry in cohorts:
-        tgi = tuple(getattr(entry, 'tgi', ()) or ())
-        if len(tgi) < 2 or (int(tgi[1]) & 0xFFFFFFFF) != EXEMPLAR_PATCH_GROUP:
-            continue
-        exemplar = getattr(entry, 'exemplar', None)
-        if exemplar is None:
-            continue
-        values = exemplar.GetProp(0xAA1DD399) or exemplar.GetProp(0x8A2602CA) or ()
-        if menu_id not in {int(v) & 0xFFFFFFFF for v in values}:
-            continue
-        targets = exemplar.GetProp(0x0062E78A) or ()
-        pairs = [
-            (int(targets[i]) & 0xFFFFFFFF, int(targets[i + 1]) & 0xFFFFFFFF)
-            for i in range(0, len(targets) - 1, 2)
-        ]
-        if target_pair not in pairs:
-            continue
-        file_name = entry.fileName
-        if not file_name or not os.path.isfile(file_name) or not os.access(file_name, os.W_OK):
-            continue
-        remaining = [pair for pair in pairs if pair != target_pair]
-        entries = list(virtual_dat.LoadedEntriesOfFile(file_name))
-        if remaining:
-            flat = tuple(v for pair in remaining for v in pair)
-            exemplar.AddTextProp(CreateAProp(virtual_dat.properties[0x0062E78A], flat))
-            exemplar.Maj()
-            _write_entries_atomic(file_name, entries, bRecompress=False)
-        else:
-            remaining_entries = [e for e in entries if e is not entry]
-            if remaining_entries:
-                _write_entries_atomic(file_name, remaining_entries, bRecompress=False)
-            else:
-                os.unlink(file_name)
-            virtual_dat.RemoveEntry(entry)
-        touched += 1
-    if touched:
-        invalidate_menu_cache(virtual_dat)
-    return touched
 
 
 def remove_member_from_submenu_flow(window, virtual_dat, menu_id, member):
-    """Remove a single building or flora member from *menu_id* (exemplar or patch)."""
     from .SC4MenuScanner import VIA_PATCH
 
-    answer = wx.MessageBox(
-        LEXSubmenuTreeRemoveConfirm % member.name,
-        LEXSubmenuTreeRemoveConfirmTitle,
-        wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
-        window,
-    )
-    if answer != wx.YES:
-        return False
+    title = LEXSubmenuTreeRemoveConfirmTitle
 
+    def done(message, style=wx.OK | wx.ICON_INFORMATION, result=True):
+        _submenu_done(window, message, title, style)
+        return result
+
+    def refused():
+        return done(LEXSubmenuTreeRemoveNotWritable % member.name, wx.OK | wx.ICON_WARNING, False)
+
+    if wx.MessageBox(LEXSubmenuTreeRemoveConfirm % member.name, title,
+                     wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING, window) != wx.YES:
+        return False
     try:
         if member.via == VIA_PATCH:
-            touched = _remove_patch_submenu_member(virtual_dat, menu_id, member.tgi)
-            if not touched:
-                wx.MessageBox(
-                    LEXSubmenuTreeRemoveNotWritable % member.name,
-                    LEXSubmenuTreeRemoveConfirmTitle,
-                    wx.OK | wx.ICON_WARNING,
-                    window,
-                )
-                return False
-            wx.MessageBox(
-                LEXSubmenuTreeRemoveSuccess % member.name,
-                LEXSubmenuTreeRemoveConfirmTitle,
-                wx.OK | wx.ICON_INFORMATION,
-                window,
-            )
-            return True
-
-        descriptor = getattr(member, 'descriptor', None)
-        exemplar = getattr(descriptor, 'exemplar', None)
+            if not remove_patch_submenu_member(virtual_dat, menu_id, member.tgi):
+                return refused()
+            return done(LEXSubmenuTreeRemoveSuccess % member.name)
+        exemplar = getattr(getattr(member, 'descriptor', None), 'exemplar', None)
         file_name = getattr(getattr(exemplar, 'entry', None), 'fileName', None)
-        if exemplar is None or not file_name or not os.path.isfile(file_name) or not os.access(file_name, os.W_OK):
-            wx.MessageBox(
-                LEXSubmenuTreeRemoveNotWritable % member.name,
-                LEXSubmenuTreeRemoveConfirmTitle,
-                wx.OK | wx.ICON_WARNING,
-                window,
-            )
-            return False
-
+        if exemplar is None or not writable(file_name):
+            return refused()
         if member.kind == 'flora':
-            exemplar.RemoveProp(0x8A2602CA)
+            exemplar.RemoveProp(SUBMENU_PARENT)
             exemplar.RemoveProp(0x8A2602CC)
             exemplar.Maj()
         else:
-            _remove_exemplar_submenu_membership(virtual_dat, exemplar, menu_id)
-        entries = list(virtual_dat.LoadedEntriesOfFile(file_name))
-        _write_entries_atomic(file_name, entries, bRecompress=False)
+            remove_submenu_membership(virtual_dat, exemplar, menu_id)
+        write_entries_atomic(file_name, list(virtual_dat.LoadedEntriesOfFile(file_name)), bRecompress=False)
         invalidate_menu_cache(virtual_dat)
-        wx.MessageBox(
-            LEXSubmenuTreeRemoveSuccess % member.name,
-            LEXSubmenuTreeRemoveConfirmTitle,
-            wx.OK | wx.ICON_INFORMATION,
-            window,
-        )
-        return True
+        return done(LEXSubmenuTreeRemoveSuccess % member.name)
     except Exception as exc:
         logger.exception('Could not remove %s from submenu 0x%08X', member.name, menu_id)
-        wx.MessageBox(
-            LEXSubmenuTreeRemoveFailed % (member.name, exc),
-            LEXSubmenuTreeRemoveConfirmTitle,
-            wx.OK | wx.ICON_ERROR,
-            window,
-        )
-        return False
+        return done(LEXSubmenuTreeRemoveFailed % (member.name, exc), wx.OK | wx.ICON_ERROR, False)
 
 
 def open_submenu_tree_view(frame, virtual_dat):
-    """Show the tree viewer wired to the frame's create/patch/open actions."""
     from .SC4SubmenuTreeDlg import SubmenuTreeActions, open_submenu_tree
+
+    def open_menu(tgi):
+        # Submenu buttons have no descriptor of their own; wrap the entry for the property page.
+        entry = virtual_dat.getEntry(*tgi)
+        if getattr(entry, 'exemplar', None) is not None:
+            frame.FillPropList(BuildingDesc(entry), False)
 
     actions = SubmenuTreeActions(
         new_submenu=lambda parent_id: create_submenu_flow(frame, frame, virtual_dat, parent_id=parent_id),
-        edit_exemplars=lambda parent_id: exemplar_into_submenu_flow(
-            frame, virtual_dat, parent_id=parent_id),
-        create_patch=lambda parent_id: patch_into_submenu_flow(
-            frame, frame, virtual_dat, parent_id=parent_id),
+        edit_exemplars=lambda parent_id: exemplar_into_submenu_flow(frame, virtual_dat, parent_id=parent_id),
+        create_patch=lambda parent_id: patch_into_submenu_flow(frame, frame, virtual_dat, parent_id=parent_id),
         open_descriptor=lambda descriptor: frame.FillPropList(descriptor, False),
-        open_menu=lambda tgi: _open_submenu_button_page(frame, virtual_dat, tgi),
+        open_menu=open_menu,
         change_icon=lambda menu_entry: change_submenu_icon_flow(frame, virtual_dat, menu_entry),
-        remove_member=lambda menu_id, member: remove_member_from_submenu_flow(
-            frame, virtual_dat, menu_id, member),
-    )
+        remove_member=lambda menu_id, member: remove_member_from_submenu_flow(frame, virtual_dat, menu_id, member))
     return open_submenu_tree(frame, virtual_dat, actions=actions)
 
 
-def build_category_props_for_preset(virtual_dat, exemplar, category, scope, emit_prop_ids=None):
-    """Apply a category's eval/program/set/factor properties to an exemplar.
+# -- T21 --------------------------------------------------------------------------
 
-    Walks the category up to the root collecting ``<eval>`` variables, then
-    generates the prop strings each level dictates (child wins over parent
-    via ``propCreated`` dedup). Returns the list of text-prop lines, sorted,
-    filtered for UVNK/IDK presence, with ``category.removeProperties``
-    excluded. Caller is responsible for calling ``exemplar.AddTextProp``
-    on each line and for running ``category.removeProperties`` removals.
+def _ask_t21_copy(parent, virtual_dat, plugins_dir, *, name, src_path, gid, modes, scan_jobs=(), tgi=None):
+    """Copy T21 / New T21 dialog. Returns (mode, path, iid, name, wins) or None;
+    *wins* is False when the file loads before the one that gives the T21 of *tgi* now."""
+    from .T21ManagerDlg import CopyT21Dlg
 
-    If ``emit_prop_ids`` is supplied, only those property IDs are generated.
-    This is used by focused tools such as the Transit Preset wizard so
-    category formulas for unrelated properties cannot block a partial apply.
-
-    ``scope`` is the locals dict the expressions evaluate against; the helper
-    needs at minimum ``Volume``/``volume``/``IID``/``GID``/``exemplarName`` and
-    whatever variables the category eval blocks reference (typically
-    ``Height``/``Width``/``Depth``/``LotSizeX``/``LotSizeY``/``fillingDegree``).
-    Built-ins from ``from math import *`` and the helpers from
-    ``from .settings import *`` are reachable via module globals.
-
-    This is the shared core of ``OnRebuildProperties`` and the Transit Preset
-    wizard. Behavior must stay byte-identical for the rebuild path.
-    """
-    cat = category
-    variablesName = []
-    variables = []
-    while 1:
-        for variable, what in cat.code:
-            if variable not in variablesName:
-                variablesName.append(variable)
-                variables.append((variable, '(' + what + ')'))
-
-        if cat.parent is not None:
-            cat = cat.parent
-        else:
-            break
-
-    props = []
-    propCreated = []
-    emit_prop_ids = None if emit_prop_ids is None else {int(prop_id) for prop_id in emit_prop_ids}
-    walker = category
-    volume = scope.get('volume', scope.get('Volume', 0))
-    IID = scope.get('IID')
-    GID = scope.get('GID')
-    exemplarName = scope.get('exemplarName', '')
-
-    while 1:
-        for prop2CreatID in walker.evalProperties.keys():
-            if prop2CreatID == 662775825:
-                pass
-            elif emit_prop_ids is not None and prop2CreatID not in emit_prop_ids:
-                pass
-            elif prop2CreatID in propCreated:
-                pass
-            else:
-                propCreated.append(prop2CreatID)
-                codetxt = walker.evalProperties[prop2CreatID]
-                initialCode = codetxt
-                try:
-                    while 1:
-                        codetxt2 = codetxt
-                        for variable, what in variables:
-                            codetxt = codetxt.replace(variable, what)
-
-                        if codetxt == codetxt2:
-                            break
-
-                    values = eval(codetxt, globals(), scope)
-                except Exception:
-                    logger.exception(
-                        'Error evaluating property %s\n  initial: %s\n  final: %s\n  variables: %s',
-                        hex2str(prop2CreatID), initialCode, codetxt, variables)
-                    raise
-
-                prop2CreatValue = []
-                if not isinstance(values, tuple):
-                    values = (values,)
-                for v in values:
-                    if virtual_dat.properties[prop2CreatID].Type == 'Float32':
-                        prop2CreatValue.append(str(v))
-                    elif virtual_dat.properties[prop2CreatID].Type == 'Sint64':
-                        prop2CreatValue.append(hex2str(v, 64))
-                    elif virtual_dat.properties[prop2CreatID].Type[-2:] == '32':
-                        prop2CreatValue.append(hex2str(v, 32))
-                    else:
-                        prop2CreatValue.append(hex2str(v, 8))
-
-                props.append(
-                    CreateAPropFromString(virtual_dat.properties[prop2CreatID], ','.join(prop2CreatValue)))
-
-        for prop2CreatID in walker.programProperties.keys():
-            if emit_prop_ids is not None and prop2CreatID not in emit_prop_ids:
-                pass
-            elif prop2CreatID in propCreated:
-                pass
-            elif exemplar.GetProp(prop2CreatID) is not None:
-                pass
-            else:
-                propCreated.append(prop2CreatID)
-                prop2CreatValue = walker.programProperties[prop2CreatID]
-                props.append(CreateAPropFromString(
-                    virtual_dat.properties[prop2CreatID],
-                    str(prop2CreatValue.replace('IID', '0x%08X' % IID).replace(
-                        'GID', '0x%08X' % GID).replace('exemplarName', exemplarName))))
-
-        for prop2CreatID in walker.setProperties.keys():
-            if emit_prop_ids is not None and prop2CreatID not in emit_prop_ids:
-                pass
-            elif prop2CreatID in propCreated:
-                pass
-            elif prop2CreatID == 2317746857 and exemplar.GetProp(2319542937):
-                pass
-            elif prop2CreatID == 2308635565 and exemplar.GetProp(3393284789):
-                pass
-            else:
-                propCreated.append(prop2CreatID)
-                prop2CreatValue = walker.setProperties[prop2CreatID]
-                props.append(CreateAPropFromString(
-                    virtual_dat.properties[prop2CreatID], str(prop2CreatValue)))
-
-        for prop2CreatID in walker.factorProperties.keys():
-            if emit_prop_ids is not None and prop2CreatID not in emit_prop_ids:
-                pass
-            elif prop2CreatID in propCreated:
-                pass
-            else:
-                propCreated.append(prop2CreatID)
-                factors = walker.factorProperties[prop2CreatID]
-                prop2CreatValue = []
-                for factor in factors:
-                    v = factor * volume
-                    v = Clamp(virtual_dat.properties[prop2CreatID], v)
-                    if virtual_dat.properties[prop2CreatID].Type == 'Float32':
-                        prop2CreatValue.append(str(v))
-                    elif virtual_dat.properties[prop2CreatID].Type == 'Sint64':
-                        prop2CreatValue.append(hex2str(v, 64))
-                    elif virtual_dat.properties[prop2CreatID].Type[:-2] == 32:
-                        prop2CreatValue.append(hex2str(v, 32))
-                    else:
-                        prop2CreatValue.append(hex2str(v, 8))
-
-                props.append(CreateAPropFromString(
-                    virtual_dat.properties[prop2CreatID], ','.join(prop2CreatValue)))
-
-        for prop2CreatID in walker.pairedFactorProperties.keys():
-            if emit_prop_ids is not None and prop2CreatID not in emit_prop_ids:
-                pass
-            elif prop2CreatID in propCreated:
-                pass
-            else:
-                propCreated.append(prop2CreatID)
-                factors = walker.pairedFactorProperties[prop2CreatID]
-                prop2CreatValue = []
-                for factor in factors:
-                    v = factor[1] * volume
-                    v = Clamp(virtual_dat.properties[prop2CreatID], v)
-                    if virtual_dat.properties[prop2CreatID].Type == 'Float32':
-                        prop2CreatValue.append(factor[0])
-                        prop2CreatValue.append(str(v))
-                    elif virtual_dat.properties[prop2CreatID].Type == 'Sint64':
-                        prop2CreatValue.append(factor[0])
-                        prop2CreatValue.append(hex2str(v, 64))
-                    elif virtual_dat.properties[prop2CreatID].Type[:-2] == 32:
-                        prop2CreatValue.append(factor[0])
-                        prop2CreatValue.append(hex2str(v, 32))
-                    else:
-                        prop2CreatValue.append(factor[0])
-                        prop2CreatValue.append(hex2str(v, 8))
-
-                props.append(CreateAPropFromString(
-                    virtual_dat.properties[prop2CreatID], ','.join(prop2CreatValue)))
-
-        if walker.parent is not None:
-            walker = walker.parent
-        else:
-            break
-
-    props.sort(key=functools.cmp_to_key(lambda x, y: basic_cmp(x[2:2 + 8], y[2:2 + 8])))
-    props = [p for p in props if str(p[2:2 + 8].upper()) not in category.removeProperties.values()]
-
-    UVNK = exemplar.GetProp(2319542937)
-    IDK = exemplar.GetProp(3393284789)
-    if UVNK is not None:
-        props = [p for p in props if str(p[2:2 + 8].upper()) != '899AFBAD']
-    if IDK is not None:
-        props = [p for p in props if str(p[2:2 + 8].upper()) != '8A2602A9']
-    return props
-
-
-def _prop_from_text(exemplar, line):
-    """Parse a text property line without adding it to the exemplar."""
-    return Prop(line, False, exemplar)
-
-
-def _prop_display_value(virtual_dat, prop):
-    if prop is None:
-        return ""
+    maxis = virtual_dat.maxis_folder
+    loaded = virtual_dat.TGIIndex
+    winner = virtual_dat.getEntry(*tgi) if tgi is not None else None
+    dlg = CopyT21Dlg(
+        parent, name=name, src_path=src_path,
+        src_protected=bool(src_path) and is_protected_archive(src_path, maxis),
+        plugins_dir=plugins_dir, stem_of=safe_file_stem,
+        suggested_iid=allocate_unique_t21_iid(virtual_dat, gid),
+        iid_in_use=lambda iid: (EXEMPLAR_TYPE_ID, gid, iid) in loaded,
+        is_protected=lambda path: is_protected_archive(path, maxis), modes=modes,
+        load_key=(lambda path: load_order_key(path, scan_jobs)) if scan_jobs else None,
+        winner_path=winner.fileName if winner is not None else '',
+        src_iid=tgi[2] if tgi is not None else None)
     try:
-        return ConvertAPropToReadable(prop, virtual_dat.properties[prop.id])
-    except Exception:
-        return prop.ToStr()
+        return (dlg.mode, dlg.path, dlg.iid, dlg.name, dlg.wins) if dlg.ShowModal() == wx.ID_OK else None
+    finally:
+        dlg.Destroy()
 
 
-def _prop_display_name(virtual_dat, prop_id):
-    try:
-        return virtual_dat.properties[prop_id].Name
-    except Exception:
-        return "0x%08X" % prop_id
-
-
-def _prop_values_equal(left, right):
-    if left is None or right is None:
-        return left is right
-    if left.typeValue != right.typeValue:
-        return False
-    if len(left.values) != len(right.values):
-        return False
-    for a, b in zip(left.values, right.values):
-        if left.typeValue == 2304:
-            if abs(float(a) - float(b)) > 0.000001:
-                return False
-        elif a != b:
-            return False
-    return True
-
-
-def _prop_scalar_delta(prop_def, left, right):
-    """Return -1/0/1 for simple numeric value changes, or None for non-scalars."""
-    if left is None or right is None:
-        return None
-    if getattr(prop_def, "ShowAsHex", False):
-        return None
-    if left.typeValue not in (256, 768, 1792, 2048, 2304):
-        return None
-    if len(left.values) != 1 or len(right.values) != 1:
-        return None
-    old = float(left.values[0])
-    new = float(right.values[0])
-    if abs(new - old) <= 0.000001:
-        return 0
-    return 1 if new > old else -1
-
-
-def _prop_trend_icon(delta):
-    if delta == 1:
-        return "↑"
-    if delta == -1:
-        return "↓"
-    if delta == 0:
-        return "="
-    return ""
-
-
-def _current_local_prop_map(exemplar):
-    return {prop.id: prop for prop in exemplar.props}
-
-
-def _recompute_scope(virtual_dat, exemplar, category, app_gid, filling_degree):
-    IID = exemplar.entry.tgi[2]
-    _occ = exemplar.GetProp(662775824) or (0.0, 0.0, 0.0)
-    Height = height = _occ[1]
-    Width = width = _occ[0]
-    Depth = depth = _occ[2]
-    _nm = exemplar.GetProp(32)
-    exemplarName = _nm[0] if _nm else ""
-    LotSizeX = 1
-    LotSizeY = 1
-    if IsFromCategory(virtual_dat.categories[210746197], exemplar):
-        if IsFromCategory(virtual_dat.categories[3431971885], exemplar):
-            lotDesc = virtual_dat.FindLotFromBuilding(exemplar)
-            if lotDesc is not None:
-                try:
-                    LotSizeX = lotDesc.exemplar.GetProp(2297284496)[0]
-                    LotSizeY = lotDesc.exemplar.GetProp(2297284496)[1]
-                except Exception:
-                    pass
-    Volume = volume = Height * Width * Depth * filling_degree
-    return {
-        'Height': Height, 'height': height,
-        'Width': Width, 'width': width,
-        'Depth': Depth, 'depth': depth,
-        'Volume': Volume, 'volume': volume,
-        'LotSizeX': LotSizeX, 'LotSizeY': LotSizeY,
-        'fillingDegree': filling_degree,
-        'IID': IID, 'GID': app_gid,
-        'exemplarName': exemplarName,
-    }
-
-
-def build_recompute_preview_rows(virtual_dat, exemplar, category, app_gid, filling_degree):
-    """Return row dictionaries describing a dry-run rebuild for one filling degree."""
-    scope = _recompute_scope(virtual_dat, exemplar, category, app_gid, filling_degree)
-    generated_lines = build_category_props_for_preset(virtual_dat, exemplar, category, scope)
-    generated = {}
-    for line in generated_lines:
-        prop = _prop_from_text(exemplar, line)
-        generated[prop.id] = (line, prop)
-
-    current = _current_local_prop_map(exemplar)
-    rows = []
-
-    def add_row(prop_id, status, current_prop, generated_prop, line=None, selected=True):
-        try:
-            prop_def = virtual_dat.properties[prop_id]
-        except Exception:
-            prop_def = None
-        delta = _prop_scalar_delta(prop_def, current_prop, generated_prop)
-        rows.append({
-            "id": prop_id,
-            "status": status,
-            "name": _prop_display_name(virtual_dat, prop_id),
-            "current": _prop_display_value(virtual_dat, current_prop),
-            "recomputed": _prop_display_value(virtual_dat, generated_prop),
-            "delta": delta,
-            "trend": _prop_trend_icon(delta),
-            "line": line,
-            "selected": selected,
-        })
-
-    # Filling Degree drives the dry-run but is not emitted by the category
-    # generator. Show it explicitly so accepting a preview stores the candidate.
-    fd_line = CreateAPropFromString(virtual_dat.properties[662775825], str(filling_degree))
-    fd_prop = _prop_from_text(exemplar, fd_line)
-    current_fd = current.get(662775825)
-    if current_fd is None:
-        add_row(662775825, recomputePreviewStatusAdd, None, fd_prop, fd_line, True)
-    elif not _prop_values_equal(current_fd, fd_prop):
-        add_row(662775825, recomputePreviewStatusUpdate, current_fd, fd_prop, fd_line, True)
+def publish_new_t21_entry(nb, virtual_dat, entry, is_override=False, shadowed=False, open_tab=True):
+    """Register and list a new T21 entry, and open it in a tab of *nb* if *open_tab*. Returns its descriptor.
+    *shadowed*: its file loads before the file of the same TGI, so the game keeps that T21."""
+    tgi = tuple(entry.tgi)
+    if shadowed:
+        virtual_dat.shadowed.setdefault(tgi, []).append(entry.fileName)
+        virtual_dat.shadowed_entries.setdefault(tgi, []).append(entry)
+        is_override = False
     else:
-        add_row(662775825, recomputePreviewStatusSame, current_fd, fd_prop, fd_line, False)
-
-    for prop_id in sorted(generated):
-        if prop_id == 662775825:
-            continue
-        line, generated_prop = generated[prop_id]
-        current_prop = current.get(prop_id)
-        if current_prop is None:
-            add_row(prop_id, recomputePreviewStatusAdd, None, generated_prop, line, True)
-        elif _prop_values_equal(current_prop, generated_prop):
-            add_row(prop_id, recomputePreviewStatusSame, current_prop, generated_prop, line, False)
-        else:
-            add_row(prop_id, recomputePreviewStatusUpdate, current_prop, generated_prop, line, True)
-
-    for prop_id in sorted(category.removeProperties.keys()):
-        current_prop = current.get(prop_id)
-        if current_prop is not None:
-            add_row(prop_id, recomputePreviewStatusRemove, current_prop, None, None, False)
-
-    return rows
-
-
-def _read_s3d_bbox(mesh):
-    """Return an S3D mesh bbox as (width, height, depth), or None if unreadable."""
-    if mesh is None or getattr(mesh, 'entry', None) is None:
-        return None
-    mesh.ReadFile()
-    return (mesh.bboxX, mesh.bboxY, mesh.bboxZ)
+        if is_override:
+            for old in [d for d in virtual_dat.t21Descriptors if d.tgi == tgi]:
+                virtual_dat.UnregisterT21Descriptor(old)
+                old.is_shadowed = True
+                virtual_dat.RegisterT21Descriptor(old, shadowed=True)
+            remove_descriptors_for_tgis(virtual_dat, (tgi,))
+        virtual_dat.addEntries([entry], None, False, False)
+    category = virtual_dat.categories.get(T21_CATEGORY_ID)
+    if category is not None and is_override:
+        for other in virtual_dat.t21ShadowedDescriptors:
+            if other.tgi == tgi and other not in category.descriptors:
+                category.descriptors.append(other)
+    desc = virtual_dat.AddT21Entry(entry, shadowed=shadowed, release_exemplar=False)
+    if is_override:
+        nb.RefreshOpenDescriptor(desc, virtual_dat)
+    if open_tab:
+        nb.AddNewDesc(desc, virtual_dat, False)
+    if nb.parent.listItemsCat is category:
+        nb.parent.FillItemsList(category)
+    nb.parent.tree.RefreshCounts()
+    return desc
 
 
-def _model_occupant_bbox(model):
-    """Compute Occupant Size from the best available model mesh."""
-    if model is None:
-        return None
-    candidates = []
-    meshes = getattr(model, 's3dMeshes', None)
-    if meshes:
-        # Standard SC4 models use zoom 5 for the normal best-fit render path.
-        if len(meshes) >= 5 and isinstance(meshes[4], list) and meshes[4]:
-            candidates.append(meshes[4][0])
-        elif len(meshes) >= 5 and not isinstance(meshes[4], list):
-            candidates.append(meshes[4])
-        for group in meshes:
-            if isinstance(group, list):
-                candidates.extend(group)
-            else:
-                candidates.append(group)
-    main_mesh = getattr(model, 'mainMesh', None)
-    if main_mesh is not None:
-        candidates.append(main_mesh)
-
-    seen = set()
-    best = None
-    best_volume = -1
-    for mesh in candidates:
-        entry = getattr(mesh, 'entry', None)
-        key = getattr(entry, 'tgi', id(mesh))
-        if key in seen:
-            continue
-        seen.add(key)
-        try:
-            bbox = _read_s3d_bbox(mesh)
-        except Exception:
-            logger.exception('Failed to read S3D bounds for %r', key)
-            continue
-        if bbox is None:
-            continue
-        volume = bbox[0] * bbox[1] * bbox[2]
-        if volume > best_volume:
-            best = bbox
-            best_volume = volume
-    return best
-
-
-def _existing_unique_paths(paths):
-    seen = set()
-    result = []
-    for path in paths:
-        if not path or not os.path.isdir(path):
-            continue
-        normalised = os.path.normcase(os.path.normpath(path))
-        if normalised in seen:
-            continue
-        seen.add(normalised)
-        result.append(os.path.normpath(path))
-    return result
-
-
-def _common_sc4_install_folders():
-    install_roots = []
-    for env_name in ('ProgramFiles(x86)', 'ProgramFiles', 'ProgramW6432'):
-        root = os.environ.get(env_name)
-        if root:
-            install_roots.append(root)
-
-    relative_paths = [
-        os.path.join('Maxis', 'SimCity 4'),
-        os.path.join('Maxis', 'SimCity 4 Deluxe'),
-        'SimCity 4 Deluxe Edition',
-        'SimCity 4 Deluxe',
-        os.path.join('Steam', 'steamapps', 'common', 'SimCity 4 Deluxe'),
-        os.path.join('GOG Galaxy', 'Games', 'SimCity 4 Deluxe Edition'),
-        os.path.join('GOG Galaxy', 'Games', 'SimCity 4 Deluxe'),
-        os.path.join('GOG Games', 'SimCity 4 Deluxe Edition'),
-        os.path.join('GOG Games', 'SimCity 4 Deluxe'),
-    ]
-    return _existing_unique_paths(os.path.join(root, rel) for root in install_roots for rel in relative_paths)
-
-
-def _read_sc4_install_folder_from_registry():
-    if not HAS_WIN32:
-        return ''
-    access_modes = [0]
-    for flag_name in ('KEY_WOW64_32KEY', 'KEY_WOW64_64KEY'):
-        flag = getattr(win32con, flag_name, None)
-        if flag is not None:
-            access_modes.append(win32con.KEY_READ | flag)
-
-    for access in access_modes:
-        try:
-            key = win32api.RegOpenKeyEx(win32con.HKEY_LOCAL_MACHINE, 'SOFTWARE\\Maxis\\SimCity 4', 0, access)
-            install_folder = str(win32api.RegQueryValueEx(key, 'Install Dir')[0])
-            if install_folder and os.path.isdir(install_folder):
-                return os.path.normpath(install_folder)
-        except Exception:
-            pass
-    return ''
-
-
-def _read_user_group_id_from_registry():
-    if not HAS_WIN32:
-        return None
-    access_modes = [0]
-    for flag_name in ('KEY_WOW64_32KEY', 'KEY_WOW64_64KEY'):
-        flag = getattr(win32con, flag_name, None)
-        if flag is not None:
-            access_modes.append(win32con.KEY_READ | flag)
-
-    for access in access_modes:
-        try:
-            key = win32api.RegOpenKeyEx(win32con.HKEY_LOCAL_MACHINE, 'SOFTWARE\\Maxis\\SimCity 4\\Tools', 0, access)
-            return win32api.RegQueryValueEx(key, 'User Group ID')[0]
-        except Exception:
-            pass
-    return None
-
-
-def _enable_faulthandler():
-    global _faulthandler_file
-    if not _env_true('SC4PIM_FAULTHANDLER'):
-        return
-    try:
-        _faulthandler_file = open(ensure_user_data_dir() / 'faulthandler.log', 'w')
-    except OSError:
-        _faulthandler_file = None
-    if _faulthandler_file is not None:
-        faulthandler.enable(file=_faulthandler_file, all_threads=True)
-        faulthandler.dump_traceback_later(60, repeat=True, file=_faulthandler_file)
-    else:
-        faulthandler.enable(all_threads=True)
-        faulthandler.dump_traceback_later(60, repeat=True)
-
-
-def _enable_high_dpi():
-    """Mark the process DPI-aware on Windows so text renders crisp on 4K/HiDPI.
-
-    Without this Windows treats the app as DPI-unaware and bitmap-stretches the
-    whole window on a high-DPI display, blurring all text and controls. We ask
-    for Per-Monitor-v2 (controls re-scale when dragged between monitors of
-    different DPI), falling back to the older system-DPI APIs on pre-1703
-    Windows. Must run before any window -- including the splash -- is created.
-
-    A bundled manifest (see SC4PIMX.spec) declares the same awareness for the
-    frozen exe; this runtime call additionally covers running from source.
-    """
-    if not sys.platform.startswith('win'):
-        return
-    import ctypes
-
-    # PER_MONITOR_AWARE_V2 (Windows 10 1703+).
-    try:
-        ctx = ctypes.c_void_p(-4)  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
-        if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctx):
-            return
-    except (AttributeError, OSError):
-        pass
-    # Per-Monitor aware (Windows 8.1+): shcore.SetProcessDpiAwareness(2).
-    try:
-        if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
-            return
-    except (AttributeError, OSError):
-        pass
-    # System-DPI aware (Windows Vista+).
-    try:
-        ctypes.windll.user32.SetProcessDPIAware()
-    except (AttributeError, OSError):
-        pass
-
+# -- widgets -----------------------------------------------------------------------
 
 class StartupPanel(wx.Panel):
-    """In-window startup status and progress surface."""
+    """Startup status and progress; its updates may come from any thread."""
 
     def __init__(self, parent, title='please wait'):
         wx.Panel.__init__(self, parent, -1)
         self.SetBackgroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOW))
         self.errors = []
         self.value = 0
-
         outer = wx.BoxSizer(wx.VERTICAL)
-        status_row = wx.BoxSizer(wx.HORIZONTAL)
-        text_sizer = wx.BoxSizer(wx.VERTICAL)
-        self.label_g1 = wx.StaticText(self, -1, title,
-                                      style=wx.ST_ELLIPSIZE_MIDDLE)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        texts = wx.BoxSizer(wx.VERTICAL)
+        self.label_g1 = wx.StaticText(self, -1, title, style=wx.ST_ELLIPSIZE_MIDDLE)
         font = self.label_g1.GetFont()
         font.SetWeight(wx.FONTWEIGHT_BOLD)
         self.label_g1.SetFont(font)
-        text_sizer.Add(self.label_g1, 0, wx.EXPAND | wx.BOTTOM, 3)
-        self.label_detail = wx.StaticText(self, -1, '',
-                                          style=wx.ST_ELLIPSIZE_MIDDLE)
-        text_sizer.Add(self.label_detail, 0, wx.EXPAND)
-        status_row.Add(text_sizer, 1, wx.EXPAND | wx.RIGHT, 12)
-        self.g1 = wx.Gauge(self, -1, 1000, size=Size(240, -1))
-        status_row.Add(self.g1, 0, wx.ALIGN_CENTER_VERTICAL)
-        outer.Add(status_row, 0, wx.EXPAND | wx.ALL, 10)
-
+        texts.Add(self.label_g1, 0, wx.EXPAND | wx.BOTTOM, 3)
+        self.label_detail = wx.StaticText(self, -1, '', style=wx.ST_ELLIPSIZE_MIDDLE)
+        texts.Add(self.label_detail, 0, wx.EXPAND)
+        row.Add(texts, 1, wx.EXPAND | wx.RIGHT, 12)
+        self.g1 = wx.Gauge(self, -1, 1000, size=wx.Size(240, -1))
+        row.Add(self.g1, 0, wx.ALIGN_CENTER_VERTICAL)
+        outer.Add(row, 0, wx.EXPAND | wx.ALL, 10)
         self.SetSizer(outer)
-
         self._pulse_timer = wx.Timer(self)
-        self.Bind(wx.EVT_TIMER, self._on_pulse, self._pulse_timer)
+        self.Bind(wx.EVT_TIMER, lambda _event: self.g1.Pulse(), self._pulse_timer)
 
     def StartPulse(self):
-        """Begin the indeterminate gauge animation (main thread only)."""
         if not wx.IsMainThread():
             wx.CallAfter(self.StartPulse)
             return
@@ -1881,12 +491,9 @@ class StartupPanel(wx.Panel):
             return
         if self._pulse_timer.IsRunning():
             self._pulse_timer.Stop()
-        # Stopping the timer leaves the native marquee animating; setting a
-        # value returns the gauge to determinate mode and freezes it.
-        self.g1.SetValue(0)
+        self.g1.SetValue(0)  # stopping the timer alone leaves the native marquee running
 
     def SetProgress(self, value, maximum=None):
-        """Update determinate progress on the gauge. Safe to call from any thread."""
         if not wx.IsMainThread():
             wx.CallAfter(self.SetProgress, value, maximum)
             return
@@ -1901,14 +508,11 @@ class StartupPanel(wx.Panel):
             self.g1.SetRange(maximum)
         self.g1.SetValue(max(0, min(int(value), maximum)))
 
-    def _on_pulse(self, event):
-        self.g1.Pulse()
-
     def Increment(self):
         self.value += 1
 
     def SetStatus(self, text, detail='', progress=None):
-        """Update the visible progress text and optional gauge value. Safe from any thread."""
+        """*progress* is (value, maximum)."""
         if not wx.IsMainThread():
             wx.CallAfter(self.SetStatus, text, detail, progress)
             return
@@ -1922,18 +526,15 @@ class StartupPanel(wx.Panel):
         self.errors.append(str(what))
 
     def SetReady(self, background_work=False):
-        if background_work:
-            self.SetStatus(startupWorkspaceReady, startupFinishingPreviewCache)
-        else:
-            self.SetStatus(startupWorkspaceReady, '')
+        self.SetStatus(startupWorkspaceReady, startupFinishingPreviewCache if background_work else '')
 
 
 class StartupPreviewPanel(wx.Panel):
-    """Startup thumbnail renderer occupying the normal lower-left viewer slot."""
+    """Startup thumbnail rendering, in the place of the model viewer."""
 
     def __init__(self, parent):
-        wx.Panel.__init__(self, parent, -1, size=Size(288, 256))
-        self.SetMinSize(Size(288, 256))
+        wx.Panel.__init__(self, parent, -1, size=wx.Size(288, 256))
+        self.SetMinSize(wx.Size(288, 256))
         self.SetBackgroundColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOW))
         self.preview_sizer = wx.BoxSizer(wx.VERTICAL)
         self.preview_bitmap = wx.StaticBitmap(self, -1, wx.Bitmap(1, 1))
@@ -1982,62 +583,71 @@ class StartupPreviewPanel(wx.Panel):
         self.Layout()
 
 
-class RecomputePreviewListCtrl(ULC.UltimateListCtrl):
-    def __init__(self, parent):
+class _TextListCtrl(ULC.UltimateListCtrl):
+    """Owner-drawn report list whose last column follows the client width."""
+
+    def __init__(self, parent, extra_style=0):
         ULC.UltimateListCtrl.__init__(
-            self,
-            parent,
-            -1,
-            agwStyle=ULC.ULC_REPORT | ULC.ULC_HRULES | ULC.ULC_SHOW_TOOLTIPS | ULC.ULC_SINGLE_SEL,
-        )
+            self, parent, -1, agwStyle=ULC.ULC_REPORT | ULC.ULC_HRULES | ULC.ULC_SHOW_TOOLTIPS | extra_style)
         self.Bind(wx.EVT_SIZE, self._on_size)
 
-    def _apply_text(self, info, label):
-        info._mask = ULC.ULC_MASK_TEXT
-        label = label or ""
-        if "\n" in label or "\r" in label:
-            info._text = label.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-            info._tooltip = label
-            info._mask |= ULC.ULC_MASK_TOOLTIP
-        else:
-            info._text = label
-
-    def InsertItem(self, index, label):
+    def _text_info(self, index, label, col=None):
         info = ULC.UltimateListItem()
         info._itemId = index
-        self._apply_text(info, label)
+        if col is not None:
+            info._col = col
+        info._mask = ULC.ULC_MASK_TEXT
+        label = label or ''
+        info._text = label
+        if '\n' in label or '\r' in label:  # ULC refuses multiline cells without variable row heights
+            info._text = re.sub(r'\r\n|\r|\n', ' ', label)
+            info._tooltip = label
+            info._mask |= ULC.ULC_MASK_TOOLTIP
+        return info
+
+    def _on_size(self, event):
+        event.Skip()
+        wx.CallAfter(self.AutoFillLastColumn)
+
+    def AutoFillLastColumn(self):
+        if not self:
+            return
+        count = self.GetColumnCount()
+        if count >= 2:
+            used = sum(self.GetColumnWidth(c) for c in range(count - 1))
+            self._fit_last_column(count - 1, self.GetClientSize().width - used - 4)
+
+
+class RecomputePreviewListCtrl(_TextListCtrl):
+    def __init__(self, parent):
+        _TextListCtrl.__init__(self, parent, ULC.ULC_SINGLE_SEL)
+
+    def InsertItem(self, index, label):
+        info = self._text_info(index, label)
         info._mask |= ULC.ULC_MASK_KIND
-        info._kind = 1
+        info._kind = 1  # checkbox
         self._mainWin.InsertItem(info)
         return index
 
     def InsertHeaderItem(self, index, label):
-        info = ULC.UltimateListItem()
-        info._itemId = index
-        self._apply_text(info, label)
+        info = self._text_info(index, label)
         info.SetTextColour(wx.Colour(78, 86, 94))
-        info._mask |= ULC.ULC_MASK_FONTCOLOUR
         font = self.GetFont()
         font.SetWeight(wx.FONTWEIGHT_BOLD)
         info.SetFont(font)
-        info._mask |= ULC.ULC_MASK_FONT
+        info._mask |= ULC.ULC_MASK_FONTCOLOUR | ULC.ULC_MASK_FONT
         self._mainWin.InsertItem(info)
         return index
 
     def SetItem(self, index, col, label):
-        info = ULC.UltimateListItem()
-        info._itemId = index
-        info._col = col
-        self._apply_text(info, label)
-        self._mainWin.SetItem(info)
+        self._mainWin.SetItem(self._text_info(index, label, col))
         return True
 
     def SetCellImage(self, index, col, image):
         self.SetItemColumnImage(index, col, image)
 
     def CheckItem(self, index, checked, send_event=False):
-        item = ULC.CreateListItem(index, 0)
-        item = self._mainWin.GetItem(item, 0)
+        item = self._mainWin.GetItem(ULC.CreateListItem(index, 0), 0)
         self._mainWin.CheckItem(item, checked, send_event)
 
     def SetCellTextColour(self, index, col, colour):
@@ -2052,22 +662,86 @@ class RecomputePreviewListCtrl(ULC.UltimateListCtrl):
         for col in range(self.GetColumnCount()):
             self.SetCellTextColour(index, col, colour)
 
-    def _on_size(self, event):
-        event.Skip()
-        wx.CallAfter(self.AutoFillLastColumn)
-
-    def AutoFillLastColumn(self):
-        count = self.GetColumnCount()
-        if count < 2:
-            return
-        used = sum(self.GetColumnWidth(c) for c in range(count - 1))
-        remaining = self.GetClientSize().width - used - 4
+    def _fit_last_column(self, col, remaining):
         if remaining > 80:
-            self.SetColumnWidth(count - 1, remaining)
+            self.SetColumnWidth(col, remaining)
+
+
+class PropListCtrl(_TextListCtrl):
+    """The property table, with monospace hex cells. It takes wx.ListCtrl style (index, col, label) calls."""
+
+    def __init__(self, parent):
+        _TextListCtrl.__init__(self, parent)
+        self._mono = _monospace_font(self.GetFont())
+        self._value_cells = {}  # row -> (text, font) of the last column
+        self._value_width = None  # None: to be measured again
+
+    def _text_info(self, index, label, col=None):
+        info = _TextListCtrl._text_info(self, index, label, col)
+        # An explicit colour stays readable on the pale selection background.
+        info.SetTextColour(self.GetForegroundColour())
+        info._mask |= ULC.ULC_MASK_FONTCOLOUR
+        return info
+
+    def InsertItem(self, *args):
+        if len(args) == 1:
+            return ULC.UltimateListCtrl.InsertItem(self, args[0])
+        self._mainWin.InsertItem(self._text_info(*args))
+        return args[0]
+
+    def SetItem(self, *args):
+        if len(args) == 1:
+            return ULC.UltimateListCtrl.SetItem(self, args[0])
+        index, col, label = args
+        info = self._text_info(index, label, col)
+        mono = col == 1 or (col == 4 and _is_hex_value(info._text))
+        if mono:
+            info.SetFont(self._mono)
+            info._mask |= ULC.ULC_MASK_FONT
+        if col == self.GetColumnCount() - 1:
+            self._value_cells[index] = (info._text, self._mono if mono else None)
+            self._value_width = None
+        self._mainWin.SetItem(info)
+        return True
+
+    def DeleteAllItems(self):
+        self._value_cells = {}
+        self._value_width = None
+        return ULC.UltimateListCtrl.DeleteAllItems(self)
+
+    def DeleteItem(self, index):
+        self._value_cells = {i - (i > index): cell for i, cell in self._value_cells.items() if i != index}
+        self._value_width = None
+        return ULC.UltimateListCtrl.DeleteItem(self, index)
+
+    def _fit_last_column(self, col, remaining):
+        # The last column may grow past the client width to show its longest value.
+        if self._value_width is None:
+            widest = max((self.GetFullTextExtent(text, font)[0]
+                          for text, font in self._value_cells.values() if text), default=0)
+            self._value_width = min(widest + 16, _PROP_VALUE_MAX_WIDTH) if widest else 0
+        width = max(remaining, self._value_width)
+        if width > 60 and width != self.GetColumnWidth(col):
+            self.SetColumnWidth(col, width)
+
+
+def _is_hex_value(text):
+    return bool(_HEX_VALUE_RE.match(text.strip())) if text else False
+
+
+def _monospace_font(base_font):
+    # Consolas first: the list draws into a buffer (no ClearType), where thin faces look blurred.
+    try:
+        available = set(wx.FontEnumerator.GetFacenames())
+    except Exception:
+        available = set()
+    face = next((n for n in ('Consolas', 'Cascadia Mono', 'Courier New') if n in available), '')
+    return wx.Font(base_font.GetPointSize(), wx.FONTFAMILY_TELETYPE, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL,
+                   faceName=face)
 
 
 class RecomputePreviewDialog(wx.Dialog):
-    """Dry-run preview for category property recomputation."""
+    """Dry run of a category property rebuild."""
 
     def __init__(self, parent, category, filling_degree):
         wx.Dialog.__init__(self, parent, -1, "%s - %s" % (recomputePreviewTitle, category.Name),
@@ -2077,68 +751,55 @@ class RecomputePreviewDialog(wx.Dialog):
         self.category = category
         self.rows = []
         self._apply_all = False
+        self._visible_row_indices = []
         self._preview_timer = wx.Timer(self)
-
         root = wx.BoxSizer(wx.VERTICAL)
-        top = wx.BoxSizer(wx.VERTICAL)
-        fd_row = wx.BoxSizer(wx.HORIZONTAL)
-        fd_row.Add(wx.StaticText(self, -1, recomputePreviewFillingDegree), 0,
+        bottom = wx.LEFT | wx.RIGHT | wx.BOTTOM
+        degree = wx.BoxSizer(wx.HORIZONTAL)
+        degree.Add(wx.StaticText(self, -1, recomputePreviewFillingDegree), 0,
                    wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
         self.fillingDegree = wx.TextCtrl(self, -1, str(filling_degree), style=wx.TE_PROCESS_ENTER)
         self.showUnchanged = wx.CheckBox(self, -1, recomputePreviewShowUnchanged)
-        fd_row.Add(self.fillingDegree, 0, wx.RIGHT, 6)
-        fd_row.Add(self.showUnchanged, 0, wx.ALIGN_CENTER_VERTICAL)
-        top.Add(fd_row, 0, wx.EXPAND)
-        root.Add(top, 0, wx.EXPAND | wx.ALL, 8)
-
-        self._visible_row_indices = []
+        degree.Add(self.fillingDegree, 0, wx.RIGHT, 6)
+        degree.Add(self.showUnchanged, 0, wx.ALIGN_CENTER_VERTICAL)
+        root.Add(degree, 0, wx.EXPAND | wx.ALL, 8)
         self.list = RecomputePreviewListCtrl(self)
-        self.list.InsertColumn(0, recomputePreviewColApply, width=55)
-        self.list.InsertColumn(1, recomputePreviewColStatus, width=90)
-        self.list.InsertColumn(2, recomputePreviewColTrend, width=38)
-        self.list.InsertColumn(3, recomputePreviewColProperty, width=220)
-        self.list.InsertColumn(4, recomputePreviewColCurrent, width=260)
-        self.list.InsertColumn(5, recomputePreviewColRecomputed, width=260)
+        for col, (label, width) in enumerate((
+                (recomputePreviewColApply, 55), (recomputePreviewColStatus, 90), (recomputePreviewColTrend, 38),
+                (recomputePreviewColProperty, 220), (recomputePreviewColCurrent, 260),
+                (recomputePreviewColRecomputed, 260))):
+            self.list.InsertColumn(col, label, width=width)
         self._trend_images = wx.ImageList(16, 16, True)
         self._trend_icon_indices = {
-            1: self._trend_images.Add(
-                icon_bitmap("arrow-up", 16, UITheme.as_html(UITheme.select((20, 115, 55), (74, 222, 128))))
-            ),
-            -1: self._trend_images.Add(
-                icon_bitmap("arrow-down", 16, UITheme.as_html(UITheme.select((170, 35, 35), (248, 113, 113))))
-            ),
-            0: self._trend_images.Add(
-                icon_bitmap("minus", 16, UITheme.as_html(UITheme.select((95, 100, 105), (156, 163, 175))))
-            ),
-        }
+            delta: self._trend_images.Add(icon_bitmap(name, 16, UITheme.as_html(_colour(pair))))
+            for delta, name, pair in ((1, "arrow-up", _GREEN), (-1, "arrow-down", _RED), (0, "minus", _GREY))}
         self.list.SetImageList(self._trend_images, wx.IMAGE_LIST_SMALL)
-        root.Add(self.list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-
+        root.Add(self.list, 1, wx.EXPAND | bottom, 8)
         self.status = wx.StaticText(self, -1, "")
-        root.Add(self.status, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        root.Add(self.status, 0, wx.EXPAND | bottom, 8)
 
-        row_buttons = wx.BoxSizer(wx.HORIZONTAL)
-        self.selectAll = wx.Button(self, -1, recomputePreviewSelectAll)
-        self.selectNone = wx.Button(self, -1, recomputePreviewSelectNone)
-        set_button_icon(self.selectAll, "select-all")
-        set_button_icon(self.selectNone, "deselect")
-        row_buttons.Add(self.selectAll, 0, wx.RIGHT, 4)
-        row_buttons.Add(self.selectNone, 0, wx.RIGHT, 4)
-        root.Add(row_buttons, 0, wx.ALIGN_RIGHT | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        def button(label, icon, handler, window_id=-1):
+            control = wx.Button(self, window_id, label)
+            set_button_icon(control, icon)
+            self.Bind(wx.EVT_BUTTON, handler, control)
+            return control
 
+        selectors = wx.BoxSizer(wx.HORIZONTAL)
+        self.selectAll = button(recomputePreviewSelectAll, "select-all", self.OnSelectAll)
+        self.selectNone = button(recomputePreviewSelectNone, "deselect", self.OnSelectNone)
+        selectors.Add(self.selectAll, 0, wx.RIGHT, 4)
+        selectors.Add(self.selectNone, 0, wx.RIGHT, 4)
+        root.Add(selectors, 0, wx.ALIGN_RIGHT | bottom, 8)
         buttons = wx.BoxSizer(wx.HORIZONTAL)
-        self.applySelected = wx.Button(self, wx.ID_OK, recomputePreviewApplySelected)
-        self.applyAll = wx.Button(self, -1, recomputePreviewApplyAll)
+        self.applySelected = button(recomputePreviewApplySelected, "check", self.OnApplySelected, wx.ID_OK)
+        self.applyAll = button(recomputePreviewApplyAll, "checks", self.OnApplyAll)
         self.cancel = dialog_button(self, wx.ID_CANCEL)
-        set_button_icon(self.applySelected, "check")
-        set_button_icon(self.applyAll, "checks")
         self.applySelected.SetDefault()
         buttons.AddStretchSpacer(1)
         buttons.Add(self.applySelected, 0, wx.RIGHT, 6)
         buttons.Add(self.applyAll, 0, wx.RIGHT, 6)
         buttons.Add(self.cancel, 0)
-        root.Add(buttons, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
-
+        root.Add(buttons, 0, wx.EXPAND | bottom, 8)
         self.SetSizer(root)
         self.SetMinSize((900, 480))
         self.SetSize((980, 560))
@@ -2147,48 +808,12 @@ class RecomputePreviewDialog(wx.Dialog):
         self.Bind(wx.EVT_TIMER, self.OnPreviewTimer, self._preview_timer)
         self.Bind(wx.EVT_CHECKBOX, self.OnShowUnchanged, self.showUnchanged)
         self.list.Bind(ULC.EVT_LIST_ITEM_CHECKED, self.OnTableChecked)
-        self.Bind(wx.EVT_BUTTON, self.OnSelectAll, self.selectAll)
-        self.Bind(wx.EVT_BUTTON, self.OnSelectNone, self.selectNone)
-        self.Bind(wx.EVT_BUTTON, self.OnApplySelected, self.applySelected)
-        self.Bind(wx.EVT_BUTTON, self.OnApplyAll, self.applyAll)
         self.RefreshPreview()
         self.Layout()
         self.CentreOnParent()
 
-    def _status_tag(self, status):
-        return "[%s]" % status
-
-    def _status_colour(self, status):
-        if status == recomputePreviewStatusAdd:
-            return UITheme.select((20, 115, 55), (74, 222, 128))
-        if status == recomputePreviewStatusUpdate:
-            return UITheme.select((150, 95, 0), (251, 191, 36))
-        if status == recomputePreviewStatusRemove:
-            return UITheme.select((170, 35, 35), (248, 113, 113))
-        return UITheme.select((95, 100, 105), (156, 163, 175))
-
-    def _trend_colour(self, delta):
-        if delta == 1:
-            return UITheme.select((20, 115, 55), (74, 222, 128))
-        if delta == -1:
-            return UITheme.select((170, 35, 35), (248, 113, 113))
-        return UITheme.select((95, 100, 105), (156, 163, 175))
-
-    def _group_specs(self, show_unchanged):
-        specs = [
-            (recomputePreviewStatusAdd, recomputePreviewGroupAdd),
-            (recomputePreviewStatusUpdate, recomputePreviewGroupUpdate),
-            (recomputePreviewStatusRemove, recomputePreviewGroupRemove),
-        ]
-        if show_unchanged:
-            specs.append((recomputePreviewStatusSame, recomputePreviewGroupSame))
-        return specs
-
-    def _selected_count(self):
-        return sum(1 for row in self.rows if row["selected"])
-
     def _update_apply_summary(self):
-        selected = self._selected_count()
+        selected = sum(1 for row in self.rows if row["selected"])
         self.applySelected.SetLabel(recomputePreviewApplySelectedCount % selected)
         self.applySelected.Enable(selected > 0)
         self.Layout()
@@ -2208,62 +833,55 @@ class RecomputePreviewDialog(wx.Dialog):
         except ValueError as exc:
             self.status.SetLabel(str(exc))
             return
-        self.rows = build_recompute_preview_rows(
-            self.page.virtual_dat, self.page.exemplar, self.category,
-            self.page.parent.parent.GID, filling_degree)
+        self.rows = build_recompute_preview_rows(self.page.virtual_dat, self.page.exemplar, self.category,
+                                                 self.page.parent.parent.GID, filling_degree)
         self.RefreshList()
 
     def RefreshList(self):
-        self.list.Freeze()
+        groups = [(recomputePreviewStatusAdd, recomputePreviewGroupAdd, _GREEN),
+                  (recomputePreviewStatusUpdate, recomputePreviewGroupUpdate, _AMBER),
+                  (recomputePreviewStatusRemove, recomputePreviewGroupRemove, _RED)]
+        if self.showUnchanged.GetValue():
+            groups.append((recomputePreviewStatusSame, recomputePreviewGroupSame, _GREY))
+        table = self.list
+        table.Freeze()
         try:
-            self.list.DeleteAllItems()
+            table.DeleteAllItems()
             self._visible_row_indices = []
-            shown = 0
-            selected = 0
-            changes = 0
-            show_unchanged = self.showUnchanged.GetValue()
-            for row in self.rows:
-                if row["status"] != recomputePreviewStatusSame:
-                    changes += 1
-                if row["selected"]:
-                    selected += 1
-            for status, label in self._group_specs(show_unchanged):
-                group = [(idx, row) for idx, row in enumerate(self.rows) if row["status"] == status]
+            for status, label, colour in groups:
+                group = [(index, row) for index, row in enumerate(self.rows) if row["status"] == status]
                 if not group:
                     continue
-                header = self.list.InsertHeaderItem(self.list.GetItemCount(), "%s (%d)" % (label, len(group)))
-                self.list.SetRowTextColour(header, UITheme.select((78, 86, 94), (186, 194, 204)))
-                for idx, row in group:
-                    item = self.list.InsertItem(self.list.GetItemCount(), "")
-                    self._visible_row_indices.append((item, idx))
-                    self.list.SetItem(item, 1, self._status_tag(row["status"]))
-                    self.list.SetItem(item, 2, "")
+                header = table.InsertHeaderItem(table.GetItemCount(), "%s (%d)" % (label, len(group)))
+                table.SetRowTextColour(header, _colour(((78, 86, 94), (186, 194, 204))))
+                for index, row in group:
+                    item = table.InsertItem(table.GetItemCount(), "")
+                    self._visible_row_indices.append((item, index))
+                    table.SetItem(item, 1, "[%s]" % status)
+                    table.SetItem(item, 2, "")
                     if row["delta"] in self._trend_icon_indices:
-                        self.list.SetCellImage(item, 2, self._trend_icon_indices[row["delta"]])
-                    self.list.SetItem(item, 3, row["name"])
-                    self.list.SetItem(item, 4, row["current"])
-                    self.list.SetItem(item, 5, row["recomputed"])
-                    self.list.SetCellTextColour(item, 1, self._status_colour(row["status"]))
-                    if row["delta"] == 1:
-                        self.list.SetCellTextColour(item, 5, UITheme.select((20, 115, 55), (74, 222, 128)))
-                    elif row["delta"] == -1:
-                        self.list.SetCellTextColour(item, 5, UITheme.select((170, 35, 35), (248, 113, 113)))
-                    self.list.CheckItem(item, bool(row["selected"]))
-                    shown += 1
-            if shown == 0:
-                item = self.list.InsertItem(0, "")
-                self.list.SetItem(item, 3, recomputePreviewNoChanges)
-            self.status.SetLabel(recomputePreviewCount % (changes, selected))
+                        table.SetCellImage(item, 2, self._trend_icon_indices[row["delta"]])
+                    for col, key in ((3, "name"), (4, "current"), (5, "recomputed")):
+                        table.SetItem(item, col, row[key])
+                    table.SetCellTextColour(item, 1, _colour(colour))
+                    if row["delta"] in (1, -1):
+                        table.SetCellTextColour(item, 5, _colour(_GREEN if row["delta"] == 1 else _RED))
+                    table.CheckItem(item, bool(row["selected"]))
+            if not self._visible_row_indices:
+                table.SetItem(table.InsertItem(0, ""), 3, recomputePreviewNoChanges)
+            self.status.SetLabel(recomputePreviewCount % (
+                sum(1 for row in self.rows if row["status"] != recomputePreviewStatusSame),
+                sum(1 for row in self.rows if row["selected"])))
             self._update_apply_summary()
         finally:
-            self.list.Thaw()
+            table.Thaw()
 
     def _sync_checks(self):
         if not hasattr(self.list, "IsItemChecked"):
             return
-        for item, idx in self._visible_row_indices:
-            if 0 <= idx < len(self.rows):
-                self.rows[idx]["selected"] = self.list.IsItemChecked(item)
+        for item, index in self._visible_row_indices:
+            if 0 <= index < len(self.rows):
+                self.rows[index]["selected"] = self.list.IsItemChecked(item)
         self._update_apply_summary()
 
     def SelectedRows(self):
@@ -2290,10 +908,13 @@ class RecomputePreviewDialog(wx.Dialog):
         self._sync_checks()
         event.Skip()
 
-    def OnSelectAll(self, event):
+    def _select_changes(self):
         for row in self.rows:
             if row["status"] != recomputePreviewStatusSame:
                 row["selected"] = True
+
+    def OnSelectAll(self, event):
+        self._select_changes()
         self.RefreshList()
 
     def OnSelectNone(self, event):
@@ -2306,11 +927,22 @@ class RecomputePreviewDialog(wx.Dialog):
         self.EndModal(wx.ID_OK)
 
     def OnApplyAll(self, event):
-        for row in self.rows:
-            if row["status"] != recomputePreviewStatusSame:
-                row["selected"] = True
+        self._select_changes()
         self._apply_all = True
         self.EndModal(wx.ID_OK)
+
+
+def _load_exemplar(entry, virtual_dat):
+    """Parse the exemplar once and drop the body; False if the file cannot be read."""
+    if 'exemplar' not in entry.__dict__:
+        try:
+            entry.read_file(None, True, True)
+        except OSError as exc:  # e.g. a path too long for Windows: skip the entry, not the startup
+            logger.warning('Skipping unreadable entry %s in %s: %s', entry.tgi, entry.fileName, exc)
+            return False
+        entry.exemplar = SC4Exemplar(entry, virtual_dat)
+    entry.rawContent = entry.content = None
+    return True
 
 
 class MyTreeCtrl(wx.TreeCtrl):
@@ -2319,56 +951,47 @@ class MyTreeCtrl(wx.TreeCtrl):
         wx.TreeCtrl.__init__(self, wx_parent, -1, style=style | wx.TR_EDIT_LABELS, size=size)
         self.parent = main_frame
         self.virtual_dat = virtual_dat
+
+        def node(parent, label, data=None):
+            item = self.AppendItem(parent, label)
+            if data is not None:
+                self.SetItemData(item, data)
+            return item
+
         self.root = self.AddRoot(treeRootMsg)
-        self.resources_item = self.AppendItem(self.root, treeResourceMsg)
-        self.standard_models_item = self.AppendItem(self.resources_item, treeStdModelMsg)
-        self.SetItemData(self.standard_models_item, virtual_dat.standardModels)
-        self.other_models_item = self.AppendItem(self.resources_item, treeOtherModelMsg)
-        self.SetItemData(self.other_models_item, virtual_dat.otherModels)
-        self.atcs_item = self.AppendItem(self.resources_item, treeAnimMsg)
-        self.SetItemData(self.atcs_item, virtual_dat.atcs)
-        self.descriptions_item = self.AppendItem(self.root, treeDescMsg)
+        self.resources_item = node(self.root, treeResourceMsg)
+        self.standard_models_item = node(self.resources_item, treeStdModelMsg, virtual_dat.standardModels)
+        self.other_models_item = node(self.resources_item, treeOtherModelMsg, virtual_dat.otherModels)
+        self.atcs_item = node(self.resources_item, treeAnimMsg, virtual_dat.atcs)
+        self.descriptions_item = node(self.root, treeDescMsg)
 
-        def CreateCat(cat, root):
-            item = self.AppendItem(root, cat.Name)
-            self.SetItemData(item, cat)
-            cat.item = item
-            for child in cat.childs:
-                CreateCat(child, item)
+        def add_category(category, parent):
+            category.item = node(parent, category.Name, category)
+            for child in category.childs:
+                add_category(child, category.item)
 
-        CreateCat(virtual_dat.rootCategory, self.descriptions_item)
+        add_category(virtual_dat.rootCategory, self.descriptions_item)
         self.entry2Item = {}
         self.families = {}
         self.Bind(wx.EVT_RIGHT_DOWN, self.OnRightDown)
         self.Bind(wx.EVT_TREE_BEGIN_LABEL_EDIT, self.OnBeginEdit)
         self.Bind(wx.EVT_TREE_END_LABEL_EDIT, self.OnEndEdit)
 
-    # ------------------------------------------------------------------
-    # Tree navigation helpers: descriptor counts, collapse/expand state
-    # persistence and incremental category search.
-    # ------------------------------------------------------------------
-
     def _walk(self, item=None):
-        """Yield every tree item in pre-order (parents before children)."""
+        """All items, parents before children."""
         if item is None:
             item = self.GetRootItem()
         yield item
-        child, cookie = self.GetFirstChild(item)
+        child, _cookie = self.GetFirstChild(item)
         while child.IsOk():
             yield from self._walk(child)
             child = self.GetNextSibling(child)
 
     def _item_key(self, item):
-        """A stable string identifier for a tree item, or None if unkeyable.
-
-        Used to persist which categories the user left expanded.
-        """
-        for fixed, key in ((self.root, 'root'),
-                            (self.resources_item, 'res'),
-                            (self.standard_models_item, 'std'),
-                            (self.other_models_item, 'oth'),
-                            (self.atcs_item, 'atc'),
-                            (self.descriptions_item, 'desc')):
+        """A stable string for the saved expansion state, or None."""
+        for fixed, key in ((self.root, 'root'), (self.resources_item, 'res'), (self.standard_models_item, 'std'),
+                           (self.other_models_item, 'oth'), (self.atcs_item, 'atc'),
+                           (self.descriptions_item, 'desc')):
             if item == fixed:
                 return key
         data = self.GetItemData(item)
@@ -2377,39 +1000,28 @@ class MyTreeCtrl(wx.TreeCtrl):
         return None
 
     def RefreshCounts(self):
-        """Append a ``(N)`` descriptor count to every category label."""
+        """Append the descriptor count to the labels."""
         self.Freeze()
         try:
             for item, base in ((self.standard_models_item, treeStdModelMsg),
-                               (self.other_models_item, treeOtherModelMsg),
-                               (self.atcs_item, treeAnimMsg)):
+                               (self.other_models_item, treeOtherModelMsg), (self.atcs_item, treeAnimMsg)):
                 data = self.GetItemData(item)
-                count = len(data) if data is not None else 0
-                self.SetItemText(item, '%s (%d)' % (base, count))
-            for cat in self.virtual_dat.categories.values():
-                cat_item = getattr(cat, 'item', None)
-                if cat_item is None or not cat_item.IsOk():
+                self.SetItemText(item, '%s (%d)' % (base, len(data) if data is not None else 0))
+            for category in self.virtual_dat.categories.values():
+                item = getattr(category, 'item', None)
+                if item is None or not item.IsOk():
                     continue
-                count = len(cat.descriptors)
-                if count:
-                    self.SetItemText(cat_item, '%s (%d)' % (cat.Name, count))
-                else:
-                    self.SetItemText(cat_item, cat.Name)
+                count = len(category.descriptors)
+                self.SetItemText(item, '%s (%d)' % (category.Name, count) if count else category.Name)
         finally:
             self.Thaw()
 
     def GetExpandedKeys(self):
-        """Identifiers of every currently expanded item, for persistence."""
-        keys = []
-        for item in self._walk():
-            if self.ItemHasChildren(item) and self.IsExpanded(item):
-                key = self._item_key(item)
-                if key is not None:
-                    keys.append(key)
-        return keys
+        keys = (self._item_key(item) for item in self._walk()
+                if self.ItemHasChildren(item) and self.IsExpanded(item))
+        return [key for key in keys if key is not None]
 
     def ApplyExpandedKeys(self, keys):
-        """Restore a previously saved expansion state (collapse everything else)."""
         wanted = set(keys or [])
         if not wanted:
             return
@@ -2422,13 +1034,12 @@ class MyTreeCtrl(wx.TreeCtrl):
         finally:
             self.Thaw()
 
-    def FindCategory(self, text, after_selection=False):
-        """Select the next category whose label contains *text*.
+    def _show(self, item):
+        self.EnsureVisible(item)
+        self.SelectItem(item)
 
-        Returns True on a match. With ``after_selection`` the search starts
-        just past the current selection and wraps around, so repeated calls
-        cycle through every match.
-        """
+    def FindCategory(self, text, after_selection=False):
+        """Select the next item whose label contains *text*; with *after_selection* start past the selection."""
         needle = (text or '').strip().lower()
         if not needle:
             return False
@@ -2436,328 +1047,156 @@ class MyTreeCtrl(wx.TreeCtrl):
         start = 0
         if after_selection:
             current = self.GetSelection()
-            for i, item in enumerate(items):
-                if item == current:
-                    start = i + 1
-                    break
-        order = items[start:] + items[:start]
-        for item in order:
+            start = next((i + 1 for i, item in enumerate(items) if item == current), 0)
+        for item in items[start:] + items[:start]:
             if needle in self.GetItemText(item).lower():
-                self.EnsureVisible(item)
-                self.SelectItem(item)
+                self._show(item)
                 return True
         return False
 
+    @staticmethod
+    def _is_unnamed_family(data):
+        return data is not None and data.__class__ == DictWrapper and data.parentID == 4089087265
+
     def OnBeginEdit(self, event):
-        item = event.GetItem()
-        data = self.GetItemData(item)
-        if data is not None and data.__class__ == DictWrapper and data.parentID == 4089087265:
-            pass
-        else:
+        if not self._is_unnamed_family(self.GetItemData(event.GetItem())):
             event.Veto()
-        return
 
     def OnEndEdit(self, event):
+        """Naming a family writes its cohort file."""
         if event.IsEditCancelled():
             return
         item = event.GetItem()
         data = self.GetItemData(item)
-        file_name_base = 'Family ' + event.GetLabel()
+        label = event.GetLabel()
+        vdat = self.virtual_dat
         family = data.ID
-        instance_id = family + 268435456 & 4294967295
-        buffer = struct.pack('III', 87304289, 1740496652, instance_id)
-        buffer += struct.pack('II', 0, 0)
-        entry = SC4Entry(buffer, 0, os.path.join(self.parent.rootFolder,
-                                                 '%s-0x%08x-0x%08x-0x%08x.SC4Desc' % (file_name_base, 87304289,
-                                                                                      1740496652, instance_id)))
-        entry.virtualDAT = self.virtual_dat
-        props = []
-        descs_in_family = self.virtual_dat.categories[family].descriptors
-        type_prop = 30
-        if descs_in_family:
-            for desc in descs_in_family:
-                type_prop = desc.exemplar.GetProp(16)[0]
-                break
-
-        props.append(CreateAPropFromString(self.virtual_dat.properties[16], '0x%08X' % type_prop))
-        props.append(CreateAPropFromString(self.virtual_dat.properties[32], str(event.GetLabel())))
-        props.append(CreateAPropFromString(self.virtual_dat.properties[662775920], '0x%08X' % family))
-
-        def prop_sort(x, y):
-            return (x[2:2 + 8] > y[2:2 + 8]) - (x[2:2 + 8] < y[2:2 + 8])
-
-        props.sort(key=functools.cmp_to_key(prop_sort))
-        buffer = 'CQZT1###\r\n' + 'ParentCohort=Key:{0x00000000,0x00000000,0x00000000}\r\n' + 'PropCount=0x%08x\r\n' % len(
-            props)
-        buffer += '\r\n'.join(props)
-        entry.content = entry.rawContent = buffer
-        exemplar = SC4Exemplar(entry, self.virtual_dat)
-        exemplar.sig = 'CQZB1###'
-        exemplar.entry = entry
-        entry.exemplar = exemplar
+        iid = family + 0x10000000 & 0xFFFFFFFF
+        path = os.path.join(self.parent.rootFolder, 'Family %s-0x%08x-0x%08x-0x%08x.SC4Desc' % (
+            label, COHORT_TYPE, FAMILY_GROUP, iid))
+        members = vdat.categories[family].descriptors
+        kind = members[0].exemplar.GetProp(16)[0] if members else 30
+        lines = [text_line(vdat, 16, '0x%08X' % kind), text_line(vdat, 32, str(label)),
+                 text_line(vdat, FAMILY, '0x%08X' % family)]
+        entry = new_exemplar(vdat, (COHORT_TYPE, FAMILY_GROUP, iid), path, lines, 'CQZT1###')
+        entry.virtualDAT = vdat
+        entry.exemplar.sig = 'CQZB1###'
         descriptor = BuildingDesc(entry)
         self.parent.FillPropList(descriptor, False)
         entry.exemplar.Maj()
-        entries = [entry]
-        WriteADat(entry.fileName, entries, None, True)
-        self.virtual_dat.addEntries(entries, None, False, False)
-        self.virtual_dat.cohorts.append(entry)
-        self.virtual_dat.categories[family].descriptors.append(descriptor)
+        WriteADat(entry.fileName, [entry], None, True)
+        vdat.addEntries([entry], None, False, False)
+        vdat.cohorts.append(entry)
+        members.append(descriptor)
         self.Delete(item)
-        self.virtual_dat.categories[data.parentID].childs.remove(data)
-        data.parentID = 4089086497
-        data.parent = self.virtual_dat.categories[data.parentID]
+        vdat.categories[data.parentID].childs.remove(data)
+        data.parentID = 4089086497  # named families
+        data.parent = vdat.categories[data.parentID]
         data.parent.childs.append(data)
-        data.Name = event.GetLabel() + ' - [0x%08X]' % family
-        item = self.AppendItem(data.parent.item, data.Name)
-        self.SetItemData(item, data)
-        data.item = item
-        self.EnsureVisible(item)
-        self.SelectItem(item)
-        return
+        data.Name = label + ' - [0x%08X]' % family
+        data.item = self.AppendItem(data.parent.item, data.Name)
+        self.SetItemData(data.item, data)
+        self._show(data.item)
 
     def OnRightDown(self, event):
-        pt = event.GetPosition()
-        item, flags = self.HitTest(pt)
+        item, _flags = self.HitTest(event.GetPosition())
         if item:
             self.SelectItem(item)
-            data = self.GetItemData(item)
-            if data is not None:
-                if data.__class__ == DictWrapper:
-                    if data.parentID == 4089087265:
-                        self.EditLabel(item)
-        return
+            if self._is_unnamed_family(self.GetItemData(item)):
+                self.EditLabel(item)
 
     def Recategorize(self, desc, is_old=True, do_finalize=True):
-        def ensure_cohort_exemplar(cohort):
-            if cohort is None:
-                return False
-            if 'exemplar' in cohort.__dict__:
-                return True
-            try:
-                cohort.read_file(None, True, True)
-                cohort.exemplar = SC4Exemplar(cohort, self.virtual_dat)
-                cohort.rawContent = None
-                cohort.content = None
-                return True
-            except Exception:
-                logger.debug(
-                    'Unable to load family cohort exemplar 0x%08X 0x%08X 0x%08X from %s',
-                    cohort.tgi[0],
-                    cohort.tgi[1],
-                    cohort.tgi[2],
-                    cohort.fileName,
-                    exc_info=True,
-                )
-                return False
-
+        vdat = self.virtual_dat
         if is_old:
-            for idCat, category in self.virtual_dat.categories.items():
-                try:
+            for category in vdat.categories.values():
+                if desc in category.descriptors:
                     category.descriptors.remove(desc)
-                    continue
-                except ValueError:
-                    pass
-
-        if not Categorize(self.virtual_dat.rootCategory, desc):
-            if desc.exemplar.GetProp(16)[0] == 2:
-                self.virtual_dat.categories[3540939231].descriptors.append(desc)
-                desc.cats = [3540939231]
-            if desc.exemplar.GetProp(16)[0] == 16:
-                self.virtual_dat.categories[3379372343].descriptors.append(desc)
-                desc.cats = [3379372343]
-        prop_families = desc.exemplar.GetProp(662775920)
-        if prop_families:
-            for raw_family in prop_families:
-                family = raw_family & 0xFFFFFFFF
-                if family not in self.virtual_dat.categories:
-                    parent_family_cat_id = 4089087265
-                    name = '0x%08X' % family
-                    is_named_family = False
-                    chosen_cohort = self.virtual_dat.getEntry(87304289, 1740496652, family + 268435456 & 4294967295)
-                    if chosen_cohort is None:
-                        potential_cohorts = []
-                        potential_cohorts = self.virtual_dat.getEntries(87304289, 0, family + 268435456 & 4294967295,
-                                                                        gMask=0)
-                    else:
-                        chosen_cohort.cats = [
-                            4089082401]
-                        potential_cohorts = [chosen_cohort]
-                    for cohort in potential_cohorts:
-                        if ensure_cohort_exemplar(cohort):
-                            name = cohort.exemplar.GetProp(32)
-                            if name is not None:
-                                name = name[0] + ' - [0x%08X]' % family
-                                parent_family_cat_id = 4089086497
-                                is_named_family = True
-                                chosen_cohort = cohort
-                                break
-                    if not is_named_family:
-                        builtin = self.virtual_dat.builtin_family_names.get(family)
-                        if builtin:
-                            name = builtin + ' - [0x%08X]' % family
-                            parent_family_cat_id = 4089086497
-                            is_named_family = True
-
-                    xml_str = '<?xml version="1.0" encoding="UTF-8"?><temp><CATEGORY Name=%s ID="%s" ParentID="%s">' % (
-                        quoteattr(name), hex2str(family), hex2str(parent_family_cat_id))
-                    xml_str += '</CATEGORY></temp>'
-                    try:
-                        xml_doc = xml.dom.minidom.parseString(xml_str)
-                    except Exception:
-                        logger.warning('Problem with family %s 0x%08X', name, family,
-                                       exc_info=True)
-                        return
-
-                    for subNode in xml_doc.documentElement.childNodes:
-                        if subNode.nodeType == subNode.ELEMENT_NODE and subNode.tagName == 'CATEGORY':
-                            category = readCategoryDef(subNode)
-                            if category.parentID != 0:
-                                category.parent = self.virtual_dat.categories[category.parentID]
-                                category.imgName = category.parent.imgName
-                                category.imgIdx = category.parent.imgIdx
-                                self.virtual_dat.categories[category.parentID].childs.append(category)
-                            else:
-                                self.virtual_dat.rootCategory = category
-                            self.virtual_dat.categories[category.ID] = category
-                            item = self.AppendItem(category.parent.item, category.Name)
-                            self.SetItemData(item, category)
-                            category.item = item
-
-                    if chosen_cohort and is_named_family and ensure_cohort_exemplar(chosen_cohort):
-                        desc_cohort = BuildingDesc(chosen_cohort)
-                        self.virtual_dat.categories[family].descriptors.append(desc_cohort)
-                try:
-                    self.virtual_dat.categories[family].descriptors.append(desc)
-                except Exception:
-                    logger.warning('Bizarre problem with family %s 0x%08X in %s',
-                                   name, family, desc.exemplar.entry.fileName)
-
+        if not Categorize(vdat.rootCategory, desc):
+            fallback = {2: 3540939231, 16: 3379372343}.get(desc.exemplar.GetProp(16)[0])
+            if fallback:
+                vdat.categories[fallback].descriptors.append(desc)
+                desc.cats = [fallback]
+        for raw in desc.exemplar.GetProp(FAMILY) or ():
+            family = raw & 0xFFFFFFFF
+            if family not in vdat.categories:
+                category, cohort = family_category(vdat, family)
+                if category is None:
+                    return
+                parent = category.parent = vdat.categories[category.parentID]
+                category.imgName, category.imgIdx = parent.imgName, parent.imgIdx
+                parent.childs.append(category)
+                vdat.categories[category.ID] = category
+                category.item = self.AppendItem(parent.item, category.Name)
+                self.SetItemData(category.item, category)
+                if cohort and load_cohort_exemplar(vdat, cohort):
+                    vdat.categories[family].descriptors.append(BuildingDesc(cohort))
+            try:
+                vdat.categories[family].descriptors.append(desc)
+            except Exception:
+                logger.warning('Bizarre problem with family 0x%08X in %s', family, desc.exemplar.entry.fileName)
         if do_finalize:
-            FinalizeCategory(self.virtual_dat.rootCategory)
+            FinalizeCategory(vdat.rootCategory)
             self.parent.RefreshItemsList()
             self.RefreshCounts()
-        return
 
     def UpdateEntry(self, entry, virtual_dat, is_standard, dlg):
+        """Index one loaded entry by its kind."""
         if dlg:
             dlg.Increment()
-        if entry.tgi[0] == 2058686020:
-            if entry.tgi[1] == 159781726 and entry.tgi[2] & 15 in [3, 8, 13]:
-                virtual_dat.allTextures.append(entry)
-        if entry.tgi[0] == 1523640343 and entry.tgi[2] & 4095 == 0:
-            model = SC4Model(entry.tgi[1], entry.tgi[2], virtual_dat, complete_only=True)
+        kind, group, iid = entry.tgi
+        if kind == 2058686020 and group == 159781726 and iid & 15 in (3, 8, 13):
+            virtual_dat.allTextures.append(entry)
+        if kind == 1523640343 and iid & 4095 == 0:
+            model = SC4Model(group, iid, virtual_dat, complete_only=True)
             if model.complete:
                 virtual_dat.standardModelsDict[entry.tgi] = model
                 virtual_dat.standardModels.append(StandardModel(entry, model))
             else:
-                # Animated / single-mesh S3Ds don't follow the IID+N variant
-                # pattern that SC4Model expects, so they fail is_valid and were
-                # previously dropped. Fall back to SC4ModelMesh so they reach
-                # otherModels and the thumbnail pipeline.
-                del model
-                what = SC4ModelMesh(entry.tgi[1], entry.tgi[2], virtual_dat)
-                if what.is_valid:
-                    virtual_dat.otherModels.append(StandardModel(entry, what))
-                    virtual_dat.otherModelsDict[entry.tgi] = what
-        if entry.tgi[0] == 698733036:
+                # Animated and single-mesh S3Ds lack the zoom/rotation variants.
+                mesh = SC4ModelMesh(group, iid, virtual_dat)
+                if mesh.is_valid:
+                    virtual_dat.otherModels.append(StandardModel(entry, mesh))
+                    virtual_dat.otherModelsDict[entry.tgi] = mesh
+        if kind == 698733036:
             atc = ATC(entry, virtual_dat)
             virtual_dat.atcsDict[entry.tgi] = atc
             virtual_dat.atcs.append(ATCProxy(entry, atc))
-        if entry.tgi[0] == 87304289:
-            if 'exemplar' not in entry.__dict__:
-                try:
-                    entry.read_file(None, True, True)
-                except OSError as exc:
-                    # Unreadable source file (e.g. a >MAX_PATH path on a
-                    # process without Win32 long-path support): skip this
-                    # entry the way the cold scan skips the whole file.
-                    logger.warning('Skipping unreadable entry %s in %s: %s',
-                                   entry.tgi, entry.fileName, exc)
-                    return
-                exemplar = SC4Exemplar(entry, virtual_dat)
-                entry.exemplar = exemplar
-                entry.rawContent = None
-                entry.content = None
-            else:
-                entry.rawContent = None
-                entry.content = None
-                exemplar = entry.exemplar
-        # Index base-game Maxis T21s (canonical group 0x89AC5643) compactly so
-        # the unified T21 browser can display and clone them as safe overrides
-        # without parsing unrelated SimCity_1..5.dat exemplars.
-        if is_standard and entry.tgi[0] == EXEMPLAR_TYPE and entry.tgi[1] == T21_GROUP_ID:
-            if 'exemplar' in entry.__dict__:
-                entry.rawContent = None
-                entry.content = None
-            try:
-                virtual_dat.AddT21Entry(entry)
-            except OSError as exc:
-                logger.warning('Skipping unreadable entry %s in %s: %s',
-                               entry.tgi, entry.fileName, exc)
+        if kind == COHORT_TYPE and not _load_exemplar(entry, virtual_dat):
             return
-        if not is_standard and entry.tgi[0] == EXEMPLAR_TYPE:
-            if 'exemplar' not in entry.__dict__:
+        if kind != EXEMPLAR_TYPE:
+            return
+        if is_standard:
+            # Of the game files only the base T21s are indexed; their exemplars are not parsed.
+            if group == T21_GROUP_ID:
+                if 'exemplar' in entry.__dict__:
+                    entry.rawContent = entry.content = None
                 try:
-                    entry.read_file(None, True, True)
+                    virtual_dat.AddT21Entry(entry)
                 except OSError as exc:
-                    # See the cohort branch above: skip, don't abort startup.
-                    logger.warning('Skipping unreadable entry %s in %s: %s',
-                                   entry.tgi, entry.fileName, exc)
-                    return
-                exemplar = SC4Exemplar(entry, virtual_dat)
-                entry.exemplar = exemplar
-                entry.rawContent = None
-                entry.content = None
-            else:
-                entry.rawContent = None
-                entry.content = None
-                exemplar = entry.exemplar
-            if exemplar.IsT21():
-                virtual_dat.AddT21Entry(entry)
-                return
-            desc = None
-            _0x10 = exemplar.GetProp(16)
-            if _0x10 is not None and _0x10[0] == 30:
-                desc = PropDesc(entry)
-            if _0x10 is not None and _0x10[0] == 2:
-                desc = BuildingDesc(entry)
-            if _0x10 is not None and _0x10[0] == 17:
-                desc = FoundationDesc(entry)
-            if _0x10 is not None and _0x10[0] == 15:
-                desc = FloraDesc(entry)
-            if _0x10 is not None and _0x10[0] == 16:
-                desc = LotDesc(entry)
-            if _0x10 is not None and _0x10[0] == SUBMENU_BUTTON_KIND:
-                # Submenu buttons have no place in the asset browser, but the
-                # submenu tree and the parent-menu pickers read their props, so
-                # keep the parsed exemplar instead of freeing it.
-                return
-            if desc is not None:
-                self.Recategorize(desc, False, False)
-            else:
-                del desc
-                entry.exemplar.free()
-                del entry.exemplar
-                del exemplar
-        return
-
-
-def model_state_choices(rkt4):
-    """One 'Model #n' choice per state of an RKT4 value. Its records have different lengths."""
-    states = [state for state, _offset, _inner, _values in rkt4_records(rkt4 or ())]
-    return [('Model #%d' % z, z) for z in range(max(states) + 1)] if states else []
-
-
-_LIST_WIDTH_SETTINGS = {'name': 'ColName', 'tgi': 'ColTGI', 'file': 'ColFile'}
+                    logger.warning('Skipping unreadable entry %s in %s: %s', entry.tgi, entry.fileName, exc)
+            return
+        if not _load_exemplar(entry, virtual_dat):
+            return
+        if entry.exemplar.IsT21():
+            virtual_dat.AddT21Entry(entry)
+            return
+        values = entry.exemplar.GetProp(16)
+        value = None if values is None else values[0]
+        if value == SUBMENU_BUTTON_KIND:  # not an asset, but the submenu tools read its properties
+            return
+        make = {30: PropDesc, 2: BuildingDesc, 17: FoundationDesc, 15: FloraDesc, 16: LotDesc}.get(value)
+        if make:
+            self.Recategorize(make(entry), False, False)
+        else:
+            entry.exemplar.free()
+            del entry.exemplar
 
 
 def list_width_settings(list_ctrl):
-    """The saved width settings of the columns that *list_ctrl* shows, found by column key."""
+    """The width settings of the columns that *list_ctrl* shows, by column key."""
     keys = list(list_ctrl.columns[:list_ctrl.GetColumnCount()])
     if list_ctrl.fill_last_column:
-        # Its width is the free space of the list, not a width that the user set.
-        keys = keys[:-1]
+        keys = keys[:-1]  # that width is the free space, not a choice of the user
     return {_LIST_WIDTH_SETTINGS[key]: int(list_ctrl.GetColumnWidth(col))
             for col, key in enumerate(keys) if key in _LIST_WIDTH_SETTINGS}
 
@@ -2765,135 +1204,94 @@ def list_width_settings(list_ctrl):
 class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
 
     def __init__(self, parent):
-        wx.ListCtrl.__init__(self, parent, -1, style=wx.LC_REPORT | wx.LC_VIRTUAL | wx.TAB_TRAVERSAL | wx.LC_SINGLE_SEL)
+        wx.ListCtrl.__init__(self, parent, -1,
+                             style=wx.LC_REPORT | wx.LC_VIRTUAL | wx.TAB_TRAVERSAL | wx.LC_SINGLE_SEL)
         listmix.ListCtrlAutoWidthMixin.__init__(self)
         self.SetItemCount(0)
-        # all_datas is the full backing list; list_datas is the filtered view
-        # that is actually displayed. They are the same object when no filter
-        # is active. Row indices everywhere refer to list_datas.
         self.all_datas = []
-        self.list_datas = []
+        self.list_datas = []  # the filtered rows shown; item indices refer to it
         self.filter_text = ''
         self.scope_filter = None
-        # Column key -> the values a row must have one of. Set from the header right-click menu.
-        self.column_filters = {}
+        self.column_filters = {}  # column key -> allowed values
         self.column_labels = []
         self.on_filter_change = None
-        # T21Desc -> its search text. Each keystroke searches about 15,000 NAM T21s. SetData and Refresh clear it.
-        self._t21_haystacks = {}
-        # Active column layout; FillItemsList* sets the appropriate keys.
+        self._t21_haystacks = {}  # cache: a keystroke searches about 15,000 NAM T21s
         self.columns = ['name', 'file']
-        # False for the T21 list: each fill is one more full redraw.
-        self.fill_last_column = True
+        self.fill_last_column = True  # False for the T21 list: each fill is one more redraw
         self.sort_col = -1
         self.sort_ascending = True
-        odd_background, even_background = alternating_list_colours()
-        self.attr1 = wx.ItemAttr()
-        self.attr1.SetBackgroundColour(odd_background)
-        self.attr2 = wx.ItemAttr()
-        self.attr2.SetBackgroundColour(even_background)
-        # Lazily-loaded row thumbnails. thumb_provider maps a list_datas entry
-        # to a JPG path (or None); thumb_index caches path -> image-list index.
+        self.attr1, self.attr2 = wx.ItemAttr(), wx.ItemAttr()
+        for attr, colour in zip((self.attr1, self.attr2), alternating_list_colours()):
+            attr.SetBackgroundColour(colour)
         self.thumb_size = 32
         self.thumbs = None
-        # A 1x1 image list used when thumbnails are off: wxMSW will not shrink
-        # a list's row height back after SetImageList(None), but swapping in a
-        # tiny image list does, so non-thumbnail views keep compact rows.
-        self.thumbs_empty = None
-        self.thumb_index = {}
+        self.thumbs_empty = None  # 1x1: wxMSW keeps tall rows after SetImageList(None)
+        self.thumb_index = {}  # path -> image list index
         self.thumb_provider = None
         self.Bind(wx.EVT_LIST_COL_CLICK, self.OnListHeaderClick)
         self.Bind(wx.EVT_LIST_COL_RIGHT_CLICK, self.OnListHeaderRightClick)
-        return
 
     def _doResize(self):
         if self.fill_last_column:
             listmix.ListCtrlAutoWidthMixin._doResize(self)
 
     def SetThumbnailProvider(self, provider):
-        """Show a small thumbnail per row.
-
-        *provider* is a callable mapping a ``list_datas`` entry to a thumbnail
-        JPG path, or None to disable thumbnails for the current layout. The
-        image list is created on first use and the JPGs are decoded lazily by
-        :meth:`OnGetItemImage` -- only rows actually scrolled into view pay the
-        decode cost. When disabled the image list is detached so rows without
-        thumbnails keep their normal (compact) height.
-        """
+        """*provider* maps a row to a JPG path or None; None turns thumbnails off."""
         self.thumb_provider = provider
         if self.thumbs is None:
             self.thumbs = wx.ImageList(self.thumb_size, self.thumb_size, True)
         if self.thumbs_empty is None:
             self.thumbs_empty = wx.ImageList(1, 1, True)
-        self.SetImageList(self.thumbs if provider is not None else self.thumbs_empty,
-                          wx.IMAGE_LIST_SMALL)
+        self.SetImageList(self.thumbs if provider is not None else self.thumbs_empty, wx.IMAGE_LIST_SMALL)
 
     def _thumb_index(self, path):
         key = str(path)
         cached = self.thumb_index.get(key)
         if cached is not None:
             return cached
-        idx = -1
+        index = -1
         try:
             if os.path.exists(key):
-                img = wx.Image(key, wx.BITMAP_TYPE_JPEG)
-                if img.IsOk():
-                    if img.GetWidth() != self.thumb_size or img.GetHeight() != self.thumb_size:
-                        img = img.Scale(self.thumb_size, self.thumb_size, wx.IMAGE_QUALITY_HIGH)
-                    added = self.thumbs.Add(img.ConvertToBitmap())
-                    if added != -1:
-                        idx = added
+                image = wx.Image(key, wx.BITMAP_TYPE_JPEG)
+                if image.IsOk():
+                    if (image.GetWidth(), image.GetHeight()) != (self.thumb_size, self.thumb_size):
+                        image = image.Scale(self.thumb_size, self.thumb_size, wx.IMAGE_QUALITY_HIGH)
+                    index = self.thumbs.Add(image.ConvertToBitmap())
         except Exception:
             logger.exception('Failed to load list thumbnail %s', key)
-            idx = -1
-        self.thumb_index[key] = idx
-        return idx
+        self.thumb_index[key] = index
+        return index
 
     def SetData(self, datas):
-        """Replace the backing list and re-apply the current filter."""
         self.all_datas = datas if datas is not None else []
         self._t21_haystacks.clear()
         self._refilter()
 
     def SetFilter(self, text):
-        """Restrict the displayed rows to those matching *text* (name or ID)."""
         self.filter_text = (text or '').strip().lower()
         self._refilter()
 
     def _haystack(self, data):
-        """Lower-cased searchable text for a row: its name and any IDs."""
-        if isinstance(data, T21Desc):
-            text = self._t21_haystacks.get(data)
-            if text is None:
-                text = self._t21_haystacks[data] = self._make_haystack(data)
-            return text
-        return self._make_haystack(data)
+        if not isinstance(data, T21Desc):
+            return self._make_haystack(data)
+        text = self._t21_haystacks.get(data)
+        if text is None:
+            text = self._t21_haystacks[data] = self._make_haystack(data)
+        return text
 
     def _make_haystack(self, data):
-        parts = []
-        name = self._column_value(data, 'name')
-        if name:
-            parts.append(name)
-        tgi = self._column_value(data, 'tgi')
-        if tgi:
-            parts.append(tgi)
+        parts = [self._column_value(data, 'name'), self._column_value(data, 'tgi')]
         if isinstance(data, T21Desc):
-            for tid in data.tile_ids:
-                parts.append('0x%08X' % tid)
-            for pid in data.prop_iids:
-                parts.append('0x%08X' % pid)
-            parts.append(t21_rules_summary(data))
-            parts.append(status_label(data))
-        file_name = getattr(data, 'fileName', '') or ''
-        if file_name:
-            parts.append(file_name)
+            parts += ['0x%08X' % ident for ident in (*data.tile_ids, *data.prop_iids)]
+            parts += [t21_rules_summary(data), status_label(data)]
+        parts.append(getattr(data, 'fileName', '') or '')
         model = getattr(data, 'sc4Model', None)
         if model is not None:
             try:
                 parts.append('%08X-%08X' % (model.GID, model.IID))
             except Exception:
                 pass
-        return ' '.join(parts).lower()
+        return ' '.join(filter(None, parts)).lower()
 
     def _refilter(self):
         rows = self.all_datas
@@ -2902,42 +1300,37 @@ class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthM
         for key, allowed in self.column_filters.items():
             rows = [d for d in rows if self._column_tokens(d, key) & allowed]
         if self.filter_text:
-            needle = self.filter_text
-            self.list_datas = [d for d in rows if needle in self._haystack(d)]
-        else:
-            self.list_datas = rows
+            rows = [d for d in rows if self.filter_text in self._haystack(d)]
+        self.list_datas = rows
         self.DeleteAllItems()
-        self.SetItemCount(len(self.list_datas))
+        self.SetItemCount(len(rows))
         if self.on_filter_change is not None:
             self.on_filter_change()
 
     def _column_value(self, data, key):
         try:
+            t21 = isinstance(data, T21Desc)
             if key == 'name':
                 return data.name or ''
             if key == 'file':
                 # A T21 row shows the file name; the filter text still finds the folders.
-                if isinstance(data, T21Desc):
-                    return os.path.basename(data.fileName or '')
-                return data.fileName or ''
+                return os.path.basename(data.fileName or '') if t21 else data.fileName or ''
             if key == 'tile_id':
                 return format_tile_ids(getattr(data, 'tile_ids', ()))
             if key == 'status':
-                return status_label(data) if isinstance(data, T21Desc) else ''
+                return status_label(data) if t21 else ''
             if key in T21_RULE_COLUMNS:
-                return t21_column_text(data, key) if isinstance(data, T21Desc) else ''
+                return t21_column_text(data, key) if t21 else ''
             if key == 'tgi':
-                tgi = data.tgi
-                return '%08X-%08X-%08X' % (tgi[0], tgi[1], tgi[2])
+                return '%08X-%08X-%08X' % (data.tgi[0], data.tgi[1], data.tgi[2])
             if key == 'date':
                 return time.ctime(data.entry.dateUpdated)
         except Exception:
-            return ''
+            pass
         return ''
 
     def Refresh(self, **kwargs):
-        # The callers changed a row, for example its T21 rules.
-        self._t21_haystacks.clear()
+        self._t21_haystacks.clear()  # a row may have changed
         if len(self.list_datas) != self.GetItemCount():
             self.SetItemCount(len(self.list_datas))
         wx.ListCtrl.Refresh(self)
@@ -2951,24 +1344,18 @@ class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthM
         col = event.GetColumn()
         if not self.all_datas or col >= len(self.columns):
             return
-        if self.sort_col == col:
-            self.sort_ascending = not self.sort_ascending
-        else:
-            self.sort_col = col
-            self.sort_ascending = True
+        self.sort_ascending = not self.sort_ascending if self.sort_col == col else True
+        self.sort_col = col
         key = self.columns[col]
 
         def sort_key(data):
-            if key == 'tgi':
-                try:
+            try:
+                if key == 'tgi':
                     return data.tgi
-                except Exception:
-                    return ()
-            if key == 'date':
-                try:
+                if key == 'date':
                     return data.entry.dateUpdated
-                except Exception:
-                    return 0
+            except Exception:
+                return () if key == 'tgi' else 0
             return self._column_value(data, key).upper()
 
         try:
@@ -2985,143 +1372,10 @@ class VirtualListCtrl(ColumnFilterMixin, wx.ListCtrl, listmix.ListCtrlAutoWidthM
             path = self.thumb_provider(self.list_datas[item])
         except Exception:
             return -1
-        if not path:
-            return -1
-        return self._thumb_index(path)
+        return self._thumb_index(path) if path else -1
 
     def OnGetItemAttr(self, item):
-        if item % 2 == 1:
-            return self.attr1
-        else:
-            return self.attr2
-
-
-class AutoWidthMixinList(wx.ListCtrl, listmix.ListCtrlAutoWidthMixin):
-
-    def __init__(self, parent, identifier, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0):
-        wx.ListCtrl.__init__(self, parent, identifier, pos, size, style)
-        listmix.ListCtrlAutoWidthMixin.__init__(self)
-
-
-class MixinList(wx.ListCtrl):
-
-    def __init__(self, parent, identifier, pos=wx.DefaultPosition, size=wx.DefaultSize, style=0):
-        wx.ListCtrl.__init__(self, parent, identifier, pos, size, style)
-
-
-# Widest the property table's Value column grows to fit its text.
-_PROP_VALUE_MAX_WIDTH = 6000
-
-
-class PropListCtrl(ULC.UltimateListCtrl):
-    """The exemplar property table.
-
-    An owner-drawn UltimateListCtrl so individual cells can use their own font:
-    the ID column and any hex-valued cell of the Value column are drawn in a
-    monospace font so hex digits line up. ``ULC_SHOW_TOOLTIPS`` surfaces the
-    full text of any cell too narrow to display it. The ``InsertItem``/
-    ``SetItem`` overrides keep the wx.ListCtrl ``(index, col, label)`` calling
-    convention so the rest of the code is unchanged.
-    """
-
-    def __init__(self, parent):
-        ULC.UltimateListCtrl.__init__(
-            self, parent, -1,
-            agwStyle=ULC.ULC_REPORT | ULC.ULC_HRULES | ULC.ULC_SHOW_TOOLTIPS)
-        self._mono = _monospace_font(self.GetFont())
-        # (text, font) of every Value cell, measured lazily so the Value column
-        # can grow past the client width (with a horizontal scrollbar) to fit
-        # its longest text. None means the measured width is stale.
-        self._value_cells = {}
-        self._value_width = None
-        self.Bind(wx.EVT_SIZE, self._on_size)
-
-    def _apply_text(self, info, label):
-        # ULC forbids multiline cell text without ULC_HAS_VARIABLE_ROW_HEIGHT;
-        # collapse newlines for display and keep the full text as a tooltip.
-        info._mask = ULC.ULC_MASK_TEXT
-        label = label or ''
-        if '\n' in label or '\r' in label:
-            info._text = label.replace('\r\n', ' ').replace('\r', ' ').replace('\n', ' ')
-            info._tooltip = label
-            info._mask |= ULC.ULC_MASK_TOOLTIP
-        else:
-            info._text = label
-        # UltimateListCtrl normally forces SYS_COLOUR_HIGHLIGHTTEXT for a
-        # selected row. An explicit per-cell colour is reapplied later by its
-        # report-mode painter, keeping values readable on the pale selection
-        # background without changing how unselected rows are rendered.
-        info.SetTextColour(self.GetForegroundColour())
-        info._mask |= ULC.ULC_MASK_FONTCOLOUR
-
-    def InsertItem(self, *args):
-        # One arg: native UltimateListCtrl call. Two: wx-style (index, label).
-        if len(args) == 1:
-            return ULC.UltimateListCtrl.InsertItem(self, args[0])
-        index, label = args
-        info = ULC.UltimateListItem()
-        info._itemId = index
-        self._apply_text(info, label)
-        self._mainWin.InsertItem(info)
-        return index
-
-    def SetItem(self, *args):
-        # One arg: native UltimateListCtrl call. Three: wx-style cell setter.
-        if len(args) == 1:
-            return ULC.UltimateListCtrl.SetItem(self, args[0])
-        index, col, label = args
-        info = ULC.UltimateListItem()
-        info._itemId = index
-        info._col = col
-        self._apply_text(info, label)
-        mono = col == 1 or (col == 4 and _is_hex_value(info._text))
-        if mono:
-            info.SetFont(self._mono)
-            info._mask |= ULC.ULC_MASK_FONT
-        if col == self.GetColumnCount() - 1:
-            self._value_cells[index] = (info._text, self._mono if mono else None)
-            self._value_width = None
-        self._mainWin.SetItem(info)
-        return True
-
-    def DeleteAllItems(self):
-        self._value_cells = {}
-        self._value_width = None
-        return ULC.UltimateListCtrl.DeleteAllItems(self)
-
-    def DeleteItem(self, index):
-        self._value_cells = {i - (i > index): cell
-                             for i, cell in self._value_cells.items() if i != index}
-        self._value_width = None
-        return ULC.UltimateListCtrl.DeleteItem(self, index)
-
-    def _measure_value_width(self):
-        if self._value_width is None:
-            widest = 0
-            for text, font in self._value_cells.values():
-                if text:
-                    widest = max(widest, self.GetFullTextExtent(text, font)[0])
-            # Cell padding, capped so a huge array doesn't make the table
-            # absurdly wide; the tooltip and editor still show the rest.
-            self._value_width = min(widest + 16, _PROP_VALUE_MAX_WIDTH) if widest else 0
-        return self._value_width
-
-    def _on_size(self, event):
-        event.Skip()
-        wx.CallAfter(self.AutoFillLastColumn)
-
-    def AutoFillLastColumn(self):
-        """Stretch the last column to consume the remaining client width."""
-        if not self:
-            return
-        count = self.GetColumnCount()
-        if count < 2:
-            return
-        used = sum(self.GetColumnWidth(c) for c in range(count - 1))
-        remaining = self.GetClientSize().width - used - 4
-        width = max(remaining, self._measure_value_width())
-        if width > 60 and width != self.GetColumnWidth(count - 1):
-            self.SetColumnWidth(count - 1, width)
+        return self.attr1 if item % 2 == 1 else self.attr2
 
 
 class EditDialog(sc.SizedDialog):
@@ -3131,7 +1385,7 @@ class EditDialog(sc.SizedDialog):
         pane = self.GetContentsPane()
         pane.SetSizerType('vertical')
         wx.StaticText(pane, 1, editUnicodeWarning)
-        self.editor = wx.TextCtrl(pane, -1, txt, style=wx.TE_MULTILINE, size=Size(400, 100))
+        self.editor = wx.TextCtrl(pane, -1, txt, style=wx.TE_MULTILINE, size=wx.Size(400, 100))
         self.editor.SetSizerProps(expand=True, proportion=1)
         self.SetButtonSizer(dialog_button_sizer(self))
         self.Fit()
@@ -3141,34 +1395,7 @@ class EditDialog(sc.SizedDialog):
         return self.editor.GetValue()
 
 
-# A property value made up solely of 0x.. hex tokens (a lone hex value, a
-# comma-separated hex list, or a space-separated TGI triple).
-_HEX_VALUE_RE = re.compile(r'^0x[0-9A-Fa-f]+(?:[\s,]+0x[0-9A-Fa-f]+)*$')
-
-
-def _is_hex_value(text):
-    return bool(_HEX_VALUE_RE.match(text.strip())) if text else False
-
-
-def _monospace_font(base_font):
-    """A monospace wx.Font for the property table.
-
-    Consolas is preferred: it was hinted by Microsoft for crisp small-size
-    rendering, which matters because UltimateListCtrl draws into a buffer and
-    so only gets grayscale (not ClearType) antialiasing -- thinner faces like
-    Cascadia Mono look mushy under it.
-    """
-    try:
-        available = set(wx.FontEnumerator.GetFacenames())
-    except Exception:
-        available = set()
-    size = base_font.GetPointSize()
-    for name in ('Consolas', 'Cascadia Mono', 'Courier New'):
-        if name in available:
-            return wx.Font(size, wx.FONTFAMILY_TELETYPE, wx.FONTSTYLE_NORMAL,
-                           wx.FONTWEIGHT_NORMAL, faceName=name)
-    return wx.Font(size, wx.FONTFAMILY_TELETYPE, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL)
-
+# -- property page -----------------------------------------------------------------
 
 class NoteBookPanel(wx.Panel):
 
@@ -3179,7 +1406,6 @@ class NoteBookPanel(wx.Panel):
         self.exemplar = descriptor.exemplar
         self.virtual_dat = virtual_dat
         self.lotEditorWin = None
-        # The game uses the T21 that replaces a shadowed T21, so the editor shows a warning.
         self.is_shadowed_copy = bool(getattr(descriptor, 'is_shadowed', False))
         self.RebuildViewer()
         self.bClose = wx.Button(self, -1, propertyPageClose)
@@ -3192,58 +1418,44 @@ class NoteBookPanel(wx.Panel):
         self.cbCompressOnSave = wx.CheckBox(self, -1, propertyPageCompressOnSave)
         self.cbCompressOnSave.SetValue(bool(self.exemplar.entry.compressed))
         self.cbCompressOnSave.SetToolTip(propertyPageCompressOnSaveTooltip)
-        self.listProperties = PropListCtrl(self)
-        self.listProperties.InsertColumn(0, propertyPageColumnName)
-        self.listProperties.InsertColumn(1, propertyPageColumnNameValue)
-        self.listProperties.InsertColumn(2, propertyPageColumnDataType)
-        self.listProperties.InsertColumn(3, propertyPageColumnRep)
-        self.listProperties.InsertColumn(4, propertyPageColumnValue)
-        # Column widths live in the main window's session settings so a width
-        # the user drags in one tab survives into later tabs and is persisted.
-        mw = self.parent.parent._mw_settings
-        self.listProperties.SetColumnWidth(0, int(mw['PropColName']))
-        self.listProperties.SetColumnWidth(1, int(mw['PropColNameValue']))
-        self.listProperties.SetColumnWidth(2, int(mw['PropColType']))
-        self.listProperties.SetColumnWidth(3, int(mw['PropColRep']))
-        self.Bind(wx.EVT_SET_FOCUS, self.parent.OnFocus, self.listProperties)
-        self.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.OnActivated, self.listProperties)
-        self.listProperties.Bind(wx.EVT_LIST_COL_END_DRAG, self.OnPropColResize)
-        self.selectLotObjectsID = wx.NewIdRef()
-        self.copyPropertiesShortcutID = wx.NewIdRef()
-        self.pastePropertiesShortcutID = wx.NewIdRef()
-        self.deletePropertiesShortcutID = wx.NewIdRef()
-        self.addPropertyShortcutID = wx.NewIdRef()
-        self.Bind(wx.EVT_MENU, self.OnSelectLotObjectsExceptBuilding,
-                  id=self.selectLotObjectsID)
-        self.Bind(wx.EVT_MENU, self.OnShortcutCopyProperties,
-                  id=self.copyPropertiesShortcutID)
-        self.Bind(wx.EVT_MENU, self.OnShortcutPasteProperties,
-                  id=self.pastePropertiesShortcutID)
-        self.Bind(wx.EVT_MENU, self.OnShortcutDeleteProperties,
-                  id=self.deletePropertiesShortcutID)
-        self.Bind(wx.EVT_MENU, self.OnShortcutAddProperty,
-                  id=self.addPropertyShortcutID)
-        self.SetAcceleratorTable(wx.AcceleratorTable([
-            (wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('A'), int(self.selectLotObjectsID)),
-            (wx.ACCEL_CTRL, ord('C'), int(self.copyPropertiesShortcutID)),
-            (wx.ACCEL_CTRL, ord('V'), int(self.pastePropertiesShortcutID)),
-            (wx.ACCEL_NORMAL, wx.WXK_DELETE, int(self.deletePropertiesShortcutID)),
-            (wx.ACCEL_NORMAL, wx.WXK_INSERT, int(self.addPropertyShortcutID)),
-        ]))
-        self.listProperties.DeleteAllItems()
+        self.listProperties = table = PropListCtrl(self)
+        for col, label in enumerate((propertyPageColumnName, propertyPageColumnNameValue,
+                                     propertyPageColumnDataType, propertyPageColumnRep, propertyPageColumnValue)):
+            table.InsertColumn(col, label)
+        # The widths are session settings of the main window, shared by the tabs.
+        settings = self.parent.parent._mw_settings
+        for col, key in enumerate(_PROP_COL_SETTINGS):
+            table.SetColumnWidth(col, int(settings[key]))
+        self.Bind(wx.EVT_SET_FOCUS, self.parent.OnFocus, table)
+        self.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.OnActivated, table)
+        table.Bind(wx.EVT_LIST_COL_END_DRAG, self.OnPropColResize)
+        accelerators = []
+        for attr, flags, key, handler in (
+                ('selectLotObjectsID', wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('A'), self.OnSelectLotObjectsExceptBuilding),
+                ('copyPropertiesShortcutID', wx.ACCEL_CTRL, ord('C'), self.OnShortcutCopyProperties),
+                ('pastePropertiesShortcutID', wx.ACCEL_CTRL, ord('V'), self.OnShortcutPasteProperties),
+                ('deletePropertiesShortcutID', wx.ACCEL_NORMAL, wx.WXK_DELETE, self.OnShortcutDeleteProperties),
+                ('addPropertyShortcutID', wx.ACCEL_NORMAL, wx.WXK_INSERT, self.OnShortcutAddProperty)):
+            ident = wx.NewIdRef()
+            setattr(self, attr, ident)
+            self.Bind(wx.EVT_MENU, handler, id=ident)
+            accelerators.append((flags, key, int(ident)))
+        self.SetAcceleratorTable(wx.AcceleratorTable(accelerators))
+        table.DeleteAllItems()
         self.FillTheList()
         box = wx.BoxSizer(wx.VERTICAL)
-        box.Add(self.listProperties, 1, wx.ALL | wx.GROW, 0)
-        horiz = wx.BoxSizer(wx.HORIZONTAL)
-        horiz.Add(self.bSave, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
-        horiz.Add(self.bClose, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
-        horiz.Add(self.cbCompressOnSave, 0, wx.ALIGN_CENTER_VERTICAL)
-        box.Add(horiz, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.ALL, 6)
+        box.Add(table, 1, wx.ALL | wx.GROW, 0)
+        buttons = wx.BoxSizer(wx.HORIZONTAL)
+        buttons.Add(self.bSave, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        buttons.Add(self.bClose, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 8)
+        buttons.Add(self.cbCompressOnSave, 0, wx.ALIGN_CENTER_VERTICAL)
+        box.Add(buttons, 0, wx.ALIGN_CENTER_HORIZONTAL | wx.ALL, 6)
         self.SetSizer(box)
-        self.listProperties.Bind(wx.EVT_RIGHT_DOWN, self.OnRightClick)
+        table.Bind(wx.EVT_RIGHT_DOWN, self.OnRightClick)
+
+    # -- view refresh
 
     def OnPropColResize(self, event):
-        """Capture a user column-drag and re-fill the stretch column."""
         event.Skip()
         wx.CallAfter(self._capture_prop_col_widths)
 
@@ -3251,69 +1463,88 @@ class NoteBookPanel(wx.Panel):
         if self.listProperties.GetColumnCount() < 4:
             return
         self.listProperties.AutoFillLastColumn()
-        mw = self.parent.parent._mw_settings
-        mw['PropColName'] = int(self.listProperties.GetColumnWidth(0))
-        mw['PropColNameValue'] = int(self.listProperties.GetColumnWidth(1))
-        mw['PropColType'] = int(self.listProperties.GetColumnWidth(2))
-        mw['PropColRep'] = int(self.listProperties.GetColumnWidth(3))
+        for col, key in enumerate(_PROP_COL_SETTINGS):
+            self.parent.parent._mw_settings[key] = int(self.listProperties.GetColumnWidth(col))
 
     def RebuildViewer(self):
         self.view = model_viewer(self.exemplar, self.virtual_dat, self.parent.parent, self.exemplar.entry.tgi)
-        return
 
     def _safe_exemplar_name(self):
         return t21_display_name(self.exemplar, self.exemplar.entry)
 
-    def _refresh_t21_rules(self):
-        """After a table edit, the T21 list, the tile index and the T21 Editor show the new rules."""
-        if not isinstance(self.descriptor, T21Desc):
-            return
+    def _refresh_t21_editor(self):
+        editor = getattr(self, 'lotEditorWin', None)
+        if editor:
+            editor.RefreshT21State()
+
+    def _refresh_t21_descriptor(self):
         self.virtual_dat.RefreshT21Descriptor(self.descriptor, self.exemplar)
-        ed = getattr(self, 'lotEditorWin', None)
-        if ed:
-            ed.RefreshT21State()
 
     def _show_name_in_tab(self):
-        # Not currentPage: the T21 Editor or a tab close can act on a tab that is not selected.
-        index = self.parent.FindPage(self)
+        index = self.parent.FindPage(self)  # this tab need not be the selected one
         if index != wx.NOT_FOUND:
             self.parent.SetPageText(index, self.descriptor.name)
 
-    def UndoInCaseModified(self):
-        instance_id = self.exemplar.entry.tgi[2]
-        tex_entry = VirtualDat.this.getEntry(2238569388, 1782082854, instance_id)
-        if tex_entry is not None:
-            tex_entry.content = tex_entry.rawContent = None
-        if self.exemplar.modified:
-            self.exemplar.Reread()
-            self.descriptor.name = self._safe_exemplar_name()
-            if isinstance(self.descriptor, T21Desc):
-                self.virtual_dat.RefreshT21Descriptor(self.descriptor, self.exemplar)
-            else:
-                self.parent.parent.tree.Recategorize(self.descriptor)
-            self._show_name_in_tab()
-            self.parent.parent.listItems.Refresh()
-            self.listProperties.DeleteAllItems()
-            self.FillTheList()
-            item = self.parent.parent.tree.GetSelection()
-            try:
-                data = self.parent.parent.tree.GetItemData(item)
-            except Exception:
-                data = None
+    def _refill(self):
+        self.listProperties.DeleteAllItems()
+        self.FillTheList()
 
-            if data:
-                if data.__class__.__name__ == 'list':
-                    self.parent.parent.FillItemsListModel(data)
-                elif data.__class__.__name__ == 'DictWrapper':
-                    self.parent.parent.FillItemsList(data)
-        return
+    def _edited(self, t21=False, recategorize=False):
+        """Show an unsaved change of the exemplar."""
+        frame = self.parent.parent
+        self._refill()
+        self.bSave.Enable(True)
+        self.descriptor.name = self._safe_exemplar_name()
+        if t21 and isinstance(self.descriptor, T21Desc):
+            self._refresh_t21_descriptor()
+            self._refresh_t21_editor()
+        self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
+        if recategorize:
+            frame.tree.Recategorize(self.descriptor)
+        frame.listItems.Refresh()
+
+    def _refresh_tree_list(self):
+        frame = self.parent.parent
+        item = frame.tree.GetSelection()
+        try:
+            data = frame.tree.GetItemData(item)
+        except Exception:
+            return
+        if data:
+            if data.__class__.__name__ == 'list':
+                frame.FillItemsListModel(data)
+            elif data.__class__.__name__ == 'DictWrapper':
+                frame.FillItemsList(data)
+
+    def _sync_views(self):
+        self._show_name_in_tab()
+        self.parent.parent.listItems.Refresh()
+        self._refill()
+        self._refresh_tree_list()
+
+    def _drop_cached_icon(self):
+        icon = self.virtual_dat.getEntry(PNG_TYPE, PIM_GROUP, self.exemplar.entry.tgi[2])
+        if icon is not None:
+            icon.content = icon.rawContent = None
+
+    def UndoInCaseModified(self):
+        self._drop_cached_icon()
+        if not self.exemplar.modified:
+            return
+        self.exemplar.Reread()
+        self.descriptor.name = self._safe_exemplar_name()
+        if isinstance(self.descriptor, T21Desc):
+            self._refresh_t21_descriptor()
+        else:
+            self.parent.parent.tree.Recategorize(self.descriptor)
+        self._sync_views()
 
     def OnClose(self):
         self.UndoInCaseModified()
         self._close_editor()
 
     def _close_editor(self):
-        # Child window: page destruction would skip its EVT_CLOSE teardown.
+        # Destroying the page would skip the EVT_CLOSE teardown of its child window.
         editor = getattr(self, 'lotEditorWin', None)
         if editor:
             editor.Close(True)
@@ -3321,7 +1552,6 @@ class NoteBookPanel(wx.Panel):
 
     def Change(self, descriptor):
         self.UndoInCaseModified()
-        # The editor edits the exemplar of the old descriptor.
         self._close_editor()
         self.listProperties.DeleteAllItems()
         self.descriptor = descriptor
@@ -3329,906 +1559,455 @@ class NoteBookPanel(wx.Panel):
         self.is_shadowed_copy = bool(getattr(descriptor, 'is_shadowed', False))
         self.FillTheList()
 
+    # -- property table
+
     def FillTheList(self):
-        # Build the rows frozen: the owner-drawn list otherwise repaints on
-        # every insert, which is visibly slow for large exemplars.
-        self.listProperties.Freeze()
+        self.listProperties.Freeze()  # the owner-drawn list would repaint on each insert
         try:
             self._fill_the_list()
         finally:
             self.listProperties.Thaw()
             self.listProperties.AutoFillLastColumn()
 
+    def _add_row(self, label, colour, cells):
+        """*cells* is {column: text}."""
+        table = self.listProperties
+        index = table.InsertItem(table.GetItemCount(), label)
+        if colour is not None:
+            table.SetItemBackgroundColour(index, colour)
+        for col, text in cells.items():
+            table.SetItem(index, col, text)
+        return index
+
+    def _add_prop_rows(self, props, colour):
+        definitions = self.virtual_dat.properties
+        rows = []
+        for prop in props:
+            try:
+                name = definitions[prop.id].Name
+                value = ConvertAPropToReadable(prop, definitions[prop.id])
+            except KeyError:
+                name, value = '0x%08X' % prop.id, prop.ToStr()
+            cells = {1: '0x%08X' % prop.id, 2: '%s' % Prop.format2String[prop.typeValue], 3: '%d' % prop.count,
+                     4: '%s' % value}
+            rows.append((prop, self._add_row(name, colour, cells)))
+        return rows
+
     def _fill_the_list(self):
         colours = property_table_colours()
-        idx = self.listProperties.InsertItem(self.listProperties.GetItemCount(), propertyPageFilename)
-        self.listProperties.SetItemBackgroundColour(idx, colours["metadata"])
-        self.listProperties.SetItem(idx, 4, '%s' % self.exemplar.entry.fileName)
-        idx = self.listProperties.InsertItem(self.listProperties.GetItemCount(), 'TGI')
-        self.listProperties.SetItemBackgroundColour(idx, colours["metadata"])
-        self.listProperties.SetItem(idx, 4, '0x%08X 0x%08X 0x%08X' % (self.exemplar.entry.tgi[0],
-                                                                            self.exemplar.entry.tgi[1],
-                                                                            self.exemplar.entry.tgi[2]))
-        idx = self.listProperties.InsertItem(self.listProperties.GetItemCount(), propertyPageParentCohort)
-        self.listProperties.SetItemBackgroundColour(idx, colours["metadata"])
-        self.listProperties.SetItem(idx, 4, '0x%08X 0x%08X 0x%08X' % (self.exemplar.parentCohort[0],
-                                                                            self.exemplar.parentCohort[1],
-                                                                            self.exemplar.parentCohort[2]))
-        for prop in self.exemplar.props:
-            try:
-                name = self.virtual_dat.properties[prop.id].Name
-                formatted = ConvertAPropToReadable(prop, self.virtual_dat.properties[prop.id])
-            except KeyError:
-                name = '0x%08X' % prop.id
-                formatted = prop.ToStr()
-
-            idx = self.listProperties.InsertItem(self.listProperties.GetItemCount(), name)
-            self.listProperties.SetItem(idx, 1, '0x%08X' % prop.id)
-            self.listProperties.SetItem(idx, 2, '%s' % Prop.format2String[prop.typeValue])
-            self.listProperties.SetItem(idx, 3, '%d' % prop.count)
-            self.listProperties.SetItem(idx, 4, '%s' % formatted)
+        exemplar, vdat = self.exemplar, self.virtual_dat
+        for label, value in ((propertyPageFilename, '%s' % exemplar.entry.fileName),
+                             ('TGI', tgi_text(exemplar.entry.tgi)),
+                             (propertyPageParentCohort, tgi_text(exemplar.parentCohort))):
+            self._add_row(label, colours["metadata"], {4: value})
+        for prop, index in self._add_prop_rows(exemplar.props, None):
             if prop.id == 138265735:
-                if prop.values != [0.0] * 256:
-                    self.listProperties.SetItemBackgroundColour(idx, colours["invalid"])
-            if prop.id == 709468037:
-                if self.virtual_dat.getEntry(0, 2527069872, prop.values[0]) is None:
-                    self.listProperties.SetItemBackgroundColour(idx, colours["invalid"])
-            if prop.id == 2317746872:
-                if self.virtual_dat.getEntry(2238569388, 1782082854, prop.values[0]) is None:
-                    self.listProperties.SetItemBackgroundColour(idx, colours["invalid"])
-            if prop.id == 3928360329:
-                if self.virtual_dat.getEntry(1697917002, 2835075954, prop.values[0]) is None:
-                    self.listProperties.SetItemBackgroundColour(idx, colours["invalid"])
+                invalid = prop.values != [0.0] * 256
+            elif prop.id in _LINKED_RESOURCES:
+                invalid = vdat.getEntry(*_LINKED_RESOURCES[prop.id], prop.values[0]) is None
+            else:
+                continue
+            if invalid:
+                self.listProperties.SetItemBackgroundColour(index, colours["invalid"])
 
-        def FamilyFill(cohort):
-            if cohort is not None:
-                idx = self.listProperties.InsertItem(self.listProperties.GetItemCount(), propertyPageFamily)
-                formatted = '0x%08X 0x%08X 0x%08X' % (cohort.tgi[0], cohort.tgi[1], cohort.tgi[2])
-                self.listProperties.SetItem(idx, 4, '%s' % formatted)
-                self.listProperties.SetItemBackgroundColour(idx, colours["family_header"])
-                for prop in cohort.exemplar.props:
-                    try:
-                        name = self.virtual_dat.properties[prop.id].Name
-                        formatted = ConvertAPropToReadable(prop, self.virtual_dat.properties[prop.id])
-                    except KeyError:
-                        name = '0x%08X' % prop.id
-                        formatted = prop.ToStr()
+        def inherited(link, label, header, value):
+            if link is None:
+                return
+            self._add_row(label, colours[header], {4: tgi_text(link.tgi)})
+            self._add_prop_rows(link.exemplar.props, colours[value])
+            inherited(link.exemplar.link, propertyPageInherited, "inherited_header", "inherited_value")
 
-                    idx = self.listProperties.InsertItem(self.listProperties.GetItemCount(), name)
-                    self.listProperties.SetItem(idx, 1, '0x%08X' % prop.id)
-                    self.listProperties.SetItem(idx, 2, '%s' % Prop.format2String[prop.typeValue])
-                    self.listProperties.SetItem(idx, 3, '%d' % prop.count)
-                    self.listProperties.SetItem(idx, 4, '%s' % formatted)
-                    self.listProperties.SetItemBackgroundColour(idx, colours["family_value"])
-
-                RecurseFill(cohort.exemplar.link)
-            return
-
-        def RecurseFill(link):
-            if link is not None:
-                idx = self.listProperties.InsertItem(self.listProperties.GetItemCount(), propertyPageInherited)
-                formatted = '0x%08X 0x%08X 0x%08X' % (link.tgi[0], link.tgi[1], link.tgi[2])
-                self.listProperties.SetItem(idx, 4, '%s' % formatted)
-                self.listProperties.SetItemBackgroundColour(idx, colours["inherited_header"])
-                for prop in link.exemplar.props:
-                    try:
-                        name = self.virtual_dat.properties[prop.id].Name
-                        formatted = ConvertAPropToReadable(prop, self.virtual_dat.properties[prop.id])
-                    except KeyError:
-                        name = '0x%08X' % prop.id
-                        formatted = prop.ToStr()
-
-                    idx = self.listProperties.InsertItem(self.listProperties.GetItemCount(), name)
-                    self.listProperties.SetItem(idx, 1, '0x%08X' % prop.id)
-                    self.listProperties.SetItem(idx, 2, '%s' % Prop.format2String[prop.typeValue])
-                    self.listProperties.SetItem(idx, 3, '%d' % prop.count)
-                    self.listProperties.SetItem(idx, 4, '%s' % formatted)
-                    self.listProperties.SetItemBackgroundColour(idx, colours["inherited_value"])
-
-                RecurseFill(link.exemplar.link)
-            return
-
-        RecurseFill(self.exemplar.link)
-        UVNK = self.exemplar.GetProp(2319542937)
-        IDK = self.exemplar.GetProp(3393284789)
-        if UVNK or IDK:
-            idx = self.listProperties.InsertItem(self.listProperties.GetItemCount(), propertyPageLTEXT)
-            self.listProperties.SetItemBackgroundColour(idx, colours["ltext_header"])
-            if UVNK:
+        inherited(exemplar.link, propertyPageInherited, "inherited_header", "inherited_value")
+        uvnk, idk = exemplar.GetProp(UVNK), exemplar.GetProp(IDK)
+        if uvnk or idk:
+            self._add_row(propertyPageLTEXT, colours["ltext_header"], {})
+            # The item data marks a language row for OnActivated.
+            for key, prop_id, marker in ((uvnk, UVNK, 0x30000000), (idk if idk != uvnk else None, IDK, 0x40000000)):
+                if not key:
+                    continue
                 try:
-                    uvnks = [self.virtual_dat.getEntry(UVNK[0], UVNK[1] + i, UVNK[2]) for i in offsetGID]
+                    texts = language_entries(vdat, key)
                 except Exception:
-                    uvnks = []
-
-                for i, uvnk in enumerate(uvnks):
-                    if uvnk:
-                        txt = read_ltext(uvnk) or ''
-                        idx = self.listProperties.InsertItem(self.listProperties.GetItemCount(),
-                                                                   self.virtual_dat.properties[2319542937].Name)
-                        self.listProperties.SetItem(idx, 4, txt)
-                        self.listProperties.SetItem(idx, 1, '0x%08X' % uvnk.tgi[1])
-                        self.listProperties.SetItem(idx, 2, namedLang[i])
-                        self.listProperties.SetItemData(idx, 805306368 + offsetGID[i])
-                        self.listProperties.SetItemBackgroundColour(idx, colours["ltext_value"])
-
-            if IDK and IDK != UVNK:
-                try:
-                    idks = [self.virtual_dat.getEntry(IDK[0], IDK[1] + i, IDK[2]) for i in offsetGID]
-                except Exception:
-                    idks = []
-
-                for i, idk in enumerate(idks):
-                    if idk:
-                        txt = read_ltext(idk) or ''
-                        idx = self.listProperties.InsertItem(self.listProperties.GetItemCount(),
-                                                                   self.virtual_dat.properties[3393284789].Name)
-                        self.listProperties.SetItem(idx, 4, txt)
-                        self.listProperties.SetItem(idx, 1, '0x%08X' % idk.tgi[1])
-                        self.listProperties.SetItem(idx, 2, namedLang[i])
-                        self.listProperties.SetItemData(idx, 1073741824 + offsetGID[i])
-                        self.listProperties.SetItemBackgroundColour(idx, colours["ltext_value"])
-
-        propFamilies = self.exemplar.GetProp(662775920)
-        if propFamilies:
-            for family in propFamilies:
-                choosenCohort = self.virtual_dat.getEntry(87304289, 1740496652, family + 268435456 & 4294967295)
-                if choosenCohort is None:
-                    potentialCohorts = self.virtual_dat.getEntries(87304289, 0, family + 268435456 & 4294967295, gMask=0)
-                else:
-                    potentialCohorts = [
-                        choosenCohort]
-                for cohort in potentialCohorts:
-                    if cohort:
-                        FamilyFill(cohort)
-                        break
-
+                    texts = []
+                for number, text in enumerate(texts):
+                    if text:
+                        index = self._add_row(vdat.properties[prop_id].Name, None, {
+                            4: read_ltext(text) or '', 1: '0x%08X' % text.tgi[1], 2: namedLang[number]})
+                        self.listProperties.SetItemData(index, marker + offsetGID[number])
+                        self.listProperties.SetItemBackgroundColour(index, colours["ltext_value"])
+        for family in exemplar.GetProp(FAMILY) or ():
+            for cohort in family_cohorts(vdat, family)[1]:
+                if cohort:
+                    inherited(cohort, propertyPageFamily, "family_header", "family_value")
+                    break
         self.RebuildViewer()
+        frame = self.parent.parent
         if self.view:
-            zoom = self.parent.parent.cbZoom.GetClientData(self.parent.parent.cbZoom.GetSelection())
-            rot = self.parent.parent.cbRotation.GetClientData(self.parent.parent.cbRotation.GetSelection())
-            state, night = self.parent.parent._resolve_state()
-            self.parent.parent._apply_night_mode(night)
-
-            self.view.draw(self.parent.parent.viewer, self.parent.parent.staticFileName, zoom, rot, state)
-            self.parent.parent.currentModel = self.view
+            _draw_model(frame, self.view)
+            frame.currentModel = self.view
         else:
-            self.parent.parent.currentModel = None
-            self.parent.parent.staticFileName.SetLabel(unknownRK)
-        return
+            frame.currentModel = None
+            frame.staticFileName.SetLabel(unknownRK)
 
     def OnEditLTEXT(self, ltext_entry):
         ltext_entry.read_file(None, True, True)
-        try:
-            txt = decode_sc4_text(ltext_entry.content[4:])
-        except UnicodeDecodeError:
-            txt = ltext_entry.content.decode('utf-8', errors='replace')
-
-        dlg = EditDialog(self, editUnicodeTitle, txt)
-        if dlg.ShowModal() == wx.ID_OK:
-            unicode_text = dlg.GetValue()
-            new_val = encode_sc4_text(unicode_text)
-            buffer = struct.pack('H', len(unicode_text))
-            buffer += struct.pack('H', 4096)
-            buffer += new_val
-            ltext_entry.content = ltext_entry.rawContent = buffer
-            ltext_entry.Maj()
-            self.InternalSave(ltext_entry.fileName)
-            dlg.Destroy()
-            return True
-        dlg.Destroy()
-        return False
+        text = _modal(EditDialog(self, editUnicodeTitle, decode_sc4_text(ltext_entry.content[4:])), 'GetValue')
+        if text is None:
+            return False
+        ltext_entry.content = ltext_entry.rawContent = struct.pack('<HH', len(text), 4096) + encode_sc4_text(text)
+        ltext_entry.Maj()
+        self.InternalSave(ltext_entry.fileName)
+        return True
 
     def MarkDirty(self):
-        """Keep the tab save action available after in-editor mutations."""
         self.exemplar.modified = True
         self.bSave.Enable(True)
 
     def OnAddToFamily(self, event):
-        title = 'Add to family'
-        value = ''
-        msg = 'Enter the family ID you want this building/prop to be part of\n\nPlease make sure you get your own family range\nTo get your own range go to \n   http://www.sc4devotion.com\n   http://www.simtropolis.com'
-        dlg = wx.TextEntryDialog(self, msg, title, value)
-        if dlg.ShowModal() == wx.ID_OK:
-            newValue = dlg.GetValue()
-            try:
-                newPropStr = CreateAPropFromString(self.virtual_dat.properties[662775920], newValue)
-                if not self.exemplar.AddTextProp(newPropStr):
-                    dlg.Destroy()
-                    return
-            except Exception:
-                dlg.Destroy()
-                raise
+        dlg = wx.TextEntryDialog(self, _FAMILY_MESSAGE, 'Add to family', '')
+        try:
+            if dlg.ShowModal() != wx.ID_OK:
+                return
+            if not self.exemplar.AddTextProp(text_line(self.virtual_dat, FAMILY, dlg.GetValue())):
+                return
+            self._edited(recategorize=True)
+        finally:
+            dlg.Destroy()
 
-            self.listProperties.DeleteAllItems()
-            self.bSave.Enable(True)
-            self.descriptor.name = self._safe_exemplar_name()
-            self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-            self.parent.parent.listItems.Refresh()
-            self.parent.parent.tree.Recategorize(self.descriptor)
-            self.FillTheList()
-        dlg.Destroy()
+    def _ask_choice(self, message, title, choices, getter='GetStringSelection'):
+        return _modal(wx.SingleChoiceDialog(self, message, title, choices, wx.CHOICEDLG_STYLE), getter)
 
     def ChangeCohort(self):
+        parent_cohort = (0, 0, 0)
         if bAdvancedUser:
-            lst = [
-                [
-                    resetParentCohortMsg, None]]
-
-            def CohortName(c):
+            def title(cohort):
                 try:
-                    return c.exemplar.GetProp(32)[0]
+                    return cohort.exemplar.GetProp(32)[0]
                 except Exception:
-                    return hex2str(c.tgi[0]) + '-' + hex2str(c.tgi[1]) + '-' + hex2str(c.tgi[2])
+                    return '-'.join(hex2str(part) for part in cohort.tgi)
 
-            lst2 = [[CohortName(c), c] for c in self.virtual_dat.cohorts]
-
-            lst2.sort(key=_cohort_choice_sort_key)
-            lst = lst + lst2
-            dlg = wx.SingleChoiceDialog(self, chooseParentCohortMsg, appTitle, [l[0] for l in lst])
-            if dlg.ShowModal() == wx.ID_OK:
-                if dlg.GetSelection() == 0:
-                    self.exemplar.parentCohort = (0, 0, 0)
-                else:
-                    self.exemplar.parentCohort = lst[dlg.GetSelection()][1].tgi
-                self.exemplar.LinkToParent()
-                self.exemplar.modified = True
-                self.bSave.Enable(True)
-                self.parent.parent.tree.Recategorize(self.descriptor)
-                self.listProperties.DeleteAllItems()
-                self.FillTheList()
-            dlg.Destroy()
-        else:
-            self.exemplar.parentCohort = (0, 0, 0)
-            self.exemplar.LinkToParent()
-            self.exemplar.modified = True
-            self.bSave.Enable(True)
-            self.parent.parent.tree.Recategorize(self.descriptor)
-            self.listProperties.DeleteAllItems()
-            self.FillTheList()
-        return
+            cohorts = sorted(((title(c), c) for c in self.virtual_dat.cohorts),
+                             key=lambda choice: (choice[0], choice[1].tgi))
+            selected = self._ask_choice(chooseParentCohortMsg, appTitle,
+                                        [resetParentCohortMsg] + [name for name, _c in cohorts],
+                                        'GetSelection')
+            if selected is None:
+                return
+            if selected:
+                parent_cohort = cohorts[selected - 1][1].tgi
+        self.exemplar.parentCohort = parent_cohort
+        self.exemplar.LinkToParent()
+        self.MarkDirty()
+        self.parent.parent.tree.Recategorize(self.descriptor)
+        self._refill()
 
     def _refresh_lot_editor_geometry(self):
-        # LotEditorWin caches lot size (px 2297284496) once in Display(); an
-        # open editor won't see later edits to that prop from this list.
-        frame = self.lotEditorWin
-        if frame is None:
+        # The open editor reads the lot size only in Display().
+        if self.lotEditorWin is None:
             return
         try:
-            frame.Display(self.exemplar, self.virtual_dat)
+            self.lotEditorWin.Display(self.exemplar, self.virtual_dat)
         except RuntimeError:
             self.lotEditorWin = None
 
     def OnActivated(self, event):
-        allowedPropEdit = [
-            32, 662775824, 2308635565, 2317746857, 2317746872, 1246398704, 1771767972, 2297284498, 3919251084,
-            2297284501, 2297284502, 662775920, 662775825, 2854081430, 0xAA1DD399]
-        listItems = event.GetEventObject()
-        idx = event.GetIndex()
-        if idx < 3:
-            if idx == 2:
+        table = event.GetEventObject()
+        index = event.GetIndex()
+        if index < 3:
+            if index == 2:
                 self.ChangeCohort()
             return
-        if idx - 3 >= len(self.exemplar.props):
-            if listItems.GetItemData(idx) & 805306368 == 805306368:
-                offset = listItems.GetItemData(idx) & 255
-                UVNK = self.exemplar.GetProp(2319542937)
-                uvnk = self.virtual_dat.getEntry(UVNK[0], UVNK[1] + offset, UVNK[2])
-                if self.OnEditLTEXT(uvnk):
-                    self.listProperties.DeleteAllItems()
-                    self.FillTheList()
-            elif listItems.GetItemData(idx) & 1073741824 == 1073741824:
-                offset = listItems.GetItemData(idx) & 255
-                IDK = self.exemplar.GetProp(3393284789)
-                idk = self.virtual_dat.getEntry(IDK[0], IDK[1] + offset, IDK[2])
-                if self.OnEditLTEXT(idk):
-                    self.listProperties.DeleteAllItems()
-                    self.FillTheList()
+        if index - 3 >= len(self.exemplar.props):
+            marker = table.GetItemData(index)
+            for flag, key_prop in ((0x30000000, UVNK), (0x40000000, IDK)):
+                if marker & flag == flag:
+                    key = self.exemplar.GetProp(key_prop)
+                    if self.OnEditLTEXT(self.virtual_dat.getEntry(key[0], key[1] + (marker & 255), key[2])):
+                        self._refill()
+                    break
             return
         title = self._safe_exemplar_name()
-        prop = self.exemplar.props[idx - 3]
-        if not bAdvancedUser:
-            if prop.id not in allowedPropEdit:
-                return
-        if prop.id == 662775825:
-            self.OnRebuildProperties(1)
+        prop = self.exemplar.props[index - 3]
+        if not bAdvancedUser and prop.id not in _PLAIN_EDITABLE:
             return
-        if prop.id == 0xE90E25A1:
-            # Transit Switch Point: route to the dedicated TSEC editor
-            # instead of the generic comma-separated hex text-entry dialog.
-            self.OnEditTransitSwitches(event)
-            return
-        if prop.id == 0xAA1DD396:
-            self.OnEditOccupantGroups(event)
-            return
-        if prop.id == 0xAA1DD399:
-            self.OnEditBuildingSubmenus(event)
-            return
-        try:
-            prop_def = self.virtual_dat.properties[prop.id]
-            name = prop_def.Name
-        except KeyError:
-            prop_def = None
-            name = '0x%08X' % prop.id
-
-        value = prop.ToStr()
-        if prop_def is not None:
+        if prop.id == FILLING_DEGREE:
+            return self.OnRebuildProperties(1)
+        special = {0xE90E25A1: self.OnEditTransitSwitches, OCCUPANT_GROUPS: self.OnEditOccupantGroups,
+                   SUBMENUS: self.OnEditBuildingSubmenus}.get(prop.id)
+        if special:
+            return special(event)
+        definition = self.virtual_dat.properties.get(prop.id)
+        name = definition.Name if definition is not None else '0x%08X' % prop.id
+        curve = structured = False
+        if definition is not None:
             from .SC4CurveEditor import edit_curve_property, is_curve_property
             from .SC4StructuredPropertyEditors import edit_structured_property, editor_kind
-            # The curve editor is a more specific view of paired-Float32 data
-            # (e.g. Population vs. Distance); let it win over the generic table.
-            if editor_kind(prop, prop_def) and not is_curve_property(prop, prop_def):
-                newValue = edit_structured_property(self, title, prop, prop_def)
-                if newValue is None:
-                    return
-                newPropStr = CreateAPropFromString(prop_def, newValue)
-                try:
-                    newProp = Prop(newPropStr, False, self.exemplar)
-                except Exception:
-                    raise
+            curve = is_curve_property(prop, definition)
+            structured = not curve and editor_kind(prop, definition)
+        if structured:
+            value = edit_structured_property(self, title, prop, definition)
+        elif curve:
+            value = edit_curve_property(self, title, name, prop.values)
+        else:
+            value = _modal(wx.TextEntryDialog(self, valuePropertyMsg % name, title, prop.ToStr()), 'GetValue')
+        if value is None:
+            return
+        changed = Prop(text_line(self.virtual_dat, prop.id, value), False, self.exemplar)
+        self.exemplar.props[index - 3] = changed
+        self.exemplar.modified = True
+        if changed.id == LOT_SIZE:
+            self._refresh_lot_editor_geometry()
+        self._edited(t21=True)
+        self._refresh_tree_list()
 
-                self.exemplar.props[idx - 3] = newProp
-                self.exemplar.modified = True
-                if newProp.id == 2297284496:
-                    self._refresh_lot_editor_geometry()
-                formatted = ConvertAPropToReadable(newProp, prop_def)
-                listItems.SetItem(idx, 0, name)
-                listItems.SetItem(idx, 1, '0x%08X' % newProp.id)
-                listItems.SetItem(idx, 2, '%s' % Prop.format2String[newProp.typeValue])
-                listItems.SetItem(idx, 3, '%d' % newProp.count)
-                listItems.SetItem(idx, 4, '%s' % formatted)
-                self.bSave.Enable(True)
-                self.descriptor.name = self._safe_exemplar_name()
-                self._refresh_t21_rules()
-                self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-                self.parent.parent.listItems.Refresh()
-                self.listProperties.DeleteAllItems()
-                self.FillTheList()
-                item = self.parent.parent.tree.GetSelection()
-                try:
-                    data = self.parent.parent.tree.GetItemData(item)
-                except Exception:
-                    data = None
-
-                if data:
-                    if data.__class__.__name__ == 'list':
-                        self.parent.parent.FillItemsListModel(data)
-                    elif data.__class__.__name__ == 'DictWrapper':
-                        self.parent.parent.FillItemsList(data)
-                return
-
-            if is_curve_property(prop, prop_def):
-                newValue = edit_curve_property(self, title, name, prop.values)
-                if newValue is None:
-                    return
-                newPropStr = CreateAPropFromString(prop_def, newValue)
-                try:
-                    newProp = Prop(newPropStr, False, self.exemplar)
-                except Exception:
-                    raise
-
-                self.exemplar.props[idx - 3] = newProp
-                self.exemplar.modified = True
-                if newProp.id == 2297284496:
-                    self._refresh_lot_editor_geometry()
-                formatted = ConvertAPropToReadable(newProp, prop_def)
-                listItems.SetItem(idx, 0, name)
-                listItems.SetItem(idx, 1, '0x%08X' % newProp.id)
-                listItems.SetItem(idx, 2, '%s' % Prop.format2String[newProp.typeValue])
-                listItems.SetItem(idx, 3, '%d' % newProp.count)
-                listItems.SetItem(idx, 4, '%s' % formatted)
-                self.bSave.Enable(True)
-                self.descriptor.name = self._safe_exemplar_name()
-                self._refresh_t21_rules()
-                self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-                self.parent.parent.listItems.Refresh()
-                self.listProperties.DeleteAllItems()
-                self.FillTheList()
-                item = self.parent.parent.tree.GetSelection()
-                try:
-                    data = self.parent.parent.tree.GetItemData(item)
-                except Exception:
-                    data = None
-
-                if data:
-                    if data.__class__.__name__ == 'list':
-                        self.parent.parent.FillItemsListModel(data)
-                    elif data.__class__.__name__ == 'DictWrapper':
-                        self.parent.parent.FillItemsList(data)
-                return
-
-        msg = valuePropertyMsg % name
-        dlg = wx.TextEntryDialog(self, msg, title, value)
-        if dlg.ShowModal() == wx.ID_OK:
-            newValue = dlg.GetValue()
-            newPropStr = CreateAPropFromString(self.virtual_dat.properties[prop.id], newValue)
-            try:
-                newProp = Prop(newPropStr, False, self.exemplar)
-            except Exception:
-                dlg.Destroy()
-                raise
-                return
-
-            self.exemplar.props[idx - 3] = newProp
-            self.exemplar.modified = True
-            if newProp.id == 2297284496:
-                self._refresh_lot_editor_geometry()
-            try:
-                name = self.virtual_dat.properties[newProp.id].Name
-                formatted = ConvertAPropToReadable(newProp, self.virtual_dat.properties[newProp.id])
-            except KeyError:
-                name = '0x%08X' % newProp.id
-                formatted = newProp.ToStr()
-
-            listItems.SetItem(idx, 0, name)
-            listItems.SetItem(idx, 1, '0x%08X' % newProp.id)
-            listItems.SetItem(idx, 2, '%s' % Prop.format2String[newProp.typeValue])
-            listItems.SetItem(idx, 3, '%d' % newProp.count)
-            listItems.SetItem(idx, 4, '%s' % formatted)
-            self.bSave.Enable(True)
-            self.descriptor.name = self._safe_exemplar_name()
-            self._refresh_t21_rules()
-            self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-            self.parent.parent.listItems.Refresh()
-            self.listProperties.DeleteAllItems()
-            self.FillTheList()
-            item = self.parent.parent.tree.GetSelection()
-            try:
-                data = self.parent.parent.tree.GetItemData(item)
-            except Exception:
-                data = None
-
-            if data:
-                if data.__class__.__name__ == 'list':
-                    self.parent.parent.FillItemsListModel(data)
-                elif data.__class__.__name__ == 'DictWrapper':
-                    self.parent.parent.FillItemsList(data)
-        dlg.Destroy()
-        return
+    # -- saving
 
     def _maxis_folder(self):
         return self.virtual_dat.maxis_folder
 
     def InternalSave(self, fileName):
         if is_protected_archive(fileName, self._maxis_folder()):
-            dlg = wx.MessageDialog(self, legacyFileErrorMsg % fileName, legacyFileErrorTitle,
-                                   wx.OK | wx.ICON_INFORMATION)
-            dlg.ShowModal()
-            dlg.Destroy()
+            _message(self, legacyFileErrorMsg % fileName, legacyFileErrorTitle)
             return False
-        # Also the entries that a later file overrides: they stay in this file.
-        entries = self.virtual_dat.LoadedEntriesOfFile(fileName)
-        nbrOfLots = 0
-        lotName = ''
-        lotID = 0
-        b2Remove = False
-        oldFileName = fileName
+        entries = self.virtual_dat.LoadedEntriesOfFile(fileName)  # also the overridden ones: they stay in the file
+        lots = []
         for entry in entries:
             entry.read_file(None, True, False)
-            if entry.tgi[0] == 1697917002 and entry.tgi[1] == 2835075954:
-                nbrOfLots += 1
-                name_prop = entry.exemplar.GetProp(32) if getattr(entry, 'exemplar', None) else None
-                lotName = name_prop[0] if (name_prop and len(name_prop) > 0) else ('0x%08X' % entry.tgi[2])
-                lotID = entry.tgi[2]
-
-        if os.path.splitext(fileName)[1] == '.SC4Lot' and nbrOfLots == 1:
-            b2Remove = True
-            oldFileName = fileName
-            fileName = os.path.join(os.path.split(fileName)[0], lotName + '_%08x.SC4Lot' % lotID)
-            if oldFileName == fileName:
-                b2Remove = False
+            if entry.tgi[0] == EXEMPLAR_TYPE and entry.tgi[1] == LOT_GROUP:
+                lots.append(entry)
+        old_name = None
+        # A file with one lot is named after that lot.
+        if os.path.splitext(fileName)[1] == '.SC4Lot' and len(lots) == 1:
+            lot = lots[0]
+            name = lot.exemplar.GetProp(32) if getattr(lot, 'exemplar', None) else None
+            renamed = os.path.join(os.path.split(fileName)[0], '%s_%08x.SC4Lot' % (
+                name[0] if name else '0x%08X' % lot.tgi[2], lot.tgi[2]))
+            if renamed != fileName:
+                old_name, fileName = fileName, renamed
             for entry in entries:
                 entry.fileName = fileName
-
-        _write_entries_atomic(fileName, entries, bRecompress=False)
-        if b2Remove:
-            os.remove(oldFileName)
+        write_entries_atomic(fileName, entries, bRecompress=False)
+        if old_name:
+            os.remove(old_name)
         return True
 
     def OnSaveTab(self, event):
-        filename = self.exemplar.entry.fileName
+        exemplar = self.exemplar
+        filename = exemplar.entry.fileName
         if is_protected_archive(filename, self._maxis_folder()):
-            msg = LEXT21ReadOnlyBaseMsg if self.exemplar.IsT21() else (legacyFileErrorMsg % filename)
-            title = LEXT21ReadOnlyBaseTitle if self.exemplar.IsT21() else legacyFileErrorTitle
-            dlg = wx.MessageDialog(self, msg, title, wx.OK | wx.ICON_INFORMATION)
-            dlg.ShowModal()
-            dlg.Destroy()
+            if exemplar.IsT21():
+                _message(self, LEXT21ReadOnlyBaseMsg, LEXT21ReadOnlyBaseTitle)
+            else:
+                _message(self, legacyFileErrorMsg % filename, legacyFileErrorTitle)
             return
-        if self.exemplar.IsT21():
-            size = self.exemplar.GetProp(PROP_PATTERN_SIZE)
+        if exemplar.IsT21():
+            size = exemplar.GetProp(PROP_PATTERN_SIZE)
             if size and int(size[0]) == 0:
                 if wx.MessageBox(LEXT21SizeZeroMsg, LEXT21SizeZeroTitle, wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
                     return
-                self.exemplar.AddTextProp(CreateAProp(self.virtual_dat.properties[PROP_PATTERN_SIZE], [4]))
-                self.listProperties.DeleteAllItems()
-                self.FillTheList()
-                ed = getattr(self, 'lotEditorWin', None)
-                if ed is not None and bool(ed):
-                    ed.RefreshT21State()
-            self.exemplar.ReindexLotConfig(False)
-        self.exemplar.entry.compressOnSave = self.cbCompressOnSave.GetValue()
-        self.exemplar.Maj()
-        if not self.InternalSave(self.exemplar.entry.fileName):
+                exemplar.AddTextProp(prop_line(self.virtual_dat, PROP_PATTERN_SIZE, [4]))
+                self._refill()
+                self._refresh_t21_editor()
+            exemplar.ReindexLotConfig(False)
+        exemplar.entry.compressOnSave = self.cbCompressOnSave.GetValue()
+        exemplar.Maj()
+        if not self.InternalSave(exemplar.entry.fileName):
             return
-        self.exemplar.modified = False
+        exemplar.modified = False
         self.bSave.Enable(False)
-        # Reflect what actually happened -- e.g. content too small to shrink
-        # via QFS stays uncompressed even if the box was ticked.
-        self.cbCompressOnSave.SetValue(bool(self.exemplar.entry.compressed))
-        IID = self.exemplar.entry.tgi[2]
-        texEntry = self.virtual_dat.getEntry(2238569388, 1782082854, IID)
-        if texEntry is not None:
-            texEntry.content = texEntry.rawContent = None
+        # Content too small for QFS stays uncompressed even when asked.
+        self.cbCompressOnSave.SetValue(bool(exemplar.entry.compressed))
+        self._drop_cached_icon()
         self.descriptor.name = self._safe_exemplar_name()
         if isinstance(self.descriptor, T21Desc):
-            self.virtual_dat.RefreshT21Descriptor(self.descriptor, self.exemplar)
-        self._show_name_in_tab()
-        self.parent.parent.listItems.Refresh()
-        self.listProperties.DeleteAllItems()
-        self.FillTheList()
-        item = self.parent.parent.tree.GetSelection()
-        try:
-            data = self.parent.parent.tree.GetItemData(item)
-        except Exception:
-            data = None
-
-        if data:
-            if data.__class__.__name__ == 'list':
-                self.parent.parent.FillItemsListModel(data)
-            elif data.__class__.__name__ == 'DictWrapper':
-                self.parent.parent.FillItemsList(data)
-        return
+            self._refresh_t21_descriptor()
+        self._sync_views()
 
     def OnCloseTab(self, event):
         self.UndoInCaseModified()
         self.parent.OnCloseTab(event)
 
+    # -- context menu
+
+    def _menu_id(self, handler):
+        ids = self.__dict__.setdefault('_menu_ids', {})
+        if handler not in ids:
+            ids[handler] = wx.NewIdRef()
+            self.Bind(wx.EVT_MENU, handler, id=ids[handler])
+        return ids[handler]
+
+    def _language_menu(self, key_prop, attr, handler):
+        """A submenu of the languages that the localized text of *key_prop* lacks, or None."""
+        ids = self.__dict__.get(attr)
+        if ids is None:
+            ids = [wx.NewIdRef() for _ in offsetGID]
+            setattr(self, attr, ids)
+            for ident in ids:
+                self.Bind(wx.EVT_MENU, handler, id=ident)
+        key = self.exemplar.GetProp(key_prop)
+        if key[0] != LTEXT_TYPE:
+            return None
+        missing = [number for number, entry in enumerate(language_entries(self.virtual_dat, key)) if entry is None]
+        if not missing:
+            return None
+        submenu = wx.Menu()
+        for number in missing:
+            submenu.Append(ids[number], namedLang[number])
+        return submenu
+
     def OnRightClick(self, event):
-        if not hasattr(self, 'popupID1'):
-            self.popupID16 = wx.NewIdRef()
-            self.popupID14 = wx.NewIdRef()
-            self.popupID15 = wx.NewIdRef()
-            self.popupID17 = wx.NewIdRef()
-            self.popupID18 = wx.NewIdRef()
-            self.popupID19 = wx.NewIdRef()
-            self.popupID20 = wx.NewIdRef()
-            self.popupID21 = wx.NewIdRef()
-            self.popupID22 = wx.NewIdRef()
-            self.popupID23 = wx.NewIdRef()
-            self.popupID24 = wx.NewIdRef()
-            self.popupID25 = wx.NewIdRef()
-            self.popupID26 = wx.NewIdRef()
-            self.popupID27 = wx.NewIdRef()
-            self.popupID28 = wx.NewIdRef()
-            self.popupID29 = wx.NewIdRef()
-            self.popupID30 = wx.NewIdRef()
-            self.popupID31 = wx.NewIdRef()
-            self.popupID32 = wx.NewIdRef()
-            self.popupID33 = wx.NewIdRef()
-            self.popupID34 = wx.NewIdRef()
-            self.popupID35 = wx.NewIdRef()
-            self.popupID36 = wx.NewIdRef()
-            self.popupID37 = wx.NewIdRef()
-            self.popupID38 = wx.NewIdRef()  # Edit Transit Switches…
-            self.popupID39 = wx.NewIdRef()  # Apply Transit Preset…
-            self.popupID40 = wx.NewIdRef()
-            self.popupID41 = wx.NewIdRef()
-            self.popupID43 = wx.NewIdRef()
-            self.popupID_t21_editor = wx.NewIdRef()
-            self.popupID_t21_props = wx.NewIdRef()
-            self.popupID_t21_copy = wx.NewIdRef()
-            self.popupID1 = wx.NewIdRef()
-            self.popupID2 = wx.NewIdRef()
-            self.popupID3 = wx.NewIdRef()
-            self.popupID4 = wx.NewIdRef()
-            self.popupID5 = wx.NewIdRef()
-            self.popupID6 = wx.NewIdRef()
-            self.popupID7 = wx.NewIdRef()
-            self.popupID8 = wx.NewIdRef()
-            self.popupID9 = wx.NewIdRef()
-            self.popupID10 = wx.NewIdRef()
-            self.popupID11 = wx.NewIdRef()
-            self.popupID12 = wx.NewIdRef()
-            self.familyMenuIDs = []
-            self.AddLangUVNK_IDs = [wx.NewIdRef() for i in offsetGID]
-            for idP in self.AddLangUVNK_IDs:
-                self.Bind(wx.EVT_MENU, self.OnAddLangUVNK, id=idP)
-
-            self.AddLangIDK_IDs = [wx.NewIdRef() for i in offsetGID]
-            for idP in self.AddLangIDK_IDs:
-                self.Bind(wx.EVT_MENU, self.OnAddLangIDK, id=idP)
-
-            self.Bind(wx.EVT_MENU, self.OnCopy, id=self.popupID1)
-            self.Bind(wx.EVT_MENU, self.OnPaste, id=self.popupID2)
-            self.Bind(wx.EVT_MENU, self.OnDelete, id=self.popupID3)
-            self.Bind(wx.EVT_MENU, self.OnAddProperty, id=self.popupID4)
-            self.Bind(wx.EVT_MENU, self.OnAddItemName, id=self.popupID5)
-            self.Bind(wx.EVT_MENU, self.OnConvertToUVNK, id=self.popupID6)
-            self.Bind(wx.EVT_MENU, self.OnAddDescription, id=self.popupID8)
-            self.Bind(wx.EVT_MENU, self.OnConvertToIDK, id=self.popupID9)
-            self.Bind(wx.EVT_MENU, self.OnRebuildProperties, id=self.popupID14)
-            self.Bind(wx.EVT_MENU, self.OnRebuildOccupantSize, id=self.popupID16)
-            self.Bind(wx.EVT_MENU, self.OnOpenLotWithBuilding, id=self.popupID17)
-            self.Bind(wx.EVT_MENU, self.OnBuildingsFromLot, id=self.popupID18)
-            self.Bind(wx.EVT_MENU, self.OnLotInfoDebug, id=self.popupID19)
-            self.Bind(wx.EVT_MENU, self.OnAddToFamily, id=self.popupID25)
-            self.Bind(wx.EVT_MENU, self.OnConvertToRKT0, id=self.popupID20)
-            self.Bind(wx.EVT_MENU, self.OnConvertToRKT1, id=self.popupID21)
-            self.Bind(wx.EVT_MENU, self.OnConvertToRKT4, id=self.popupID24)
-            self.Bind(wx.EVT_MENU, self.OnConvertReward, id=self.popupID26)
-            self.Bind(wx.EVT_MENU, self.OnDependenciesListing, id=self.popupID27)
-            self.Bind(wx.EVT_MENU, self.OnCreateLot, id=self.popupID28)
-            self.Bind(wx.EVT_MENU, self.OnCreatePlopLot, id=self.popupID29)
-            self.Bind(wx.EVT_MENU, self.OnPlop2Grow, id=self.popupID30)
-            self.Bind(wx.EVT_MENU, self.OnRecomputeStage, id=self.popupID31)
-            self.Bind(wx.EVT_MENU, self.OnRemoveUVNK, id=self.popupID32)
-            self.Bind(wx.EVT_MENU, self.OnRemoveUVNKTrans, id=self.popupID33)
-            self.Bind(wx.EVT_MENU, self.OnTileset, id=self.popupID34)
-            self.Bind(wx.EVT_MENU, self.OnCamStage, id=self.popupID37)
-            self.Bind(wx.EVT_MENU, self.OnChangeIcon, id=self.popupID35)
-            self.Bind(wx.EVT_MENU, self.OnOpenLotWithProp, id=self.popupID36)
-            self.Bind(wx.EVT_MENU, self.OnEditTransitSwitches, id=self.popupID38)
-            self.Bind(wx.EVT_MENU, self.OnApplyTransitPreset, id=self.popupID39)
-            self.Bind(wx.EVT_MENU, self.OnEditBuildingSubmenus, id=self.popupID40)
-            self.Bind(wx.EVT_MENU, self.OnPatchIntoSubmenu, id=self.popupID43)
-            self.Bind(wx.EVT_MENU, self.OnConvertLotBuilding, id=self.popupID41)
-            self.Bind(wx.EVT_MENU, self.OnOpenT21Editor, id=self.popupID_t21_editor)
-            self.Bind(wx.EVT_MENU, self.OnEditT21Properties, id=self.popupID_t21_props)
-            self.Bind(wx.EVT_MENU, self.OnCopyT21, id=self.popupID_t21_copy)
+        exemplar, vdat = self.exemplar, self.virtual_dat
+        prop = exemplar.GetProp
+        kind = prop(16)[0]
         menu = wx.Menu()
-        if self.exemplar.GetProp(16)[0] == 16:
+        separated = True
+
+        def add(label, handler, submenu=None):
+            nonlocal separated
+            if not separated:
+                menu.AppendSeparator()
+                separated = True
+            ident = wx.ID_ANY if handler is None else self._menu_id(handler)
+            if submenu is None:
+                menu.Append(ident, label)
+            else:
+                menu.Append(ident, label, submenu)
+
+        def in_category(ident):
+            return IsFromCategory(vdat.categories[ident], exemplar)
+
+        if kind == 16:
             menu.Append(self.selectLotObjectsID, popupPropertyMenuSelectLotObjects)
             menu.AppendSeparator()
+        if bAdvancedUser or self.SelectedPropForNonAdvanced():
+            add(popupPropertyMenuItem1, self.OnCopy)
+        if bAdvancedUser or len(self.parent.clipboard) > 0:
+            add(popupPropertyMenuItem2, self.OnPaste)
+        if bAdvancedUser or self.SelectedPropForNonAdvanced():
+            add(popupPropertyMenuItem3, self.OnDelete)
         if bAdvancedUser:
-            menu.Append(self.popupID1, popupPropertyMenuItem1)
-            menu.Append(self.popupID2, popupPropertyMenuItem2)
-            menu.Append(self.popupID3, popupPropertyMenuItem3)
-            menu.Append(self.popupID4, popupPropertyMenuItem4)
-        else:
-            if self.SelectedPropForNonAdvanced():
-                menu.Append(self.popupID1, popupPropertyMenuItem1)
-            if len(self.parent.clipboard) > 0:
-                menu.Append(self.popupID2, popupPropertyMenuItem2)
-            if self.SelectedPropForNonAdvanced():
-                menu.Append(self.popupID3, popupPropertyMenuItem3)
-        bSep = False
-        if IsFromCategory(self.virtual_dat.categories[2895100787], self.exemplar) and self.exemplar.GetProp(
-                2319542937) is None:
-            if not bSep:
-                bSep = True
-                menu.AppendSeparator()
-            menu.Append(self.popupID6, popupPropertyMenuItem6)
-        if IsFromCategory(self.virtual_dat.categories[210746660], self.exemplar) and self.exemplar.GetProp(
-                2319542937) is None:
-            if not bSep:
-                bSep = True
-                menu.AppendSeparator()
-            menu.Append(self.popupID6, popupPropertyMenuItem6)
-        if self.exemplar.GetProp(16)[0] == 30:
-            bUVNK = True
-            if self.exemplar.GetProp(2319542937) is None:
-                bUVNK = False
-            if self.exemplar.GetProp(2319542937) == [0, 0, 0]:
-                bUVNK = False
-            if self.exemplar.GetProp(2308635565) is None and not bUVNK:
-                if not bSep:
-                    bSep = True
-                    menu.AppendSeparator()
-                menu.Append(self.popupID5, popupPropertyMenuItem5)
-            if not bUVNK:
-                if not bSep:
-                    bSep = True
-                    menu.AppendSeparator()
-                menu.Append(self.popupID6, popupPropertyMenuItem6)
-        if self.exemplar.GetProp(2319542937) is not None:
-            UVNK = self.exemplar.GetProp(2319542937)
-            if UVNK[0] == 539399691:
-                uvnks = [self.virtual_dat.getEntry(UVNK[0], UVNK[1] + i, UVNK[2]) for i in offsetGID]
-                submenu = wx.Menu()
-                bAddSub = False
-                for i, uvnk in enumerate(uvnks):
-                    if uvnk is None:
-                        submenu.Append(self.AddLangUVNK_IDs[i], namedLang[i])
-                        bAddSub = True
-
-                if bAddSub:
-                    if not bSep:
-                        bSep = True
-                        menu.AppendSeparator()
-                    menu.Append(self.popupID7, popupPropertyMenuItem7, submenu)
-        if IsFromCategory(self.virtual_dat.categories[3431971885], self.exemplar) and self.exemplar.GetProp(
-                3928360329) and self.exemplar.GetProp(3928360329)[0] != 0:
-            if self.exemplar.GetProp(2308635565) is None and self.exemplar.GetProp(2319542937) is None:
-                if not bSep:
-                    bSep = True
-                    menu.AppendSeparator()
-                menu.Append(self.popupID5, popupPropertyMenuItem5)
-            if self.exemplar.GetProp(2308635565) is not None and self.exemplar.GetProp(2319542937) is None:
-                if not bSep:
-                    bSep = True
-                    menu.AppendSeparator()
-                menu.Append(self.popupID6, popupPropertyMenuItem6)
-            if self.exemplar.GetProp(2317746857) is None and self.exemplar.GetProp(3393284789) is None:
-                if not bSep:
-                    bSep = True
-                    menu.AppendSeparator()
-                menu.Append(self.popupID8, popupPropertyMenuItem8)
-            if self.exemplar.GetProp(2317746857) is not None and self.exemplar.GetProp(3393284789) is None:
-                if not bSep:
-                    bSep = True
-                    menu.AppendSeparator()
-                menu.Append(self.popupID9, popupPropertyMenuItem9)
-            if self.exemplar.GetProp(3393284789) is not None:
-                IDK = self.exemplar.GetProp(3393284789)
-                if IDK[0] == 539399691:
-                    idks = [self.virtual_dat.getEntry(IDK[0], IDK[1] + i, IDK[2]) for i in offsetGID]
-                    submenu = wx.Menu()
-                    bAddSub = False
-                    for i, idk in enumerate(idks):
-                        if idk is None:
-                            submenu.Append(self.AddLangIDK_IDs[i], namedLang[i])
-                            bAddSub = True
-
-                    if bAddSub:
-                        if not bSep:
-                            bSep = True
-                            menu.AppendSeparator()
-                        menu.Append(self.popupID10, popupPropertyMenuItem10, submenu)
-        if bAdvancedUser:
-            if IsFromCategory(self.virtual_dat.categories[3431971885], self.exemplar):
-                if not bSep:
-                    bSep = True
-                    menu.AppendSeparator()
-                menu.Append(self.popupID26, popupPropertyMenuItem26)
+            add(popupPropertyMenuItem4, self.OnAddProperty)
+        separated = False
+        for category in (2895100787, 210746660):
+            if in_category(category) and prop(UVNK) is None:
+                add(popupPropertyMenuItem6, self.OnConvertToUVNK)
+        if kind == 30:
+            localized = not (prop(UVNK) is None or prop(UVNK) == [0, 0, 0])
+            if prop(ITEM_NAME) is None and not localized:
+                add(popupPropertyMenuItem5, self.OnAddItemName)
+            if not localized:
+                add(popupPropertyMenuItem6, self.OnConvertToUVNK)
+        if prop(UVNK) is not None:
+            submenu = self._language_menu(UVNK, 'AddLangUVNK_IDs', self.OnAddLangUVNK)
+            if submenu:
+                add(popupPropertyMenuItem7, None, submenu)
+        if in_category(3431971885) and prop(LOT_RESOURCE_KEY) and prop(LOT_RESOURCE_KEY)[0] != 0:
+            if prop(UVNK) is None:
+                if prop(ITEM_NAME) is None:
+                    add(popupPropertyMenuItem5, self.OnAddItemName)
+                else:
+                    add(popupPropertyMenuItem6, self.OnConvertToUVNK)
+            if prop(IDK) is None:
+                if prop(ITEM_DESCRIPTION) is None:
+                    add(popupPropertyMenuItem8, self.OnAddDescription)
+                else:
+                    add(popupPropertyMenuItem9, self.OnConvertToIDK)
             else:
-                bSep = False
-                propFamilies = self.exemplar.GetProp(662775920)
-                if propFamilies:
-                    if not bSep:
-                        bSep = True
-                        menu.AppendSeparator()
+                submenu = self._language_menu(IDK, 'AddLangIDK_IDs', self.OnAddLangIDK)
+                if submenu:
+                    add(popupPropertyMenuItem10, None, submenu)
+        if bAdvancedUser:
+            if in_category(3431971885):
+                add(popupPropertyMenuItem26, self.OnConvertReward)
+            else:
+                separated = False
+                families = prop(FAMILY)
+                if families:
                     submenu = wx.Menu()
-                    self.familyMenuIDs = [wx.NewIdRef() for _ in propFamilies]
-                    for i, family in enumerate(propFamilies):
-                        submenu.Append(self.familyMenuIDs[i], '0x%08X' % family)
-                        self.Bind(wx.EVT_MENU, self.OnOpenFamily, id=self.familyMenuIDs[i])
-
-                    menu.Append(self.popupID12, popupPropertyMenuItem12, submenu)
-                if self.exemplar.GetProp(16)[0] == 2 or self.exemplar.GetProp(16)[0] == 30:
-                    if self.exemplar.GetProp(662775920) is None:
-                        if not bSep:
-                            bSep = True
-                            menu.AppendSeparator()
-                        menu.Append(self.popupID25, popupPropertyMenuItem25)
-        if self.exemplar.GetProp(16)[0] == 30:
-            if not bSep:
-                bSep = True
-                menu.AppendSeparator()
-            menu.Append(self.popupID36, popupPropertyMenuItem36)
-        if self.exemplar.GetProp(16)[0] == 2:
-            if not bSep:
-                bSep = True
-                menu.AppendSeparator()
-            menu.Append(self.popupID17, popupPropertyMenuItem17)
-            # These two actions are specifically about the open building. The
-            # plugin-wide creation, batch patch, and tree tools live in the
-            # main Submenus menu instead.
-            menu.Append(self.popupID40, LEXBuildingSubmenuMenuItem)
-            menu.Append(self.popupID43, LEXSubmenuPatchMenuItem)
-            if self.virtual_dat.HasLotForBuilding(self.exemplar):
-                menu.Append(self.popupID41, popupPropertyMenuItem41)
-            if _can_create_growable_lot(
-                    lambda category_id: IsFromCategory(self.virtual_dat.categories[category_id], self.exemplar),
-                    self.exemplar.entry.tgi[0]):
-                menu.Append(self.popupID28, popupPropertyMenuItem28)
-            if IsFromCategory(self.virtual_dat.categories[3431971885], self.exemplar) and self.exemplar.entry.tgi[
-                0] == 1697917002:
-                menu.Append(self.popupID29, popupPropertyMenuItem29)
-        if IsFromCategory(self.virtual_dat.categories[2895100787], self.exemplar):
-            if not IsFromCategoryDesc(self.virtual_dat.categories[749358634], self.descriptor):
-                if not IsFromCategoryDesc(self.virtual_dat.categories[2358230027], self.descriptor):
-                    if not bSep:
-                        bSep = True
-                        menu.AppendSeparator()
-                    menu.Append(self.popupID34, popupPropertyMenuItem34)
-                if not bSep:
-                    bSep = True
-                    menu.AppendSeparator()
-                menu.Append(self.popupID37, 'CAM Stage')
-        bSep = False
-        if self.exemplar.GetProp(662775824) is not None:
-            if not bSep:
-                bSep = True
-                menu.AppendSeparator()
-            menu.Append(self.popupID16, popupPropertyMenuItem16)
-        bCategorized, includedCats = GetCategories(self.virtual_dat.rootCategory, self.descriptor)
-        if bCategorized and len(includedCats) > 0:
-            if not bSep:
-                bSep = True
-                menu.AppendSeparator()
-            menu.Append(self.popupID14, popupPropertyMenuItem14 % includedCats[0][0])
-        bSep = False
-        if self.exemplar.GetProp(16)[0] != 16 and not self.exemplar.IsT21():
-            if self.exemplar.GetProp(662775840) is None and self.exemplar.GetProp(662775843) is None:
-                if not bSep:
-                    bSep = True
-                    menu.AppendSeparator()
-                menu.Append(self.popupID20, popupPropertyMenuItem20)
-            if self.exemplar.GetProp(662775841) is None and self.exemplar.GetProp(662775843) is None:
-                if not bSep:
-                    bSep = True
-                    menu.AppendSeparator()
-                menu.Append(self.popupID21, popupPropertyMenuItem21)
-            if self.exemplar.GetProp(662775844) is None and self.exemplar.GetProp(662775843) is None:
-                if not bSep:
-                    bSep = True
-                    menu.AppendSeparator()
-                menu.Append(self.popupID24, popupPropertyMenuItem24)
-        bSep = False
-        if self.exemplar.GetProp(16)[0] == 16:
-            if not bSep:
-                bSep = True
-                menu.AppendSeparator()
-            menu.Append(self.popupID18, popupPropertyMenuItem18)
-            menu.Append(self.popupID19, popupPropertyMenuItem19)
-            menu.Append(self.popupID27, popupPropertyMenuItem27)
-            bSep = False
-            if len(_lot_building_rows(self.exemplar)) == 1:
-                bSep = True
-                menu.AppendSeparator()
-                menu.Append(self.popupID41, popupPropertyMenuItem41)
-            desc = self.virtual_dat.FindBuildingFromLot(self.exemplar)
-            if desc:
-                if desc.exemplar.entry.tgi[0] == 1697917002:
-                    if desc in self.virtual_dat.categories[3431971885].descriptors:
-                        if not bSep:
-                            bSep = True
-                            menu.AppendSeparator()
-                        menu.Append(self.popupID30, popupPropertyMenuItem30)
-                        menu.Append(self.popupID35, popupPropertyMenuItem35)
-                    if desc in self.virtual_dat.categories[3540939231].descriptors:
-                        if not bSep:
-                            bSep = True
-                            menu.AppendSeparator()
-                        menu.Append(self.popupID30, popupPropertyMenuItem30)
-                    if desc in self.virtual_dat.categories[2895100787].descriptors:
-                        if not bSep:
-                            bSep = True
-                            menu.AppendSeparator()
-                        menu.Append(self.popupID31, popupPropertyMenuItem31)
-        # Transit Switch editor / Preset wizard: building exemplars only,
-        # and only when Occupant Size is present (Volume is needed for any
-        # eval-driven preset formula).
-        if (self.exemplar.GetProp(16)[0] == 2
-                and self.exemplar.GetProp(662775824) is not None):
-            from . import SC4TransitPresets as _tp
-            if _tp.has_transit_presets(self.virtual_dat):
-                menu.AppendSeparator()
-                menu.Append(self.popupID39, LEXTransitPresetMenuItem)
-        if self.exemplar.IsT21():
-            menu.AppendSeparator()
-            menu.Append(self.popupID_t21_editor, LEXT21VisualEditorMenuItem)
-            menu.Append(self.popupID_t21_props, LEXT21PropertiesMenuItem)
-            menu.Append(self.popupID_t21_copy, LEXT21CopyMenuItem)
+                    self.familyMenuIDs = [wx.NewIdRef() for _ in families]
+                    for ident, family in zip(self.familyMenuIDs, families):
+                        submenu.Append(ident, '0x%08X' % family)
+                        self.Bind(wx.EVT_MENU, self.OnOpenFamily, id=ident)
+                    add(popupPropertyMenuItem12, None, submenu)
+                if kind in (2, 30) and families is None:
+                    add(popupPropertyMenuItem25, self.OnAddToFamily)
+        if kind == 30:
+            add(popupPropertyMenuItem36, self.OnOpenLotWithProp)
+        if kind == 2:
+            add(popupPropertyMenuItem17, self.OnOpenLotWithBuilding)
+            add(LEXBuildingSubmenuMenuItem, self.OnEditBuildingSubmenus)
+            add(LEXSubmenuPatchMenuItem, self.OnPatchIntoSubmenu)
+            if vdat.HasLotForBuilding(exemplar):
+                add(popupPropertyMenuItem41, self.OnConvertLotBuilding)
+            if can_create_growable_lot(in_category, exemplar.entry.tgi[0]):
+                add(popupPropertyMenuItem28, self.OnCreateLot)
+            if in_category(3431971885) and exemplar.entry.tgi[0] == EXEMPLAR_TYPE:
+                add(popupPropertyMenuItem29, self.OnCreatePlopLot)
+        if in_category(2895100787) and not IsFromCategoryDesc(vdat.categories[749358634], self.descriptor):
+            if not IsFromCategoryDesc(vdat.categories[2358230027], self.descriptor):
+                add(popupPropertyMenuItem34, self.OnTileset)
+            add('CAM Stage', self.OnCamStage)
+        separated = False
+        if prop(OCCUPANT_SIZE) is not None:
+            add(popupPropertyMenuItem16, self.OnRebuildOccupantSize)
+        categorized, included = GetCategories(vdat.rootCategory, self.descriptor)
+        if categorized and included:
+            add(popupPropertyMenuItem14 % included[0][0], self.OnRebuildProperties)
+        separated = False
+        if kind != 16 and not exemplar.IsT21():
+            for label, handler, own in ((popupPropertyMenuItem20, self.OnConvertToRKT0, RKT0),
+                                        (popupPropertyMenuItem21, self.OnConvertToRKT1, RKT1),
+                                        (popupPropertyMenuItem24, self.OnConvertToRKT4, RKT4)):
+                if prop(own) is None and prop(662775843) is None:
+                    add(label, handler)
+        separated = False
+        if kind == 16:
+            add(popupPropertyMenuItem18, self.OnBuildingsFromLot)
+            add(popupPropertyMenuItem19, self.OnLotInfoDebug)
+            add(popupPropertyMenuItem27, self.OnDependenciesListing)
+            separated = False
+            if len(lot_building_rows(exemplar)) == 1:
+                add(popupPropertyMenuItem41, self.OnConvertLotBuilding)
+            desc = vdat.FindBuildingFromLot(exemplar)
+            if desc and desc.exemplar.entry.tgi[0] == EXEMPLAR_TYPE:
+                if desc in vdat.categories[3431971885].descriptors:
+                    add(popupPropertyMenuItem30, self.OnPlop2Grow)
+                    add(popupPropertyMenuItem35, self.OnChangeIcon)
+                if desc in vdat.categories[3540939231].descriptors:
+                    add(popupPropertyMenuItem30, self.OnPlop2Grow)
+                if desc in vdat.categories[2895100787].descriptors:
+                    add(popupPropertyMenuItem31, self.OnRecomputeStage)
+        if kind == 2 and prop(OCCUPANT_SIZE) is not None:
+            from .SC4TransitPresets import has_transit_presets
+            if has_transit_presets(vdat):
+                separated = False
+                add(LEXTransitPresetMenuItem, self.OnApplyTransitPreset)
+        if exemplar.IsT21():
+            separated = False
+            add(LEXT21VisualEditorMenuItem, self.OnOpenT21Editor)
+            add(LEXT21PropertiesMenuItem, self.OnEditT21Properties)
+            add(LEXT21CopyMenuItem, self.OnCopyT21)
         self.PopupMenu(menu)
         menu.Destroy()
-        return
+
+    # -- selection and clipboard
 
     def OnSelectLotObjectsExceptBuilding(self, event):
-        """Select every lot-config object row except the type-0 building."""
         if self.exemplar.GetProp(16)[0] != 16:
             return
-        rows = _non_building_lot_object_rows(self.exemplar.props)
-        self.listProperties.Freeze()
+        rows = non_building_lot_object_rows(self.exemplar.props)
+        table = self.listProperties
+        table.Freeze()
         try:
-            for row in range(self.listProperties.GetItemCount()):
-                self.listProperties.Select(row, False)
+            for row in range(table.GetItemCount()):
+                table.Select(row, False)
             for row in rows:
-                self.listProperties.Select(row)
+                table.Select(row)
             if rows:
-                self.listProperties.Focus(rows[0])
+                table.Focus(rows[0])
         finally:
-            self.listProperties.Thaw()
-        self.listProperties.SetFocus()
+            table.Thaw()
+        table.SetFocus()
 
     def OnShortcutCopyProperties(self, event):
         if bAdvancedUser or self.SelectedPropForNonAdvanced():
@@ -4246,289 +2025,216 @@ class NoteBookPanel(wx.Panel):
         if bAdvancedUser:
             self.OnAddProperty(event)
 
-    def OnEditTransitSwitches(self, event):
-        from . import SC4TransitPresets as _tp
-        from . import SC4TransitSwitchTools as _tsw
-        switch_prop = self.exemplar.GetProp(_tsw.PROP_TRANSIT_SWITCH_POINT) or []
-        cost_prop = self.exemplar.GetProp(_tsw.PROP_TRANSIT_SWITCH_ENTRY_COST)
-        cap_prop = self.exemplar.GetProp(_tsw.PROP_TRANSIT_SWITCH_TRAFFIC_CAPACITY)
-        cost_val = cost_prop[0] if cost_prop else None
-        cap_val = cap_prop[0] if cap_prop else None
+    def _selected_rows(self):
+        index = self.listProperties.GetFirstSelected()
+        while index != -1:
+            yield index
+            index = self.listProperties.GetNextSelected(index)
 
-        dlg = wx.Dialog(self, -1, LEXTransitSwitchEditorTitle,
-                        style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+    def _selected_props(self):
+        return [self.exemplar.props[row - 3] for row in self._selected_rows() if 0 <= row - 3 < len(self.exemplar.props)]
+
+    def SelectedPropForNonAdvanced(self):
+        """Only lot objects other than the building may be edited without advanced mode."""
+        rows = list(self._selected_rows())
+        for row in rows:
+            if 0 <= row - 3 < len(self.exemplar.props):
+                prop = self.exemplar.props[row - 3]
+                if not ROW_FIRST <= prop.id <= ROW_LAST or prop.values[0] == 0:
+                    return False
+        return bool(rows)
+
+    def OnCopy(self, event):
+        self.parent.clipboard = [prop.TextRep() for prop in self._selected_props()]
+
+    def OnPaste(self, event):
+        objects = []
+        for line in self.parent.clipboard:
+            if ROW_FIRST <= int(line[2:10], 16) <= ROW_LAST:
+                objects.append(line)
+            else:
+                self.exemplar.AddTextProp(line)
+        if objects:
+            free = next((i for i in range(ROW_FIRST, ROW_LAST + 1) if self.exemplar.GetProp(i) is None), ROW_FIRST)
+            for number, line in enumerate(objects, free):
+                self.exemplar.AddTextProp(hex2str(number) + line[10:])
+            self.exemplar.ReindexLotConfig(True)
+        if self.parent.clipboard != []:
+            self._edited(t21=True, recategorize=True)
+
+    def OnDelete(self, event):
+        ids = [prop.id for prop in self._selected_props()]
+        for prop_id in ids:
+            self.exemplar.RemoveProp(prop_id)
+        if any(ROW_FIRST <= prop_id <= ROW_LAST for prop_id in ids):
+            self.exemplar.ReindexLotConfig()
+        if ids:
+            self._edited(t21=True, recategorize=True)
+
+    def OnAddProperty(self, event):
+        definitions = self.virtual_dat.properties
+        chosen = self._ask_choice(addPropertyMsg, addPropertyTitle,
+                                  sorted((d.Name for d in definitions.values()), key=str.lower))
+        if chosen is None:
+            return
+        prop_id = next((key for key, d in definitions.items() if d.Name == chosen), None)
+        if not prop_id:
+            return
+        value = _modal(wx.TextEntryDialog(self, valuePropertyMsg % chosen, addPropertyTitle, ''), 'GetValue')
+        if value is not None and self.exemplar.AddTextProp(text_line(self.virtual_dat, prop_id, value)):
+            self._edited(t21=True, recategorize=True)
+
+    # -- special property editors
+
+    def OnEditTransitSwitches(self, event):
+        from . import SC4TransitPresets as presets
+        from . import SC4TransitSwitchTools as switches
+
+        def current():
+            cost = self.exemplar.GetProp(switches.PROP_TRANSIT_SWITCH_ENTRY_COST)
+            capacity = self.exemplar.GetProp(switches.PROP_TRANSIT_SWITCH_TRAFFIC_CAPACITY)
+            return (self.exemplar.GetProp(switches.PROP_TRANSIT_SWITCH_POINT) or [],
+                    cost[0] if cost else None, capacity[0] if capacity else None)
+
+        dlg = wx.Dialog(self, -1, LEXTransitSwitchEditorTitle, style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         sizer = wx.BoxSizer(wx.VERTICAL)
 
-        def _open_preset_wizard():
-            wiz = _tp.PresetWizardDialog(
-                dlg, self.virtual_dat, self.exemplar, self.parent.parent.GID)
+        def open_wizard():
+            wizard = presets.PresetWizardDialog(dlg, self.virtual_dat, self.exemplar, self.parent.parent.GID)
             try:
-                if wiz.ShowModal() == wx.ID_OK and wiz.GetAppliedCount() > 0:
-                    # Repopulate the panel from the freshly-written props so
-                    # the user sees what the preset emitted; they can still
-                    # tweak rows before closing the outer dialog.
-                    new_switch = self.exemplar.GetProp(_tsw.PROP_TRANSIT_SWITCH_POINT) or []
-                    new_cost_prop = self.exemplar.GetProp(_tsw.PROP_TRANSIT_SWITCH_ENTRY_COST)
-                    new_cap_prop = self.exemplar.GetProp(_tsw.PROP_TRANSIT_SWITCH_TRAFFIC_CAPACITY)
-                    panel.set_state(
-                        new_switch,
-                        new_cost_prop[0] if new_cost_prop else None,
-                        new_cap_prop[0] if new_cap_prop else None,
-                    )
+                if wizard.ShowModal() == wx.ID_OK and wizard.GetAppliedCount() > 0:
+                    panel.set_state(*current())  # the preset wrote the properties: show them
                     self.bSave.Enable(True)
             finally:
-                wiz.Destroy()
+                wizard.Destroy()
 
-        panel = _tsw.TSECTablePanel(dlg, on_apply_preset=_open_preset_wizard)
-        panel.set_state(switch_prop, cost_val, cap_val)
+        panel = switches.TSECTablePanel(dlg, on_apply_preset=open_wizard)
+        panel.set_state(*current())
         sizer.Add(panel, 1, wx.EXPAND | wx.ALL, 6)
-
-        btns = wx.StdDialogButtonSizer()
-        ok_btn = dialog_button(dlg, wx.ID_OK)
-        ok_btn.SetDefault()
-        cancel_btn = dialog_button(dlg, wx.ID_CANCEL)
-        btns.AddButton(ok_btn)
-        btns.AddButton(cancel_btn)
-        btns.Realize()
-        sizer.Add(btns, 0, wx.EXPAND | wx.ALL, 6)
+        buttons = wx.StdDialogButtonSizer()
+        ok = dialog_button(dlg, wx.ID_OK)
+        ok.SetDefault()
+        buttons.AddButton(ok)
+        buttons.AddButton(dialog_button(dlg, wx.ID_CANCEL))
+        buttons.Realize()
+        sizer.Add(buttons, 0, wx.EXPAND | wx.ALL, 6)
         dlg.SetSizerAndFit(sizer)
-
-        def _on_ok(_evt):
-            if panel.validate():
-                dlg.EndModal(wx.ID_OK)
-
-        ok_btn.Bind(wx.EVT_BUTTON, _on_ok)
-
+        ok.Bind(wx.EVT_BUTTON, lambda _event: panel.validate() and dlg.EndModal(wx.ID_OK))
         try:
             if dlg.ShowModal() == wx.ID_OK:
-                rows, cost, capacity = panel.get_state()
-                self._write_transit_switch_props(rows, cost, capacity)
-                self.listProperties.DeleteAllItems()
-                self.FillTheList()
-                self.bSave.Enable(True)
-        finally:
-            dlg.Destroy()
-
-    def OnApplyTransitPreset(self, event):
-        from . import SC4TransitPresets as _tp
-        dlg = _tp.PresetWizardDialog(
-            self, self.virtual_dat, self.exemplar, self.parent.parent.GID)
-        try:
-            if dlg.ShowModal() == wx.ID_OK and dlg.GetAppliedCount() > 0:
-                self.listProperties.DeleteAllItems()
-                self.FillTheList()
+                self._write_transit_switch_props(*panel.get_state())
+                self._refill()
                 self.bSave.Enable(True)
         finally:
             dlg.Destroy()
 
     def _write_transit_switch_props(self, rows, cost, capacity):
-        """Commit the TSEC editor's three properties back to the exemplar.
+        """An empty table or a blank number removes its property."""
+        from . import SC4TransitSwitchTools as switches
 
-        Empty TSEC rows remove the property entirely (so a building can be
-        de-transit-enabled by clearing every row). Float fields with a blank
-        value are likewise removed; otherwise written as Float32.
-        """
-        from . import SC4TransitSwitchTools as _tsw
-        encoded = _tsw.encode_switch_array(rows)
-        if encoded:
-            values = ','.join('0x%02x' % b for b in encoded)
-            line = CreateAPropFromString(
-                self.virtual_dat.properties[_tsw.PROP_TRANSIT_SWITCH_POINT], values)
-            self.exemplar.AddTextProp(line)
-        else:
-            self.exemplar.RemoveProp(_tsw.PROP_TRANSIT_SWITCH_POINT)
+        encoded = switches.encode_switch_array(rows)
         for prop_id, value in (
-            (_tsw.PROP_TRANSIT_SWITCH_ENTRY_COST, cost),
-            (_tsw.PROP_TRANSIT_SWITCH_TRAFFIC_CAPACITY, capacity),
-        ):
+                (switches.PROP_TRANSIT_SWITCH_POINT, ','.join('0x%02x' % b for b in encoded) if encoded else None),
+                (switches.PROP_TRANSIT_SWITCH_ENTRY_COST, None if cost is None else str(float(cost))),
+                (switches.PROP_TRANSIT_SWITCH_TRAFFIC_CAPACITY, None if capacity is None else str(float(capacity)))):
             if value is None:
                 self.exemplar.RemoveProp(prop_id)
             else:
-                line = CreateAPropFromString(
-                    self.virtual_dat.properties[prop_id], str(float(value)))
-                self.exemplar.AddTextProp(line)
+                self.exemplar.AddTextProp(text_line(self.virtual_dat, prop_id, value))
         self.exemplar.modified = True
 
-    def OnChangeIcon(self, event):
-        IID = self.exemplar.entry.tgi[2]
-        texEntry = VirtualDat.this.getEntry(2238569388, 1782082854, IID)
-        img = None
-        if texEntry is not None:
-            try:
-                if texEntry.content is None:
-                    texEntry.read_file(None, True, True)
-            except Exception:
-                texEntry.read_file(None, True, True)
+    def OnApplyTransitPreset(self, event):
+        from .SC4TransitPresets import PresetWizardDialog
 
-            cIO = io.BytesIO(texEntry.content)
+        dlg = PresetWizardDialog(self, self.virtual_dat, self.exemplar, self.parent.parent.GID)
+        try:
+            if dlg.ShowModal() == wx.ID_OK and dlg.GetAppliedCount() > 0:
+                self._refill()
+                self.bSave.Enable(True)
+        finally:
+            dlg.Destroy()
+
+    def _add_icon(self, image):
+        png = _png_bytes(image)
+        entry = raw_entry((PNG_TYPE, PIM_GROUP, self.exemplar.entry.tgi[2]), self.exemplar.entry.fileName, png)
+        self.virtual_dat.addEntries([entry], None, False, False)
+
+    def OnChangeIcon(self, event):
+        icon = self.virtual_dat.getEntry(PNG_TYPE, PIM_GROUP, self.exemplar.entry.tgi[2])
+        image = None
+        if icon is not None:
+            if getattr(icon, 'content', None) is None:
+                icon.read_file(None, True, True)
             try:
-                img = Image.open(cIO).convert('RGB')
+                image = Image.open(io.BytesIO(icon.content)).convert('RGB')
             except Exception:
                 pass
-
-            cIO.close()
-        dlg = SC4IconMakerDlg.IconDlg(self, img)
-        if dlg.ShowModal() == wx.ID_OK:
-            if dlg.image is not None:
-                iconImage = dlg.image
-                cIO = io.BytesIO()
-                iconImage.save(cIO, 'PNG')
-                strIcon = cIO.getvalue()
-                IID = self.exemplar.entry.tgi[2]
-                buffer = struct.pack('III', 2238569388, 1782082854, IID)
-                buffer += struct.pack('II', 0, len(strIcon))
-                iconEntry = SC4Entry(buffer, 0, self.exemplar.entry.fileName)
-                iconEntry.content = iconEntry.rawContent = strIcon[:]
-                self.virtual_dat.addEntries([iconEntry], None, False, False)
-                cIO.close()
-                self.bSave.Enable(True)
+        dlg = SC4IconMakerDlg.IconDlg(self, image)
+        if dlg.ShowModal() == wx.ID_OK and dlg.image is not None:
+            self._add_icon(dlg.image)
+            self.bSave.Enable(True)
         dlg.Destroy()
-        return
 
-    def OnTileset(self, event):
-        ogs = [8192, 8193, 8194, 8195]
+    def OnUpdateIcon(self, image):
+        icon = SC4IconMakerDlg.compose_lot_icon(image)
+        self._add_icon(icon)
+        return icon
+
+    def _pick_occupant_groups(self, current, **options):
         from .SC4OccupantGroupPicker import pick_occupant_groups
 
-        finalOgs = pick_occupant_groups(
-            self,
-            self.virtual_dat,
-            self.exemplar.GetProp(2854081430) or [],
-            candidates=ogs,
-            title=tilesetSelectorMsg,
-            preserve_unlisted=True,
-            allow_manual=False,
-        )
-        if finalOgs is not None:
-            self._write_occupant_groups(finalOgs)
+        chosen = pick_occupant_groups(self, self.virtual_dat, current, preserve_unlisted=True, **options)
+        if chosen is None:
+            return False
+        self.exemplar.AddTextProp(prop_line(self.virtual_dat, OCCUPANT_GROUPS, tuple(sorted(set(chosen)))))
+        self._edited()
+        return True
+
+    def OnTileset(self, event):
+        self._pick_occupant_groups(self.exemplar.GetProp(OCCUPANT_GROUPS) or [], candidates=[8192, 8193, 8194, 8195],
+                                   title=tilesetSelectorMsg, allow_manual=False)
 
     def OnCamStage(self, event):
         lots = self.virtual_dat.FindAllLotsFromBuilding(self.exemplar)
-        if IsFromCategory(self.virtual_dat.categories[747617173], self.exemplar):
-            needed = 3049261992
-            lowStage = 9
-        if IsFromCategory(self.virtual_dat.categories[1821359013], self.exemplar):
-            needed = 3049262000
-            lowStage = 9
-        if IsFromCategory(self.virtual_dat.categories[210746286], self.exemplar):
-            needed = 3049262008
-            lowStage = 9
-        if IsFromCategory(self.virtual_dat.categories[2358229964], self.exemplar):
-            needed = 3049261736
-            lowStage = 9
-        if IsFromCategory(self.virtual_dat.categories[210746332], self.exemplar):
-            needed = 3049261744
-            lowStage = 9
-        if IsFromCategory(self.virtual_dat.categories[2895100907], self.exemplar):
-            needed = 3049261752
-            lowStage = 9
-        if IsFromCategory(self.virtual_dat.categories[1821359093], self.exemplar):
-            needed = 3049261760
-            lowStage = 9
-        if IsFromCategory(self.virtual_dat.categories[3431971841], self.exemplar):
-            needed = 3049261768
-            lowStage = 9
-        if IsFromCategory(self.virtual_dat.categories[749358378], self.exemplar):
-            needed = 3049262112
-            lowStage = 1
-        if IsFromCategory(self.virtual_dat.categories[747617303], self.exemplar):
-            needed = 3049262760
-            lowStage = 4
-        if IsFromCategory(self.virtual_dat.categories[1820235835], self.exemplar):
-            needed = 3049262768
-            lowStage = 4
-        if IsFromCategory(self.virtual_dat.categories[1821359580], self.exemplar):
-            needed = 3049262776
-            lowStage = 4
-        stage_count = 10 if needed == 3049262112 else 7
-        ogs = range(needed + 1, needed + stage_count + 1)
-        currentOgs = self.exemplar.GetProp(2854081430) or []
+        first, lowest = [(group, stage) for category, group, stage in _CAM_STAGES
+                         if IsFromCategory(self.virtual_dat.categories[category], self.exemplar)][-1]
+        industrial_agriculture = first == 3049262112
+        candidates = range(first + 1, first + (11 if industrial_agriculture else 8))
+        current = list(self.exemplar.GetProp(OCCUPANT_GROUPS) or [])
         for lot in lots:
             stage = lot.exemplar.GetProp(662775863)[0]
-            if stage >= lowStage:
-                stage -= lowStage
-                if stage < len(ogs):
-                    currentOgs = list(currentOgs) + [ogs[stage]]
-        from .SC4OccupantGroupPicker import pick_occupant_groups
-
-        finalOgs = pick_occupant_groups(
-            self,
-            self.virtual_dat,
-            currentOgs,
-            candidates=ogs,
-            title=camStageSelectorMsg,
-            preserve_unlisted=True,
-            force_include=() if needed == 3049262112 else (needed,),
-            allow_manual=False,
-        )
-        if finalOgs is not None:
-            self._write_occupant_groups(finalOgs)
+            if stage >= lowest and stage - lowest < len(candidates):
+                current.append(candidates[stage - lowest])
+        if self._pick_occupant_groups(current, candidates=candidates, title=camStageSelectorMsg,
+                                      force_include=() if industrial_agriculture else (first,), allow_manual=False):
             self.parent.parent.listItems.Refresh()
 
     def OnEditOccupantGroups(self, _event):
-        from .SC4OccupantGroupPicker import pick_occupant_groups
-
-        finalOgs = pick_occupant_groups(
-            self,
-            self.virtual_dat,
-            self.exemplar.GetProp(2854081430) or [],
-            title=LEXOccupantGroupPickerTitle,
-            preserve_unlisted=True,
-        )
-        if finalOgs is not None:
-            self._write_occupant_groups(finalOgs)
+        self._pick_occupant_groups(self.exemplar.GetProp(OCCUPANT_GROUPS) or [], title=LEXOccupantGroupPickerTitle)
 
     def OnEditBuildingSubmenus(self, _event):
         from .SC4BuildingSubmenuPicker import pick_building_submenus
-        from .SC4MenuScanner import PROP_BUILDING_SUBMENUS
 
-        finalSubmenus = pick_building_submenus(
-            self,
-            self.virtual_dat,
-            self.exemplar.GetProp(PROP_BUILDING_SUBMENUS) or [],
-            title=LEXBuildingSubmenuPickerTitle,
-            preserve_unlisted=True,
-        )
-        if finalSubmenus is not None:
-            self._write_building_submenus(finalSubmenus)
+        chosen = pick_building_submenus(self, self.virtual_dat, self.exemplar.GetProp(SUBMENUS) or [],
+                                        title=LEXBuildingSubmenuPickerTitle, preserve_unlisted=True)
+        if chosen is not None:
+            self._write_building_submenus(chosen)
 
     def _write_building_submenus(self, submenus):
-        prop_id = 0xAA1DD399
         values = sorted(set(submenus))
         if values:
-            prop = CreateAProp(self.virtual_dat.properties[prop_id], tuple(values))
-            self.exemplar.AddTextProp(prop)
+            self.exemplar.AddTextProp(prop_line(self.virtual_dat, SUBMENUS, tuple(values)))
         else:
-            self.exemplar.RemoveProp(prop_id)
+            self.exemplar.RemoveProp(SUBMENUS)
             self.exemplar.modified = True
-        self.listProperties.DeleteAllItems()
-        self.FillTheList()
-        self.bSave.Enable(True)
-        self.descriptor.name = self._safe_exemplar_name()
-        self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-        self.parent.parent.listItems.Refresh()
+        self._edited()
 
     def OnPatchIntoSubmenu(self, _event):
-        """Patch items into a submenu, pre-selecting the exemplar on this page."""
         from .SC4SubmenuPatchDlg import PatchTarget
 
-        seed = None
-        exemplar_kind = self.exemplar.GetProp(16)[0]
-        if exemplar_kind == 2:
-            seed = PatchTarget("building", self.exemplar, self.descriptor.name)
-        elif exemplar_kind == 15:
-            seed = PatchTarget("flora", self.exemplar, self.descriptor.name)
-
+        kind = {2: "building", 15: "flora"}.get(self.exemplar.GetProp(16)[0])
+        seed = PatchTarget(kind, self.exemplar, self.descriptor.name) if kind else None
         patch_into_submenu_flow(self, self.parent.parent, self.virtual_dat, seed=seed)
-
-    def _write_occupant_groups(self, ogs):
-        prop = CreateAProp(self.virtual_dat.properties[2854081430], tuple(sorted(set(ogs))))
-        self.exemplar.AddTextProp(prop)
-        self.listProperties.DeleteAllItems()
-        self.FillTheList()
-        self.bSave.Enable(True)
-        self.descriptor.name = self._safe_exemplar_name()
-        self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-        self.parent.parent.listItems.Refresh()
 
     def OnRemoveUVNK(self, event):
         pass
@@ -4536,455 +2242,167 @@ class NoteBookPanel(wx.Panel):
     def OnRemoveUVNKTrans(self, event):
         pass
 
+    # -- lots
+
     def OnRecomputeStage(self, event):
-        descBuilding = self.virtual_dat.FindBuildingFromLot(self.exemplar)
-        dlg = LotCreatorDlg(self, descBuilding.exemplar, self.virtual_dat, True, True, self.exemplar.GetProp(2297284496))
-        if dlg.ShowModal() == wx.ID_OK:
-            stage = int(dlg.stageCtrl.GetValue())
-            newProp = CreateAProp(self.virtual_dat.properties[662775863], (stage,))
-            self.exemplar.AddTextProp(newProp)
-            purposes = {1: 'R', 2: 'CS', 3: 'CO', 7: 'IM', 6: 'ID', 8: 'IHT', 5: 'IR'}
-            purpose = self.exemplar.GetProp(2297284502)[0]
-            zoning = self.virtual_dat.ComputeZoning(purposes[purpose], descBuilding.exemplar.GetProp(662775824)[1])
-            newProp = CreateAProp(self.virtual_dat.properties[2297284499], tuple(zoning))
-            self.exemplar.AddTextProp(newProp)
-            self.listProperties.DeleteAllItems()
-            self.FillTheList()
-            self.bSave.Enable(True)
-            self.descriptor.name = self._safe_exemplar_name()
-            self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-            self.parent.parent.listItems.Refresh()
+        building = self.virtual_dat.FindBuildingFromLot(self.exemplar)
+        dlg = LotCreatorDlg(self, building.exemplar, self.virtual_dat, True, True, self.exemplar.GetProp(LOT_SIZE))
+        if dlg.ShowModal() != wx.ID_OK:
+            return
+        vdat = self.virtual_dat
+        self.exemplar.AddTextProp(prop_line(vdat, 662775863, (int(dlg.stageCtrl.GetValue()),)))
+        purposes = {ident: name for name, ident in PURPOSE_IDS.items()}
+        zoning = vdat.ComputeZoning(purposes[self.exemplar.GetProp(PURPOSE)[0]],
+                                    building.exemplar.GetProp(OCCUPANT_SIZE)[1])
+        self.exemplar.AddTextProp(prop_line(vdat, ZONING, tuple(zoning)))
+        self._edited()
+
+    def _building_choice(self, building_id):
+        """*building_id* or a family the user picks for the lot; None when cancelled."""
+        families = self.exemplar.GetProp(FAMILY)
+        if families is None:
+            return building_id
+        selected = self._ask_choice(lotBuildingChoiceMsg, lotCreationTitle,
+                                    [lotBuildingChoiceSelf] + ['Family %s' % hex2str(f) for f in families])
+        if selected is None:
+            return None
+        return building_id if selected == lotBuildingChoiceSelf else int(selected[7:], 16)
+
+    def _write_lot(self, entry):
+        vdat = self.virtual_dat
+        descriptor = LotDesc(entry)
+        entry.exemplar.Maj()
+        WriteADat(entry.fileName, [entry], None, True)
+        vdat.addEntries([entry], None, False, False)
+        self.parent.parent.tree.Recategorize(descriptor, False)
+        self.parent.open_lot_editor(descriptor, vdat)
+
+    def _lot_path(self, stem, iid):
+        return os.path.join(self.parent.parent.rootFolder, '%s_%08x.SC4Lot' % (stem, iid))
 
     def OnPlop2Grow(self, event):
-        lst = [
-            'R$', 'R$$', 'R$$$', 'CS$', 'CS$$', 'CS$$$', 'CO$$', 'CO$$$', 'IA', 'ID Anchor', 'ID Mech', 'ID Out',
-            'IM Anchor', 'IM Mech', 'IM Out', 'IHT Anchor', 'IHT Mech', 'IHT Out']
-        name2Cat = {'R$': 747617173, 'R$$': 1821359013, 'R$$$': 210746286, 'CS$': 2358229964, 'CS$$': 210746332,
-                    'CS$$$': 2895100907, 'CO$$': 1821359093, 'CO$$$': 3431971841, 'IA': 749358378,
-                    'ID Anchor': 747617304, 'ID Mech': 747617305, 'ID Out': 747617306, 'IM Anchor': 1820235836,
-                    'IM Mech': 1820235837, 'IM Out': 1820235838, 'IHT Anchor': 1821359581, 'IHT Mech': 1821359582,
-                    'IHT Out': 1821359583}
-        dlg1 = wx.SingleChoiceDialog(self, plopLotCategoryMsg,
-                                     plopLotCategoryTitle, lst, wx.CHOICEDLG_STYLE)
-        if dlg1.ShowModal() == wx.ID_OK:
-            selected = dlg1.GetStringSelection()
-            cat = name2Cat[selected]
-            oldBuildingDesc = self.virtual_dat.FindBuildingFromLot(self.exemplar)
-            rkt0 = oldBuildingDesc.exemplar.GetProp(662775840)
-            rkt1 = oldBuildingDesc.exemplar.GetProp(662775841)
-            rkt = rkt0
-            if rkt is None:
-                rkt = rkt1
-            newBuildingDesc = self.parent.parent.CreateAnExamplar(oldBuildingDesc.exemplar.GetProp(32)[0] + '_GROW',
-                                                                  rkt, oldBuildingDesc.exemplar.GetProp(662775824),
-                                                                  self.virtual_dat.categories[cat],
-                                                                  oldBuildingDesc.exemplar.GetProp(662775825))
-            lotDimensions = self.exemplar.GetProp(2297284496)
-            width = lotDimensions[0]
-            depth = lotDimensions[1]
-            stage, purpose, wealth = ComputeStagePurposeWealth(newBuildingDesc.exemplar.GetProp(662775860),
-                                                               newBuildingDesc.exemplar.GetProp(2854081430),
-                                                               lotDimensions[0], lotDimensions[1])
-            IID = newBuildingDesc.exemplar.entry.tgi[2]
-            fileNameBase = '%s%s%s_%sx%s_%s' % (purpose, '$' * (wealth + 1), stage, width, depth,
-                                                newBuildingDesc.exemplar.GetProp(32)[0])
-            buffer = struct.pack('III', 1697917002, 2835075954, IID)
-            buffer += struct.pack('II', 0, 0)
-            entry = SC4Entry(buffer, 0,
-                             os.path.join(self.parent.parent.rootFolder, '%s_%08x.SC4Lot' % (fileNameBase, IID)))
-            props = []
-            purposes = {'R': 1, 'CS': 2, 'CO': 3, 'IM': 7, 'ID': 6, 'IHT': 8, 'IR': 5}
+        selected = self._ask_choice(plopLotCategoryMsg, plopLotCategoryTitle, list(_GROW_CATEGORIES))
+        if selected is None:
+            return
+        vdat = self.virtual_dat
+        old = vdat.FindBuildingFromLot(self.exemplar).exemplar
+        rtk = old.GetProp(RKT0)
+        if rtk is None:
+            rtk = old.GetProp(RKT1)
+        building = self.parent.parent.CreateAnExamplar(
+            old.GetProp(32)[0] + '_GROW', rtk, old.GetProp(OCCUPANT_SIZE),
+            vdat.categories[_GROW_CATEGORIES[selected]], old.GetProp(FILLING_DEGREE))
+        if building is None:
+            return
+        new = building.exemplar
+        width, depth = self.exemplar.GetProp(LOT_SIZE)[:2]
+        stage, purpose, wealth = ComputeStagePurposeWealth(new.GetProp(CAPACITY), new.GetProp(OCCUPANT_GROUPS),
+                                                           width, depth)
+        iid = new.entry.tgi[2]
+        name = '%s%s%s_%sx%s_%s' % (purpose, '$' * (wealth + 1), stage, width, depth, new.GetProp(32)[0])
+        kept = {key: self.exemplar.GetProp(key) for key in LOT_DEFAULTS if self.exemplar.GetProp(key) is not None}
+        zoning = vdat.ComputeZoning(purpose, new.GetProp(OCCUPANT_SIZE)[1])
+        lines = lot_lines(vdat, name, int(stage), (int(width), int(depth)), tuple(zoning), (wealth + 1,),
+                          PURPOSE_IDS[purpose], kept)
+        rows, _removed = converted_lot_row_values(lot_config_rows(self.exemplar), iid, False)
+        lines += [prop_line(vdat, prop_id, values) for prop_id, values in rows]
+        self._write_lot(new_exemplar(vdat, (EXEMPLAR_TYPE, LOT_GROUP, iid), self._lot_path(name, iid), lines))
 
-            def CopyPropOrDefault(propID, defaultValue):
-                if self.exemplar.GetProp(propID) is None:
-                    return defaultValue
-                return self.exemplar.GetProp(propID)
+    def OnCreateLot(self, event):
+        vdat = self.virtual_dat
+        dlg = LotCreatorDlg(self, self.exemplar, vdat, True)
+        if dlg.ShowModal() == wx.ID_OK:
+            iid = time_id(0, 15)
+            width, depth = int(dlg.widthCtrl.GetValue()), int(dlg.depthCtrl.GetValue())
+            stage = dlg.stageCtrl.GetValue()
+            name = '%s%s%s_%sx%s_%s' % (dlg.purpose, '$' * (dlg.wealth + 1), stage, dlg.widthCtrl.GetValue(),
+                                        dlg.depthCtrl.GetValue(), self.exemplar.GetProp(32)[0])
+            size = self.exemplar.GetProp(OCCUPANT_SIZE)
+            building_id = self._building_choice(self.exemplar.entry.tgi[2])
+            if building_id is None:
+                return
+            before, allowed = max_slopes(vdat, width, depth, size[0] + 0.3, size[1], size[2] + 0.3)
+            lines = lot_lines(vdat, name, int(stage), (width, depth),
+                              tuple(vdat.ComputeZoning(dlg.purpose, size[1])), (dlg.wealth + 1,),
+                              PURPOSE_IDS[dlg.purpose], {SLOPE_BEFORE_FOUNDATION: (before,), 0xE99B068C: (allowed,)})
+            lines += lot_object_lines(vdat, width, depth, (size[0] / 16.0, size[2] / 16.0), iid & 0xFFFFFF,
+                                      building_id, vdat.baseTex[dlg.purpose, dlg.wealth])
+            self._write_lot(new_exemplar(vdat, (EXEMPLAR_TYPE, LOT_GROUP, iid), self._lot_path(name, iid), lines))
+        dlg.Destroy()
 
-            props.append(CreateAProp(self.virtual_dat.properties[16], (16,)))
-            props.append(CreateAPropFromString(self.virtual_dat.properties[32], str(fileNameBase)))
-            props.append(CreateAProp(self.virtual_dat.properties[662775863], (int(stage),)))
-            props.append(CreateAProp(self.virtual_dat.properties[1246398704], CopyPropOrDefault(1246398704, (8,))))
-            props.append(CreateAProp(self.virtual_dat.properties[2297284489], (2,)))
-            props.append(CreateAProp(self.virtual_dat.properties[2297284496], (int(width), int(depth))))
-            zoning = self.virtual_dat.ComputeZoning(purpose, newBuildingDesc.exemplar.GetProp(662775824)[1])
-            props.append(CreateAProp(self.virtual_dat.properties[2297284499], tuple(zoning)))
-            props.append(CreateAProp(self.virtual_dat.properties[2297284501], (wealth + 1,)))
-            props.append(CreateAProp(self.virtual_dat.properties[2297284502], (purposes[purpose],)))
-            props.append(CreateAProp(self.virtual_dat.properties[3420603383], (1,)))
-            props.append(CreateAProp(self.virtual_dat.properties[1771767972], CopyPropOrDefault(1771767972, (0.0,))))
-            props.append(CreateAProp(self.virtual_dat.properties[2297284498], CopyPropOrDefault(2297284498, (90.0,))))
-            props.append(
-                CreateAProp(self.virtual_dat.properties[2297284504], CopyPropOrDefault(2297284504, (3379372341,))))
-            props.append(
-                CreateAProp(self.virtual_dat.properties[2298271863], CopyPropOrDefault(2298271863, (2299228948,))))
-            props.append(CreateAProp(self.virtual_dat.properties[3919251084], CopyPropOrDefault(3919251084, (90.0,))))
-            converted_rows, _removed_te = _converted_lot_row_values(
-                _lot_config_rows(self.exemplar), IID, False
-            )
-            for lcp, v in converted_rows:
-                props.append(CreateAProp(self.virtual_dat.properties[lcp], v))
-
-            props.sort(key=functools.cmp_to_key(lambda x, y: basic_cmp(x[2:2 + 8], y[2:2 + 8])))
-            buffer = 'EQZT1###\r\n' + 'ParentCohort=Key:{0x00000000,0x00000000,0x00000000}\r\n' + 'PropCount=0x%08x\r\n' % len(
-                props)
-            buffer += '\r\n'.join(props)
-            entry.content = entry.rawContent = buffer
-            exemplar = SC4Exemplar(entry, self.virtual_dat)
-            exemplar.entry = entry
-            entry.exemplar = exemplar
-            lotDescriptor = LotDesc(entry)
-            entries = [entry]
-            entry.exemplar.Maj()
-            WriteADat(entry.fileName, entries, None, True)
-            self.virtual_dat.addEntries(entries, None, False, False)
-            self.parent.parent.tree.Recategorize(lotDescriptor, False)
-            self.parent.open_lot_editor(lotDescriptor, self.virtual_dat)
-        dlg1.Destroy()
-        return
-
-    def OnUpdateIcon(self, image):
-        iconImage = SC4IconMakerDlg.compose_lot_icon(image)
-        cIO = io.BytesIO()
-        iconImage.save(cIO, 'PNG')
-        strIcon = cIO.getvalue()
-        IID = self.exemplar.entry.tgi[2]
-        buffer = struct.pack('III', 2238569388, 1782082854, IID)
-        buffer += struct.pack('II', 0, len(strIcon))
-        iconEntry = SC4Entry(buffer, 0, self.exemplar.entry.fileName)
-        iconEntry.content = iconEntry.rawContent = strIcon[:]
-        self.virtual_dat.addEntries([iconEntry], None, False, False)
-        cIO.close()
-        return iconImage
+    def _copy_texts(self, building, key, group, lines):
+        """Copy each language text of *key* to instance of *building* under *group*."""
+        for text in language_entries(self.virtual_dat, key):
+            if text is not None:
+                content = ltext_of(text)
+                text.content = text.rawContent = None
+                lines.append(self.DuplicateLTEXTEntry(building, content, LTEXT_TYPE, group + text.tgi[1] - key[1],
+                                                      building.entry.tgi[2]))
 
     def OnCreatePlopLot(self, event):
-        dlg = LotCreatorDlg(self, self.exemplar, self.virtual_dat, False)
+        vdat, source = self.virtual_dat, self.exemplar
+        dlg = LotCreatorDlg(self, source, vdat, False)
         if dlg.ShowModal() != wx.ID_OK:
             dlg.Destroy()
             return
 
-        init = datetime.datetime(2005, 5, 5, 21, 24, 15)
-        today = datetime.datetime.today()
-        dt = today - init
-        dt = dt.days * 24 * 3600 + dt.seconds
-        first = random.randrange(0, 15)
-        IID = first * 268435456 + (dt & 268435455)
-        lotwidth = int(dlg.widthCtrl.GetValue())
-        lotdepth = int(dlg.depthCtrl.GetValue())
-        fileNameBase = 'PLOP_%sx%s_%s' % (lotwidth, lotdepth, self.exemplar.GetProp(32)[0])
-        fileName = os.path.join(self.parent.parent.rootFolder, '%s_%08x.SC4Lot' % (fileNameBase, IID))
+        def matches(category_id):
+            return IsFromCategory(vdat.categories[category_id], source)
 
-        buffer = struct.pack('III', 1697917002, 2835075954, IID)
-        buffer += struct.pack('II', 0, 0)
-        entry = SC4Entry(buffer, 0, fileName)
-
-        def category_matches(category_id):
-            return IsFromCategory(self.virtual_dat.categories[category_id], self.exemplar)
-
-        stage, zoning, wealth_types = _plop_lot_configuration(category_matches)
-
-        props = [
-            CreateAProp(self.virtual_dat.properties[16], (16,)),
-            CreateAPropFromString(self.virtual_dat.properties[32], str(fileNameBase)),
-            CreateAProp(self.virtual_dat.properties[662775863], (stage,)),
-            CreateAProp(self.virtual_dat.properties[1246398704], (8,)),
-            CreateAProp(self.virtual_dat.properties[2297284489], (2,)),
-            CreateAProp(self.virtual_dat.properties[2297284496], (lotwidth, lotdepth)),
-            CreateAProp(self.virtual_dat.properties[2297284499], (zoning,)),
-            CreateAProp(self.virtual_dat.properties[2297284501], wealth_types),
-            CreateAProp(self.virtual_dat.properties[2297284502], (0,)),
-            CreateAProp(self.virtual_dat.properties[3420603383], (1,)),
-        ]
-
-        currentID = 2297284864
-        objID = dt & 16777215
-        buildwidth = (self.exemplar.GetProp(662775824)[0] + 0.3) / 16.0
-        builddepth = (self.exemplar.GetProp(662775824)[2] + 0.3) / 16.0
-        posX = lotwidth / 2.0
-        posY = lotdepth / 2.0
-        xmin = posX - buildwidth / 2.0
-        ymin = posY - builddepth / 2.0
-        xmax = posX + buildwidth / 2.0
-        ymax = posY + builddepth / 2.0
-        posX = int(posX * 1048576)
-        posY = int(posY * 1048576)
-        xmin = int(xmin * 1048576)
-        ymin = int(ymin * 1048576)
-        xmax = int(xmax * 1048576)
-        ymax = int(ymax * 1048576)
-
-        families = self.exemplar.GetProp(662775920)
-        buildingID = IID
-        if families is not None:
-            choices = [lotBuildingChoiceSelf] + ['Family %s' % hex2str(f) for f in families]
-            family_dialog = wx.SingleChoiceDialog(
-                self, lotBuildingChoiceMsg, lotCreationTitle, choices, wx.CHOICEDLG_STYLE
-            )
-            if family_dialog.ShowModal() != wx.ID_OK:
-                family_dialog.Destroy()
-                dlg.Destroy()
-                return
-            selected = family_dialog.GetStringSelection()
-            if selected != lotBuildingChoiceSelf:
-                buildingID = int(selected[7:], 16)
-            family_dialog.Destroy()
-
-        lot_object = [0, 0, 2, posX, 0, posY, xmin, ymin, xmax, ymax, 0, objID, buildingID]
-        props.append(CreateAProp(self.virtual_dat.properties[currentID], lot_object))
-        currentID += 1
-        objID += 1
-
-        baseTex = self.virtual_dat.baseTex[('None', 0)]
-        for h in range(lotdepth):
-            for w in range(lotwidth):
-                lot_object = [
-                    2, 0, 0, w * 1048576 + 524288, 0, h * 1048576 + 524288,
-                    w * 1048576, h * 1048576, (w + 1) * 1048576, (h + 1) * 1048576,
-                    0, objID, baseTex,
-                ]
-                props.append(CreateAProp(self.virtual_dat.properties[currentID], lot_object))
-                currentID += 1
-                objID += 1
-
-        occupant_size = self.exemplar.GetProp(662775824)
-        slope_scope = {
-            'LotSizeX': lotwidth,
-            'LotSizeY': lotdepth,
-            'Width': occupant_size[0],
-            'Depth': occupant_size[2],
-            'Height': occupant_size[1],
-        }
-        MaxSlopeBeforeLotFoundation = eval(
-            self.virtual_dat.MaxSlopeBeforeLotFoundation, globals(), slope_scope
-        )
-        MaxSlopeAllowed = eval(self.virtual_dat.MaxSlopeAllowed, globals(), slope_scope)
-        if category_matches(_PLOP_LOT_SEAPORT_CATEGORY):
-            MaxSlopeBeforeLotFoundation = 0
-
-        props.extend([
-            CreateAProp(self.virtual_dat.properties[1771767972], (0.0,)),
-            CreateAProp(self.virtual_dat.properties[2297284498], (MaxSlopeBeforeLotFoundation,)),
-            CreateAProp(self.virtual_dat.properties[2297284504], (3379372341,)),
-            CreateAProp(self.virtual_dat.properties[2298271863], (2299228948,)),
-            CreateAProp(self.virtual_dat.properties[3919251084], (MaxSlopeAllowed,)),
-        ])
-        props.sort(key=functools.cmp_to_key(lambda x, y: basic_cmp(x[2:2 + 8], y[2:2 + 8])))
-        buffer = (
-            'EQZT1###\r\n'
-            'ParentCohort=Key:{0x00000000,0x00000000,0x00000000}\r\n'
-            'PropCount=0x%08x\r\n' % len(props)
-        )
-        buffer += '\r\n'.join(props)
-        entry.content = entry.rawContent = buffer
-        exemplar = SC4Exemplar(entry, self.virtual_dat)
-        exemplar.entry = entry
-        entry.exemplar = exemplar
-        descriptor = LotDesc(entry)
-
-        copiedExamplarBuffer = self.exemplar.Rep()
-        buffer = struct.pack('III', 1697917002, self.exemplar.entry.tgi[1], IID)
-        buffer += struct.pack('II', 0, 0)
-        descEntry = SC4Entry(buffer, 0, fileName)
-        descEntry.content = descEntry.rawContent = copiedExamplarBuffer
-        descExamplar = SC4Exemplar(descEntry, self.virtual_dat)
-        descExamplar.entry = descEntry
-        descEntry.exemplar = descExamplar
-        descEntry.exemplar.AddTextProp(CreateAProp(self.virtual_dat.properties[1787239298], (IID,)))
-        descEntry.exemplar.AddTextProp(CreateAProp(self.virtual_dat.properties[2317746872], (IID,)))
-        descEntry.exemplar.AddTextProp(CreateAProp(self.virtual_dat.properties[3928360329], (IID,)))
-        descEntry.exemplar.Maj()
-        descDescriptor = BuildingDesc(descEntry)
-        self.virtual_dat.addEntries([descEntry], None, False, False)
-        self.parent.parent.tree.Recategorize(descDescriptor, False)
-
-        frame = LotEditorWin(self, -1, 'LotPreview ' + descriptor.name, size=(800, 800))
-        frame.Display(entry.exemplar, self.virtual_dat, True)
-        frame.Show()
-        frame.on_draw()
-        frame.on_draw()
-        image = frame.Save()
-        frame.Close(True)
-        iconImage = SC4IconMakerDlg.compose_lot_icon(image)
-        cIO = io.BytesIO()
-        iconImage.save(cIO, 'PNG')
-        strIcon = cIO.getvalue()
-        buffer = struct.pack('III', 2238569388, 1782082854, IID)
-        buffer += struct.pack('II', 0, len(strIcon))
-        iconEntry = SC4Entry(buffer, 0, fileName)
-        iconEntry.content = iconEntry.rawContent = strIcon[:]
-        cIO.close()
-
-        entries = [entry, descEntry, iconEntry]
-        UVNK = self.exemplar.GetProp(2319542937)
-        if UVNK is not None and UVNK[0] == 539399691:
-            descExamplar.AddTextProp(CreateAProp(
-                self.virtual_dat.properties[2319542937],
-                (UVNK[0], 1782082854, descExamplar.entry.tgi[2]),
-            ))
-            uvnks = [self.virtual_dat.getEntry(UVNK[0], UVNK[1] + i, UVNK[2]) for i in offsetGID]
-            for uvnk in uvnks:
-                if uvnk is not None:
-                    uvnk.read_file(None, True, True)
-                    try:
-                        utxt = decode_sc4_text(uvnk.content[4:])
-                    except UnicodeDecodeError:
-                        utxt = uvnk.content.decode('utf-8', errors='replace')
-
-                    uvnk.content = uvnk.rawContent = None
-                    ltextEnt = self.DuplicateLTEXTEntry(
-                        descEntry.exemplar,
-                        utxt,
-                        539399691,
-                        1782082854 + uvnk.tgi[1] - UVNK[1],
-                        descExamplar.entry.tgi[2],
-                    )
-                    entries.append(ltextEnt)
-
-        IDK = self.exemplar.GetProp(3393284789)
-        if IDK is not None:
-            descExamplar.AddTextProp(CreateAProp(
-                self.virtual_dat.properties[3393284789],
-                (IDK[0], descExamplar.entry.tgi[1], descExamplar.entry.tgi[2]),
-            ))
-            idks = [self.virtual_dat.getEntry(IDK[0], IDK[1] + i, IDK[2]) for i in offsetGID]
-            for idk in idks:
-                if idk is not None:
-                    idk.read_file(None, True, True)
-                    try:
-                        utxt = decode_sc4_text(idk.content[4:])
-                    except UnicodeDecodeError:
-                        utxt = idk.content.decode('utf-8', errors='replace')
-
-                    idk.content = idk.rawContent = None
-                    ltextEnt = self.DuplicateLTEXTEntry(
-                        descEntry.exemplar,
-                        utxt,
-                        539399691,
-                        descExamplar.entry.tgi[1] + idk.tgi[1] - IDK[1],
-                        descExamplar.entry.tgi[2],
-                    )
-                    entries.append(ltextEnt)
-
-        descEntry.exemplar.Maj()
-        entry.exemplar.Maj()
-        self.virtual_dat.addEntries(entries, None, False, False)
-        self.parent.parent.tree.Recategorize(descriptor, False)
-        virtualDAT = self.virtual_dat
-        parent = self.parent
+        iid = time_id(0, 15)
+        width, depth = int(dlg.widthCtrl.GetValue()), int(dlg.depthCtrl.GetValue())
+        name = 'PLOP_%sx%s_%s' % (width, depth, source.GetProp(32)[0])
+        path = self._lot_path(name, iid)
+        stage, zoning, wealth = plop_lot_configuration(matches)
+        building_id = self._building_choice(iid)
+        if building_id is None:
+            dlg.Destroy()
+            return
+        size = source.GetProp(OCCUPANT_SIZE)
+        before, allowed = max_slopes(vdat, width, depth, size[0], size[1], size[2])
+        if matches(SEAPORT):
+            before = 0
+        lines = lot_lines(vdat, name, stage, (width, depth), (zoning,), wealth, 0,
+                          {SLOPE_BEFORE_FOUNDATION: (before,), 0xE99B068C: (allowed,)})
+        lines += lot_object_lines(vdat, width, depth, ((size[0] + 0.3) / 16.0, (size[2] + 0.3) / 16.0),
+                                  iid & 0xFFFFFF, building_id, vdat.baseTex[('None', 0)])
+        lot = new_exemplar(vdat, (EXEMPLAR_TYPE, LOT_GROUP, iid), path, lines)
+        descriptor = LotDesc(lot)
+        # The building of the lot is a copy of this one, with its own IID and icon.
+        clone = new_exemplar(vdat, (EXEMPLAR_TYPE, source.entry.tgi[1], iid), path, content=source.Rep())
+        building = clone.exemplar
+        for key in (0x6A871B82, ITEM_ICON, LOT_RESOURCE_KEY):
+            building.AddTextProp(prop_line(vdat, key, (iid,)))
+        building.Maj()
+        building_descriptor = BuildingDesc(clone)
+        vdat.addEntries([clone], None, False, False)
+        tree = self.parent.parent.tree
+        tree.Recategorize(building_descriptor, False)
+        icon = _png_bytes(_render_lot_icon(self, vdat, lot.exemplar, 'LotPreview ' + descriptor.name))
+        entries = [lot, clone, raw_entry((PNG_TYPE, PIM_GROUP, iid), path, icon)]
+        uvnk = source.GetProp(UVNK)
+        if uvnk is not None and uvnk[0] == LTEXT_TYPE:
+            building.AddTextProp(prop_line(vdat, UVNK, (uvnk[0], PIM_GROUP, iid)))
+            self._copy_texts(building, uvnk, PIM_GROUP, entries)
+        idk = source.GetProp(IDK)
+        if idk is not None:
+            building.AddTextProp(prop_line(vdat, IDK, (idk[0], clone.tgi[1], iid)))
+            self._copy_texts(building, idk, clone.tgi[1], entries)
+        building.Maj()
+        lot.exemplar.Maj()
+        vdat.addEntries(entries, None, False, False)
+        tree.Recategorize(descriptor, False)
+        notebook = self.parent
         dlg.Destroy()
-        self.parent.CloseCurrentTab()
-        descPage = parent.AddNewDesc(descDescriptor, virtualDAT, False)
-        descPage.OnRebuildProperties(None)
-        descPage.exemplar.Maj()
-        descPage.bSave.Enable(False)
-        descEntry.exemplar.Maj()
-        entry.exemplar.Maj()
-        WriteADat(entry.fileName, entries, None, True)
-        parent.AddNewDesc(descriptor, virtualDAT, False)
-
-    def OnCreateLot(self, event):
-        dlg = LotCreatorDlg(self, self.exemplar, self.virtual_dat, True)
-        if dlg.ShowModal() == wx.ID_OK:
-            init = datetime.datetime(2005, 5, 5, 21, 24, 15)
-            today = datetime.datetime.today()
-            dt = today - init
-            dt = dt.days * 24 * 3600 + dt.seconds
-            first = random.randrange(0, 15)
-            IID = first * 268435456 + (dt & 268435455)
-            fileNameBase = '%s%s%s_%sx%s_%s' % (dlg.purpose, '$' * (dlg.wealth + 1), dlg.stageCtrl.GetValue(),
-                                                dlg.widthCtrl.GetValue(), dlg.depthCtrl.GetValue(),
-                                                self.exemplar.GetProp(32)[0])
-            buffer = struct.pack('III', 1697917002, 2835075954, IID)
-            buffer += struct.pack('II', 0, 0)
-            entry = SC4Entry(buffer, 0,
-                             os.path.join(self.parent.parent.rootFolder, '%s_%08x.SC4Lot' % (fileNameBase, IID)))
-            purposes = {'R': 1, 'CS': 2, 'CO': 3, 'IM': 7, 'ID': 6, 'IHT': 8, 'IR': 5}
-            props = []
-            props.append(CreateAProp(self.virtual_dat.properties[16], (16,)))
-            props.append(CreateAPropFromString(self.virtual_dat.properties[32], str(fileNameBase)))
-            props.append(CreateAProp(self.virtual_dat.properties[662775863], (int(dlg.stageCtrl.GetValue()),)))
-            props.append(CreateAProp(self.virtual_dat.properties[1246398704], (8,)))
-            props.append(CreateAProp(self.virtual_dat.properties[2297284489], (2,)))
-            props.append(CreateAProp(self.virtual_dat.properties[2297284496],
-                                     (int(dlg.widthCtrl.GetValue()), int(dlg.depthCtrl.GetValue()))))
-            zoning = self.virtual_dat.ComputeZoning(dlg.purpose, self.exemplar.GetProp(662775824)[1])
-            props.append(CreateAProp(self.virtual_dat.properties[2297284499], tuple(zoning)))
-            props.append(CreateAProp(self.virtual_dat.properties[2297284501], (dlg.wealth + 1,)))
-            props.append(CreateAProp(self.virtual_dat.properties[2297284502], (purposes[dlg.purpose],)))
-            props.append(CreateAProp(self.virtual_dat.properties[3420603383], (1,)))
-            currentID = 2297284864
-            objID = dt & 16777215
-            lotwidth = int(dlg.widthCtrl.GetValue())
-            lotdepth = int(dlg.depthCtrl.GetValue())
-            buildwidth = self.exemplar.GetProp(662775824)[0] / 16.0
-            builddepth = self.exemplar.GetProp(662775824)[2] / 16.0
-            posX = lotwidth / 2.0
-            posY = lotdepth / 2.0
-            xmin = posX - buildwidth / 2.0
-            ymin = posY - builddepth / 2.0
-            xmax = posX + buildwidth / 2.0
-            ymax = posY + builddepth / 2.0
-            posX = int(posX * 1048576)
-            posY = int(posY * 1048576)
-            xmin = int(xmin * 1048576)
-            ymin = int(ymin * 1048576)
-            xmax = int(xmax * 1048576)
-            ymax = int(ymax * 1048576)
-            families = self.exemplar.GetProp(662775920)
-            buildingID = self.exemplar.entry.tgi[2]
-            if families is not None:
-                lst = [
-                          lotBuildingChoiceSelf] + ['Family %s' % hex2str(f) for f in families]
-                dlg1 = wx.SingleChoiceDialog(self, lotBuildingChoiceMsg,
-                                             lotCreationTitle, lst, wx.CHOICEDLG_STYLE)
-                if dlg1.ShowModal() == wx.ID_OK:
-                    selected = dlg1.GetStringSelection()
-                    if selected != lotBuildingChoiceSelf:
-                        buildingID = int(selected[7:], 16)
-                    dlg1.Destroy()
-                else:
-                    return
-            v = [
-                0, 0, 2, posX, 0, posY, xmin, ymin, xmax, ymax, 0, objID, buildingID]
-            props.append(CreateAProp(self.virtual_dat.properties[currentID], v))
-            currentID += 1
-            objID += 1
-            baseTex = self.virtual_dat.baseTex[dlg.purpose, dlg.wealth]
-            for h in range(0, lotdepth):
-                for w in range(0, lotwidth):
-                    v = [
-                        2, 0, 0, w * 1048576 + 524288, 0, h * 1048576 + 524288, w * 1048576, h * 1048576,
-                                 (w + 1) * 1048576, (h + 1) * 1048576, 0, objID, baseTex]
-                    props.append(CreateAProp(self.virtual_dat.properties[currentID], v))
-                    currentID += 1
-                    objID += 1
-
-            props.append(CreateAProp(self.virtual_dat.properties[1771767972], (0.0,)))
-            Width = self.exemplar.GetProp(662775824)[0] + 0.3
-            Depth = self.exemplar.GetProp(662775824)[2] + 0.3
-            Height = self.exemplar.GetProp(662775824)[1]
-            MaxSlopeBeforeLotFoundation = eval(self.virtual_dat.MaxSlopeBeforeLotFoundation)
-            MaxSlopeAllowed = eval(self.virtual_dat.MaxSlopeAllowed)
-            props.append(CreateAProp(self.virtual_dat.properties[2297284498], (MaxSlopeBeforeLotFoundation,)))
-            props.append(CreateAProp(self.virtual_dat.properties[2297284504], (3379372341,)))
-            props.append(CreateAProp(self.virtual_dat.properties[2298271863], (2299228948,)))
-            props.append(CreateAProp(self.virtual_dat.properties[3919251084], (MaxSlopeAllowed,)))
-            props.sort(key=functools.cmp_to_key(lambda x, y: basic_cmp(x[2:2 + 8], y[2:2 + 8])))
-            buffer = 'EQZT1###\r\n' + 'ParentCohort=Key:{0x00000000,0x00000000,0x00000000}\r\n' + 'PropCount=0x%08x\r\n' % len(
-                props)
-            buffer += '\r\n'.join(props)
-            entry.content = entry.rawContent = buffer
-            exemplar = SC4Exemplar(entry, self.virtual_dat)
-            exemplar.entry = entry
-            entry.exemplar = exemplar
-            descriptor = LotDesc(entry)
-            entries = [entry]
-            entry.exemplar.Maj()
-            WriteADat(entry.fileName, entries, None, True)
-            self.virtual_dat.addEntries(entries, None, False, False)
-            self.parent.parent.tree.Recategorize(descriptor, False)
-            self.parent.open_lot_editor(descriptor, self.virtual_dat)
-        dlg.Destroy()
-        return
+        notebook.CloseCurrentTab()  # destroys this panel: use only locals from here
+        page = notebook.AddNewDesc(building_descriptor, vdat, False)
+        page.OnRebuildProperties(None)
+        page.exemplar.Maj()
+        page.bSave.Enable(False)
+        building.Maj()
+        lot.exemplar.Maj()
+        WriteADat(lot.fileName, entries, None, True)
+        notebook.AddNewDesc(descriptor, vdat, False)
 
     def OnDependenciesListing(self, event):
         dlg = DependenciesDlg(self.parent.parent, self.exemplar)
@@ -4993,13 +2411,188 @@ class NoteBookPanel(wx.Panel):
 
     def OnLotInfoDebug(self, event):
         self.exemplar.ReindexLotConfig(True)
-        frame = LotEditorWin(self, -1, 'LotPreview ' + self.descriptor.name, size=(800,
-                                                                                   800))
+        frame = LotEditorWin(self, -1, 'LotPreview ' + self.descriptor.name, size=(800, 800))
         frame.Display(self.exemplar, self.virtual_dat)
         frame.Show()
         self.lotEditorWin = frame
-        self.exemplar.modified = True
-        self.bSave.Enable(True)
+        self.MarkDirty()
+
+    def _open_lots_using(self, object_type):
+        """Open each lot with an object of *object_type* that is this exemplar or one of its families."""
+        self.openedLots = []
+        wx.BeginBusyCursor()
+        wanted = list(self.exemplar.GetProp(FAMILY) or []) + [self.exemplar.entry.tgi[2]]
+
+        def uses(desc):
+            for row_id in range(ROW_FIRST, ROW_LAST):
+                values = desc.exemplar.GetProp(row_id)
+                if values is None:
+                    return False
+                if values[0] == object_type and values[12] in wanted:
+                    return True
+            return False
+
+        for desc in filter(uses, self.virtual_dat.categories[210091300].descriptors):
+            self.openedLots.append(self.parent.AddNewDesc(desc, self.virtual_dat, False))
+        wx.EndBusyCursor()
+
+    def OnOpenLotWithBuilding(self, event):
+        self._open_lots_using(0)
+
+    def OnOpenLotWithProp(self, event):
+        self._open_lots_using(1)
+
+    def OnBuildingsFromLot(self, event):
+        building_id = None
+        for row_id in range(ROW_FIRST, ROW_LAST):
+            values = self.exemplar.GetProp(row_id)
+            if values is None:
+                break
+            if values[0] == 0:
+                building_id = values[12]
+                break
+        if building_id is None:
+            return
+        vdat = self.virtual_dat
+        found = []
+        if building_id in vdat.categories:
+            found = [d for d in vdat.categories[building_id].descriptors if d.exemplar.GetProp(16)[0] == 2]
+        if not found:
+            found = [d for d in vdat.categories[210746197].descriptors if d.exemplar.entry.tgi[2] == building_id]
+        for desc in found:
+            self.parent.AddNewDesc(desc, vdat, False)
+
+    # -- category rules, models and families
+
+    def OnRebuildProperties(self, event):
+        """With an *event* the user previews and picks the changes; with None all are applied."""
+        vdat, exemplar = self.virtual_dat, self.exemplar
+        categorized, included = GetCategories(vdat.rootCategory, self.descriptor)
+        if not categorized or not included:
+            return
+        category = vdat.categories[included[0][1]]
+        try:
+            filling_degree = exemplar.GetProp(FILLING_DEGREE)[0]
+        except Exception:
+            filling_degree = 0.5
+        if event is not None:
+            dlg = RecomputePreviewDialog(self, category, filling_degree)
+            try:
+                dlg.CentreOnParent()
+                if dlg.ShowModal() != wx.ID_OK:
+                    return
+                rows = dlg.SelectedRows()
+            finally:
+                dlg.Destroy()
+            if not rows:
+                return
+            for row in rows:
+                if row["status"] == recomputePreviewStatusRemove:
+                    exemplar.RemoveProp(row["id"])
+                elif row["line"]:
+                    exemplar.AddTextProp(row["line"])
+        else:
+            scope = recompute_scope(vdat, exemplar, category, self.parent.parent.GID, filling_degree)
+            lines = build_category_props_for_preset(vdat, exemplar, category, scope)
+            for prop_id in category.removeProperties.keys():
+                exemplar.RemoveProp(prop_id)
+            for line in lines:
+                exemplar.AddTextProp(line)
+        self._edited()
+        self.OnOpenLotWithBuilding(event)
+        if IsFromCategory(vdat.categories[2895100787], exemplar):
+            for page in self.openedLots:
+                page.OnRecomputeStage(event)
+
+    def OnRebuildOccupantSize(self, event):
+        if not self.view:
+            return
+        try:
+            box = model_occupant_bbox(self.view.viewingData[0])
+            if box is None:
+                raise ValueError('No readable model mesh for Occupant Size rebuild')
+            size = (round(clamp_to_tile(box[0]), 4), round(box[1], 4), round(clamp_to_tile(box[2]), 4))
+        except Exception:
+            logger.exception('Failed to rebuild Occupant Size from model')
+            return
+        if self.exemplar.AddTextProp(text_line(self.virtual_dat, OCCUPANT_SIZE, '%f,%f,%f' % size)):
+            self._edited()
+
+    def OnOpenFamily(self, event):
+        family = self.exemplar.GetProp(FAMILY)[self.familyMenuIDs.index(event.GetId())]
+        for desc in self.virtual_dat.categories[family].descriptors:
+            self.parent.AddNewDesc(desc, self.virtual_dat, False)
+
+    def OnConvertLotBuilding(self, event):
+        """Wizard that clones or overrides a lot and building pair."""
+        try:
+            self._convert_lot_building()
+        except Exception as exc:
+            logger.exception('Lot/building conversion failed')
+            wx.MessageBox(str(exc), convertBuildingFailedTitle, wx.OK | wx.ICON_ERROR, self)
+
+    def _convert_lot_building(self):
+        vdat = self.virtual_dat
+
+        def pick(message, title, descriptors):
+            choices = ['%s  [0x%08X-0x%08X-0x%08X]' % (d.name, *d.exemplar.entry.tgi) for d in descriptors]
+            index = self._ask_choice(message, title, choices, 'GetSelection')
+            return None if index is None else descriptors[index]
+
+        kind = self.exemplar.GetProp(16)[0]
+        if kind == 16:
+            lot = self.descriptor
+        else:
+            lots = vdat.FindAllLotsFromBuilding(self.exemplar) if kind == 2 else None
+            if not lots:
+                raise ValueError(convertBuildingSourceNotFound)
+            lot = lots[0] if len(lots) == 1 else pick(convertBuildingSelectLotMessage, convertBuildingSelectLotTitle,
+                                                      lots)
+            if lot is None:
+                return
+        if len(lot_building_rows(lot.exemplar)) != 1:
+            raise ValueError(convertBuildingAmbiguousRow)
+        candidates = source_building_candidates(vdat, lot.exemplar, self.exemplar if kind == 2 else None)
+        if not candidates:
+            raise ValueError(convertBuildingSourceNotFound)
+        building = candidates[0] if len(candidates) == 1 else pick(
+            convertBuildingSelectFamilyMessage, convertBuildingSelectFamilyTitle, candidates)
+        if building is None:
+            return
+        categories = list_convertible_categories(vdat.categories.get(BUILDINGS_CATEGORY))
+        if not categories:
+            raise ValueError(convertBuildingNoCategories)
+        wizard = ConvertLotBuildingDialog(self, categories, lot.name, lot.exemplar.entry.tgi, building.name,
+                                          building.exemplar.entry.tgi, building.name)
+        selection = _modal(wizard, 'GetSelection')
+        if selection is None:
+            return
+        frame = self.parent.parent
+        override = selection['mode'] == MODE_OVERRIDE
+        result = build_conversion(vdat, building, lot.exemplar, selection, override, frame.GID, frame.rootFolder)
+        entries, file_name = result['entries'], result['file']
+        if result['icon_iid'] is not None:
+            icon = _render_lot_icon(self, vdat, lot.exemplar, convertBuildingIconPreviewTitle)
+            entries.append(new_entry((PNG_TYPE, PIM_GROUP, result['icon_iid']), file_name, _png_bytes(icon)))
+        entries = list({entry.tgi: entry for entry in entries}.values())
+        write_entries_atomic(file_name, entries)
+        if override:
+            remove_descriptors_for_tgis(vdat, result['tgis'])
+        vdat.addEntries(entries, None, False, False)
+        new_building, new_lot = BuildingDesc(result['building']), LotDesc(result['lot'])
+        frame.tree.Recategorize(new_building, False, False)
+        frame.tree.Recategorize(new_lot, False, True)
+        if override:
+            # Open tabs still hold the replaced entries with the same TGIs.
+            self.parent.RefreshOpenDescriptor(new_building, vdat)
+            self.parent.RefreshOpenDescriptor(new_lot, vdat)
+        self.parent.open_lot_editor(new_lot, vdat)
+        logger.info('Converted lot "%s" with building "%s" to %s (%s), wrote %s', lot.name, building.name,
+                    selection['category'].Name, result['kind'], file_name)
+        wx.MessageBox(convertBuildingSuccess % file_name, convertBuildingSuccessTitle, wx.OK | wx.ICON_INFORMATION,
+                      self)
+
+    # -- T21
 
     def OnOpenT21Editor(self, event):
         if self.exemplar.IsT21():
@@ -5020,801 +2613,166 @@ class NoteBookPanel(wx.Panel):
             result = dlg.ShowModal()
             if dlg.copy_requested:
                 wx.CallAfter(self.copy_t21, self.descriptor)
-                return
-            if result == wx.ID_OK and not read_only:
-                if dlg.apply_to_exemplar():
-                    self.descriptor.name = self._safe_exemplar_name()
-                    if isinstance(self.descriptor, T21Desc):
-                        self.virtual_dat.RefreshT21Descriptor(self.descriptor, self.exemplar)
-                    self._show_name_in_tab()
-                    self.listProperties.DeleteAllItems()
-                    self.FillTheList()
-                    self.MarkDirty()
-                    self.parent.parent.listItems.Refresh()
-                    ed = getattr(self, 'lotEditorWin', None)
-                    if ed is not None and bool(ed):
-                        ed.RefreshT21State()
+            elif result == wx.ID_OK and not read_only and dlg.apply_to_exemplar():
+                self.descriptor.name = self._safe_exemplar_name()
+                if isinstance(self.descriptor, T21Desc):
+                    self._refresh_t21_descriptor()
+                self._show_name_in_tab()
+                self._refill()
+                self.MarkDirty()
+                self.parent.parent.listItems.Refresh()
+                self._refresh_t21_editor()
         finally:
             dlg.Destroy()
 
     def _open_t21_desc_from_inspector(self, desc):
         return self.parent.open_t21_editor(desc, self.virtual_dat)
 
-    def _publish_new_t21_entry(self, entry, is_override=False, shadowed=False, open_tab=True):
-        return publish_new_t21_entry(self.parent, self.virtual_dat, entry, is_override, shadowed, open_tab)
-
     def copy_t21(self, desc, modes=None, open_tab=True):
-        """Ask how to copy *desc*, write the copy, and open it if *open_tab*. Returns the new descriptor or None."""
+        """Ask how to copy *desc*, write the copy and open it if *open_tab*. Returns the new descriptor or None."""
         from .T21ManagerDlg import COPY_OVERRIDE, COPY_REMOVE, COPY_VARIANT
 
         frame = self.parent.parent
-        choice = _ask_t21_copy(self, self.virtual_dat, _plugins_folder(frame), name=desc.name,
-                               src_path=desc.fileName, gid=desc.tgi[1],
+        choice = _ask_t21_copy(self, self.virtual_dat, getattr(frame, 'rootFolder', '') or _default_plugins_root(),
+                               name=desc.name, src_path=desc.fileName, gid=desc.tgi[1],
                                modes=modes or (COPY_OVERRIDE, COPY_VARIANT, COPY_REMOVE),
                                scan_jobs=getattr(frame, 'scanJobs', ()), tgi=desc.tgi)
         if choice is None:
             return None
         mode, path, iid, _name, wins = choice
         try:
-            entry, _ex = build_t21_copy(mode, desc.entry, self.virtual_dat, path, new_iid=iid,
-                                        append_existing=os.path.exists(path), maxis_folder=self._maxis_folder())
+            entry, _exemplar = build_t21_copy(mode, desc.entry, self.virtual_dat, path, new_iid=iid,
+                                              append_existing=os.path.exists(path), maxis_folder=self._maxis_folder())
         except Exception as exc:
             logger.exception('Copying T21 %s to %s failed', desc.name, path)
             wx.MessageBox(str(exc), LEXT21CopyFailedTitle, wx.OK | wx.ICON_ERROR, self)
             return None
-        return self._publish_new_t21_entry(entry, is_override=mode in SAME_ID_MODES, shadowed=not wins,
-                                           open_tab=open_tab)
+        return publish_new_t21_entry(self.parent, self.virtual_dat, entry, mode in SAME_ID_MODES, not wins, open_tab)
 
     def OnCopyT21(self, event):
         if isinstance(self.descriptor, T21Desc):
             self.copy_t21(self.descriptor)
 
+    # -- conversions
+
     def OnConvertReward(self, event):
-        ogs = list(self.exemplar.GetProp(2854081430))
-        ogs.append(5387)
-        newOGS = CreateAPropFromString(self.virtual_dat.properties[2854081430], ','.join([hex2str(v) for v in ogs]))
-        self.exemplar.AddTextProp(newOGS)
-        cityEx = CreateAPropFromString(self.virtual_dat.properties[3928885131], hex2str(self.exemplar.entry.tgi[2]))
-        self.exemplar.AddTextProp(cityEx)
-        condBuilding = CreateAPropFromString(self.virtual_dat.properties[3929147896], 'True')
-        self.exemplar.AddTextProp(condBuilding)
-        h = random.randint(0, 15)
-        iid = 268435455 & self.exemplar.entry.tgi[2]
-        buffer = struct.pack('III', 3395543715, 1247710966, iid)
-        newVal = '--#-package:%s# -- package signature'
-        newVal = newVal % hex2str(iid)[2:]
-        buffer += struct.pack('II', 0, 4 + len(newVal))
-        luaEntry = SC4Entry(buffer, 0, self.exemplar.entry.fileName)
-        buffer = newVal
-        luaEntry.content = buffer
-        luaEntry.Maj()
-        self.virtual_dat.addEntries([luaEntry], None, False, False)
-        self.listProperties.DeleteAllItems()
-        self.FillTheList()
+        vdat, exemplar = self.virtual_dat, self.exemplar
+        groups = list(exemplar.GetProp(OCCUPANT_GROUPS)) + [5387]
+        iid = exemplar.entry.tgi[2]
+        for prop_id, value in ((OCCUPANT_GROUPS, ','.join(hex2str(v) for v in groups)), (3928885131, hex2str(iid)),
+                               (3929147896, 'True')):
+            exemplar.AddTextProp(text_line(vdat, prop_id, value))
+        iid &= 0x0FFFFFFF
+        signature = '--#-package:%s# -- package signature' % hex2str(iid)[2:]
+        lua = new_entry((3395543715, 1247710966, iid), exemplar.entry.fileName, signature)
+        vdat.addEntries([lua], None, False, False)
+        self._refill()
         self.bSave.Enable(True)
         self.parent.parent.tree.Recategorize(self.descriptor)
-        return
+
+    def _set_resource_key(self, prop_id, values, drop):
+        self.exemplar.AddTextProp(text_line(self.virtual_dat, prop_id, ','.join(hex2str(v) for v in values)))
+        for other in drop:
+            self.exemplar.RemoveProp(other)
+        self._edited()
 
     def OnConvertToRKT4(self, event):
-        rkt0 = self.exemplar.GetProp(662775840)
-        rkt1 = self.exemplar.GetProp(662775841)
-        if rkt0 is not None:
-            values = [
-                0, 0, 0, 0, 662775840, rkt0[0], rkt0[1], rkt0[2]]
-        elif rkt1 is not None:
-            values = [
-                0, 0, 0, 0, 662775841, rkt1[0], rkt1[1], rkt1[2]]
-        else:
+        source, key = RKT0, self.exemplar.GetProp(RKT0)
+        if key is None:
+            source, key = RKT1, self.exemplar.GetProp(RKT1)
+        if key is None:
             logger.warning('No RKT4 or RKT1 property found')
-        newPropStr = CreateAPropFromString(self.virtual_dat.properties[662775844],
-                                           ','.join([hex2str(v) for v in values]))
-        try:
-            self.exemplar.AddTextProp(newPropStr)
-            self.exemplar.RemoveProp(662775840)
-            self.exemplar.RemoveProp(662775841)
-        except Exception:
-            raise
-            return
+        self._set_resource_key(RKT4, [0, 0, 0, 0, source, key[0], key[1], key[2]], (RKT0, RKT1))
 
-        self.listProperties.DeleteAllItems()
-        self.FillTheList()
-        self.bSave.Enable(True)
-        self.descriptor.name = self._safe_exemplar_name()
-        self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-        self.parent.parent.listItems.Refresh()
-        return
+    def _convert_to_simple_key(self, target, other, warning):
+        """RKT0 or RKT1 from the last RKT4 state, else from *other*."""
+        rkt4, key = self.exemplar.GetProp(RKT4), self.exemplar.GetProp(other)
+        values = []
+        if rkt4 is not None:
+            values = rkt4[-3:]
+        elif key is not None:
+            values = key[:3]
+        else:
+            logger.warning(warning)
+        self._set_resource_key(target, values, (RKT4, other))
 
     def OnConvertToRKT0(self, event):
-        rkt4 = self.exemplar.GetProp(662775844)
-        rkt1 = self.exemplar.GetProp(662775841)
-        values = []
-        if rkt4 is not None:
-            values = [
-                rkt4[-3], rkt4[-2], rkt4[-1]]
-        elif rkt1 is not None:
-            values = [
-                rkt1[0], rkt1[1], rkt1[2]]
-        else:
-            logger.warning('No RKT4 or RKT1 property found')
-        newPropStr = CreateAPropFromString(self.virtual_dat.properties[662775840],
-                                           ','.join([hex2str(v) for v in values]))
-        try:
-            self.exemplar.AddTextProp(newPropStr)
-            self.exemplar.RemoveProp(662775844)
-            self.exemplar.RemoveProp(662775841)
-        except Exception:
-            raise
-            return
-
-        self.listProperties.DeleteAllItems()
-        self.FillTheList()
-        self.bSave.Enable(True)
-        self.descriptor.name = self._safe_exemplar_name()
-        self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-        self.parent.parent.listItems.Refresh()
-        return
+        self._convert_to_simple_key(RKT0, RKT1, 'No RKT4 or RKT1 property found')
 
     def OnConvertToRKT1(self, event):
-        rkt0 = self.exemplar.GetProp(662775840)
-        rkt4 = self.exemplar.GetProp(662775844)
-        values = []
-        if rkt4 is not None:
-            values = [
-                rkt4[-3], rkt4[-2], rkt4[-1]]
-        elif rkt0 is not None:
-            values = [
-                rkt0[0], rkt0[1], rkt0[2]]
-        else:
-            logger.warning('No RKT4 or RKT0 property found')
-        newPropStr = CreateAPropFromString(self.virtual_dat.properties[662775841],
-                                           ','.join([hex2str(v) for v in values]))
-        try:
-            self.exemplar.AddTextProp(newPropStr)
-            self.exemplar.RemoveProp(662775840)
-            self.exemplar.RemoveProp(662775844)
-        except Exception:
-            raise
-            return
+        self._convert_to_simple_key(RKT1, RKT0, 'No RKT4 or RKT0 property found')
 
-        self.listProperties.DeleteAllItems()
-        self.FillTheList()
-        self.bSave.Enable(True)
-        self.descriptor.name = self._safe_exemplar_name()
-        self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-        self.parent.parent.listItems.Refresh()
-        return
+    # -- names and descriptions
 
-    def OnOpenLotWithBuilding(self, event):
-        self.openedLots = []
-        wx.BeginBusyCursor()
-        if self.exemplar.GetProp(662775920) is not None:
-            possibles = list(self.exemplar.GetProp(662775920)) + [self.exemplar.entry.tgi[2]]
-        else:
-            possibles = [
-                self.exemplar.entry.tgi[2]]
-
-        def UseThisIID(desc):
-            for lcp in range(2297284864, 2297286143):
-                values = desc.exemplar.GetProp(lcp)
-                if values is None:
-                    return False
-                if values[0] == 0:
-                    if values[12] in possibles:
-                        return True
-
-            return False
-
-        descs = filter(UseThisIID, self.virtual_dat.categories[210091300].descriptors)
-        for desc in descs:
-            self.openedLots.append(self.parent.AddNewDesc(desc, self.virtual_dat, False))
-
-        wx.EndBusyCursor()
-        return
-
-    def OnOpenLotWithProp(self, event):
-        self.openedLots = []
-        wx.BeginBusyCursor()
-        if self.exemplar.GetProp(662775920) is not None:
-            possibles = list(self.exemplar.GetProp(662775920)) + [self.exemplar.entry.tgi[2]]
-        else:
-            possibles = [
-                self.exemplar.entry.tgi[2]]
-
-        def UseThisIID(desc):
-            for lcp in range(2297284864, 2297286143):
-                values = desc.exemplar.GetProp(lcp)
-                if values is None:
-                    return False
-                if values[0] == 1:
-                    if values[12] in possibles:
-                        return True
-
-            return False
-
-        descs = filter(UseThisIID, self.virtual_dat.categories[210091300].descriptors)
-        for desc in descs:
-            self.openedLots.append(self.parent.AddNewDesc(desc, self.virtual_dat, False))
-
-        wx.EndBusyCursor()
-        return
-
-    def OnBuildingsFromLot(self, event):
-        buildingID = None
-        for lcp in range(2297284864, 2297286143):
-            values = self.exemplar.GetProp(lcp)
-            if values is None:
-                break
-            if values[0] == 0:
-                buildingID = values[12]
-                break
-
-        if buildingID is None:
-            return
-        if buildingID in self.virtual_dat.categories:
-            bOk = False
-            for desc in self.virtual_dat.categories[buildingID].descriptors:
-                if desc.exemplar.GetProp(16)[0] == 2:
-                    bOk = True
-                    self.parent.AddNewDesc(desc, self.virtual_dat, False)
-
-            if bOk:
-                return
-        possibles = filter(lambda desc: desc.exemplar.entry.tgi[2] == buildingID,
-                           self.virtual_dat.categories[210746197].descriptors)
-        for desc in possibles:
-            self.parent.AddNewDesc(desc, self.virtual_dat, False)
-
-        return
-
-    def OnRebuildProperties(self, event):
-        bCategorized, includedCats = GetCategories(self.virtual_dat.rootCategory, self.descriptor)
-        if not bCategorized or len(includedCats) == 0:
-            return
-        category = self.virtual_dat.categories[includedCats[0][1]]
-        try:
-            fillingDegree = self.exemplar.GetProp(662775825)[0]
-        except Exception:
-            fillingDegree = 0.5
-
-        if event is not None:
-            dlg = RecomputePreviewDialog(self, category, fillingDegree)
-            try:
-                dlg.CentreOnParent()
-                if dlg.ShowModal() != wx.ID_OK:
-                    return
-                rows = dlg.SelectedRows()
-            finally:
-                dlg.Destroy()
-            if not rows:
-                return
-            for row in rows:
-                if row["status"] == recomputePreviewStatusRemove:
-                    self.exemplar.RemoveProp(row["id"])
-                elif row["line"]:
-                    self.exemplar.AddTextProp(row["line"])
-        else:
-            scope = _recompute_scope(
-                self.virtual_dat, self.exemplar, category,
-                self.parent.parent.GID, fillingDegree)
-            props = build_category_props_for_preset(
-                self.virtual_dat, self.exemplar, category, scope)
-            for prop in category.removeProperties.keys():
-                self.exemplar.RemoveProp(prop)
-            for prop in props:
-                self.exemplar.AddTextProp(prop)
-
-        self.listProperties.DeleteAllItems()
-        self.FillTheList()
-        self.bSave.Enable(True)
-        self.descriptor.name = self._safe_exemplar_name()
-        self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-        self.parent.parent.listItems.Refresh()
-        self.OnOpenLotWithBuilding(event)
-        if IsFromCategory(self.virtual_dat.categories[2895100787], self.exemplar):
-            for p in self.openedLots:
-                p.OnRecomputeStage(event)
-
-        return
-
-    def OnRebuildOccupantSize(self, event):
-        if self.view:
-            try:
-                bbox = _model_occupant_bbox(self.view.viewingData[0])
-                if bbox is None:
-                    raise ValueError('No readable model mesh for Occupant Size rebuild')
-                Height = round(bbox[1], 4)
-                Width = round(clamp_to_tile(bbox[0]), 4)
-                Depth = round(clamp_to_tile(bbox[2]), 4)
-            except Exception:
-                logger.exception('Failed to rebuild Occupant Size from model')
-                return None
-
-            newPropStr = CreateAPropFromString(self.virtual_dat.properties[662775824],
-                                               '%f,%f,%f' % (Width, Height, Depth))
-            if not self.exemplar.AddTextProp(newPropStr):
-                return None
-            self.listProperties.DeleteAllItems()
-            self.FillTheList()
-            self.bSave.Enable(True)
-            self.descriptor.name = self._safe_exemplar_name()
-            self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-            self.parent.parent.listItems.Refresh()
-        return None
-
-    def OnOpenFamily(self, event):
-        idMenu = event.GetId()
-        familyIdx = self.familyMenuIDs.index(idMenu)
-        family = self.exemplar.GetProp(662775920)[familyIdx]
-        for desc in self.virtual_dat.categories[family].descriptors:
-            self.parent.AddNewDesc(desc, self.virtual_dat, False)
-
-    def OnConvertLotBuilding(self, event):
-        """Run the clone/override wizard for an existing lot/building pair."""
-        try:
-            exemplar_type = self.exemplar.GetProp(16)[0]
-            preferred_building = self.exemplar if exemplar_type == 2 else None
-            if exemplar_type == 16:
-                lot_descriptor = self.descriptor
-            elif exemplar_type == 2:
-                lots = self.virtual_dat.FindAllLotsFromBuilding(self.exemplar)
-                if not lots:
-                    raise ValueError(convertBuildingSourceNotFound)
-                lot_descriptor = lots[0]
-                if len(lots) > 1:
-                    choices = [
-                        '%s  [%s]' % (desc.name, _conversion_tgi_text(desc.exemplar.entry.tgi))
-                        for desc in lots
-                    ]
-                    dialog = wx.SingleChoiceDialog(
-                        self, convertBuildingSelectLotMessage, convertBuildingSelectLotTitle,
-                        choices, wx.CHOICEDLG_STYLE,
-                    )
-                    try:
-                        if dialog.ShowModal() != wx.ID_OK:
-                            return
-                        lot_descriptor = lots[dialog.GetSelection()]
-                    finally:
-                        dialog.Destroy()
-            else:
-                raise ValueError(convertBuildingSourceNotFound)
-
-            lot_exemplar = lot_descriptor.exemplar
-            building_rows = _lot_building_rows(lot_exemplar)
-            if len(building_rows) != 1:
-                raise ValueError(convertBuildingAmbiguousRow)
-            candidates = _source_building_candidates(
-                self.virtual_dat, lot_exemplar, preferred_building
-            )
-            if not candidates:
-                raise ValueError(convertBuildingSourceNotFound)
-            building_descriptor = candidates[0]
-            if len(candidates) > 1:
-                choices = [
-                    '%s  [%s]' % (desc.name, _conversion_tgi_text(desc.exemplar.entry.tgi))
-                    for desc in candidates
-                ]
-                dialog = wx.SingleChoiceDialog(
-                    self, convertBuildingSelectFamilyMessage, convertBuildingSelectFamilyTitle,
-                    choices, wx.CHOICEDLG_STYLE,
-                )
-                try:
-                    if dialog.ShowModal() != wx.ID_OK:
-                        return
-                    building_descriptor = candidates[dialog.GetSelection()]
-                finally:
-                    dialog.Destroy()
-
-            categories = list_convertible_categories(
-                self.virtual_dat.categories.get(0x0C8FBB55)
-            )
-            if not categories:
-                raise ValueError(convertBuildingNoCategories)
-            default_name = building_descriptor.name
-            wizard = ConvertLotBuildingDialog(
-                self, categories,
-                lot_descriptor.name, lot_exemplar.entry.tgi,
-                building_descriptor.name, building_descriptor.exemplar.entry.tgi,
-                default_name,
-            )
-            try:
-                if wizard.ShowModal() != wx.ID_OK:
-                    return
-                selection = wizard.GetSelection()
-            finally:
-                wizard.Destroy()
-
-            category = selection['category']
-            target_kind = selection['target_kind']
-            name = selection['name']
-            override_mode = selection['mode'] == MODE_OVERRIDE
-            lot_size = lot_exemplar.GetProp(0x88EDC790)
-            if lot_size is None or len(lot_size) < 2:
-                raise ValueError(convertBuildingMissingLotSize)
-
-            if override_mode:
-                building_tgi, lot_tgi = _conversion_pair_tgis(
-                    building_descriptor.exemplar.entry.tgi,
-                    lot_exemplar.entry.tgi,
-                    self.parent.parent.GID, True,
-                )
-            else:
-                prefixes = [
-                    (_BUILDING_EXEMPLAR_TYPE, self.parent.parent.GID),
-                    (_BUILDING_EXEMPLAR_TYPE, _LOT_EXEMPLAR_GROUP),
-                    (_PNG_ICON_TYPE, _PIM_RESOURCE_GROUP),
-                ]
-                prefixes.extend(
-                    (_LTEXT_TYPE, _PIM_RESOURCE_GROUP + offset) for offset in offsetGID
-                )
-                prefixes.extend(
-                    (_LTEXT_TYPE, self.parent.parent.GID + offset) for offset in offsetGID
-                )
-                iid = _allocate_conversion_iid(self.virtual_dat, prefixes)
-                building_tgi, lot_tgi = _conversion_pair_tgis(
-                    building_descriptor.exemplar.entry.tgi,
-                    lot_exemplar.entry.tgi,
-                    self.parent.parent.GID, False, iid,
-                )
-
-            conversion_settings = config.load_conversion()
-            template_key = (
-                'OverrideLotBuildingFilename'
-                if override_mode
-                else 'ConvertedLotBuildingFilename'
-            )
-            stem = _conversion_filename_stem(
-                conversion_settings[template_key],
-                name=name,
-                source=building_descriptor.name,
-                category=category.Name,
-                gid=self.parent.parent.GID,
-                building_iid=building_tgi[2],
-                lot_iid=lot_tgi[2],
-            )
-            if override_mode:
-                output_directory = _override_output_directory(
-                    self.parent.parent.rootFolder,
-                    conversion_settings['OverrideOutputDirectory'],
-                )
-                file_name = _unused_output_path(output_directory, stem, '.dat')
-            else:
-                file_name = _unused_output_path(self.parent.parent.rootFolder, stem, '.SC4Lot')
-
-            building_entry = _build_converted_building_entry(
-                self.virtual_dat, building_descriptor.exemplar, category, name,
-                building_tgi, lot_size, file_name, self.parent.parent.GID,
-            )
-            target_config = _conversion_lot_configuration(
-                self.virtual_dat, building_entry.exemplar, category, lot_size
-            )
-            if target_config['kind'] != target_kind:
-                raise ValueError(convertBuildingUnsupportedCategory)
-            lot_entry, _removed_te = _build_converted_lot_entry(
-                self.virtual_dat, lot_exemplar, building_tgi[2], target_config,
-                name, lot_tgi, file_name, override_mode,
-            )
-            entries = [building_entry, lot_entry]
-            entries.extend(_finish_building_text_resources(
-                self.virtual_dat, building_descriptor.exemplar, building_entry,
-                file_name, override_mode,
-            ))
-
-            if target_kind == 'ploppable':
-                source_icon = building_descriptor.exemplar.GetProp(_BUILDING_ITEM_ICON)
-                icon_iid = (
-                    source_icon[0]
-                    if override_mode and source_icon
-                    else lot_tgi[2]
-                )
-                building_entry.exemplar.AddTextProp(CreateAProp(
-                    self.virtual_dat.properties[0x6A871B82], (building_tgi[2],)
-                ))
-                building_entry.exemplar.AddTextProp(CreateAProp(
-                    self.virtual_dat.properties[_BUILDING_ITEM_ICON], (icon_iid,)
-                ))
-                building_entry.exemplar.AddTextProp(CreateAProp(
-                    self.virtual_dat.properties[_BUILDING_LOT_RESOURCE_KEY], (lot_tgi[2],)
-                ))
-                building_entry.exemplar.Maj()
-                entries.append(_render_conversion_icon(
-                    self, self.virtual_dat, lot_exemplar, file_name, icon_iid
-                ))
-
-            entries = _deduplicate_entries(entries)
-            _write_entries_atomic(file_name, entries)
-
-            if override_mode:
-                _remove_descriptors_for_tgis(
-                    self.virtual_dat, (building_tgi, lot_tgi)
-                )
-            self.virtual_dat.addEntries(entries, None, False, False)
-            new_building_descriptor = BuildingDesc(building_entry)
-            new_lot_descriptor = LotDesc(lot_entry)
-            self.parent.parent.tree.Recategorize(new_building_descriptor, False, False)
-            self.parent.parent.tree.Recategorize(new_lot_descriptor, False, True)
-            if override_mode:
-                # The source tabs may still hold descriptors for the original
-                # entries with these same TGIs. Refresh them before normal tab
-                # de-duplication can select the stale objects again.
-                self.parent.RefreshOpenDescriptor(new_building_descriptor, self.virtual_dat)
-                self.parent.RefreshOpenDescriptor(new_lot_descriptor, self.virtual_dat)
-            self.parent.open_lot_editor(new_lot_descriptor, self.virtual_dat)
-            logger.info(
-                'Converted lot "%s" with building "%s" to %s (%s), wrote %s',
-                lot_descriptor.name, building_descriptor.name,
-                category.Name, target_kind, file_name,
-            )
-            wx.MessageBox(
-                convertBuildingSuccess % file_name,
-                convertBuildingSuccessTitle, wx.OK | wx.ICON_INFORMATION, self,
-            )
-        except Exception as exc:
-            logger.exception('Lot/building conversion failed')
-            wx.MessageBox(
-                str(exc), convertBuildingFailedTitle,
-                wx.OK | wx.ICON_ERROR, self,
-            )
+    def _new_ltext(self, text, tgi, file_name):
+        entry = make_ltext_entry(*tgi, text, file_name)
+        self.virtual_dat.addEntries([entry], None, False, False)
+        return entry
 
     def DuplicateLTEXTEntry(self, exemplar, utxt, t, g, i):
-        newVal = encode_sc4_text(utxt)
-        buffer = struct.pack('III', t, g, i)
-        buffer += struct.pack('II', 0, 4 + len(newVal))
-        ltextEntry = SC4Entry(buffer, 0, exemplar.entry.fileName)
-        buffer = struct.pack('H', len(utxt))
-        buffer += struct.pack('H', 4096)
-        buffer += newVal
-        ltextEntry.content = buffer
-        ltextEntry.Maj()
-        self.virtual_dat.addEntries([ltextEntry], None, False, False)
-        return ltextEntry
+        return self._new_ltext(utxt, (t, g, i), exemplar.entry.fileName)
 
     def CreateLTEXTEntry(self, utxt, t, g, i, propid2add, propid2remove=0):
-        newVal = encode_sc4_text(utxt)
-        buffer = struct.pack('III', t, g, i)
-        buffer += struct.pack('II', 0, 4 + len(newVal))
-        ltextEntry = SC4Entry(buffer, 0, self.exemplar.entry.fileName)
-        buffer = struct.pack('H', len(utxt))
-        buffer += struct.pack('H', 4096)
-        buffer += newVal
-        ltextEntry.content = buffer
-        ltextEntry.Maj()
-        self.virtual_dat.addEntries([ltextEntry], None, False, False)
+        """Add an LTEXT, point *propid2add* at it instead of *propid2remove*, and save the file."""
+        entry = self._new_ltext(utxt, (t, g, i), self.exemplar.entry.fileName)
         self.exemplar.RemoveProp(propid2remove)
         if propid2add:
-            newPropStr = CreateAPropFromString(self.virtual_dat.properties[propid2add],
-                                               '0x%08X,0x%08X,0x%08X' % (t, g, i))
-            self.exemplar.AddTextProp(newPropStr)
-        self.InternalSave(ltextEntry.fileName)
-        self.listProperties.DeleteAllItems()
-        self.FillTheList()
+            self.exemplar.AddTextProp(text_line(self.virtual_dat, propid2add, '0x%08X,0x%08X,0x%08X' % (t, g, i)))
+        self.InternalSave(entry.fileName)
+        self._refill()
         if propid2add:
             self.bSave.Enable(True)
         self.descriptor.name = self._safe_exemplar_name()
         self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
         self.parent.parent.listItems.Refresh()
-        return
+
+    def _raw_text(self, *prop_ids):
+        """Raw value of the first of *prop_ids* that the exemplar has."""
+        for prop_id in prop_ids[:-1]:
+            found = self.exemplar.GetPropObject(prop_id)
+            if found is not None:
+                return found.rawdata
+        return self.exemplar.GetPropObject(prop_ids[-1]).rawdata
+
+    def _add_language(self, key_prop, group, number):
+        text = decode_sc4_string_prop(self._raw_text(32))
+        key = self.exemplar.GetProp(key_prop)
+        if key:
+            existing = next(filter(None, language_entries(self.virtual_dat, key)), None)
+            if existing is not None:
+                text = ltext_of(existing)
+        self.CreateLTEXTEntry(text, LTEXT_TYPE, group + offsetGID[number], self.exemplar.entry.tgi[2], 0)
 
     def OnAddLangUVNK(self, event):
-        idMenu = event.GetId()
-        txt = self.exemplar.GetPropObject(32).rawdata
-        utxt = decode_sc4_string_prop(txt)
-
-        UVNK = self.exemplar.GetProp(2319542937)
-        if UVNK:
-            uvnks = [self.virtual_dat.getEntry(UVNK[0], UVNK[1] + i, UVNK[2]) for i in offsetGID]
-            for i, uvnk in enumerate(uvnks):
-                if uvnk:
-                    uvnk.read_file(None, True, True)
-                    try:
-                        utxt = decode_sc4_text(uvnk.content[4:])
-                    except UnicodeDecodeError:
-                        utxt = uvnk.content.decode('utf-8', errors='replace')
-
-                    break
-
-        idx = self.AddLangUVNK_IDs.index(idMenu)
-        self.CreateLTEXTEntry(utxt, 539399691, 1782082854 + offsetGID[idx], self.exemplar.entry.tgi[2], 0)
-        return
-
-    def OnConvertToUVNK(self, event):
-        try:
-            txt = self.exemplar.GetPropObject(2308635565).rawdata
-        except Exception:
-            txt = self.exemplar.GetPropObject(32).rawdata
-
-        utxt = decode_sc4_string_prop(txt)
-
-        if self.exemplar.GetProp(1788208387) and self.exemplar.GetProp(1788208387)[0]:
-            newProp = CreateAProp(self.virtual_dat.properties[1788208387], (False,))
-            self.exemplar.AddTextProp(newProp)
-        self.CreateLTEXTEntry(utxt, 539399691, 1782082854, self.exemplar.entry.tgi[2], 2319542937, 2308635565)
+        self._add_language(UVNK, PIM_GROUP, self.AddLangUVNK_IDs.index(event.GetId()))
 
     def OnAddLangIDK(self, event):
-        idMenu = event.GetId()
-        txt = self.exemplar.GetPropObject(32).rawdata
-        utxt = decode_sc4_string_prop(txt)
+        self._add_language(IDK, self.exemplar.entry.tgi[1], self.AddLangIDK_IDs.index(event.GetId()))
 
-        IDK = self.exemplar.GetProp(3393284789)
-        if IDK:
-            idks = [self.virtual_dat.getEntry(IDK[0], IDK[1] + i, IDK[2]) for i in offsetGID]
-            for i, idk in enumerate(idks):
-                if idk:
-                    idk.read_file(None, True, True)
-                    try:
-                        utxt = decode_sc4_text(idk.content[4:])
-                    except UnicodeDecodeError:
-                        utxt = idk.content.decode('utf-8', errors='replace')
+    def _clear_name_flag(self):
+        if self.exemplar.GetProp(1788208387) and self.exemplar.GetProp(1788208387)[0]:
+            self.exemplar.AddTextProp(prop_line(self.virtual_dat, 1788208387, (False,)))
 
-                    break
-
-        idx = self.AddLangIDK_IDs.index(idMenu)
-        self.CreateLTEXTEntry(utxt, 539399691, self.exemplar.entry.tgi[1] + offsetGID[idx], self.exemplar.entry.tgi[2],
-                              0)
-        return
+    def OnConvertToUVNK(self, event):
+        text = decode_sc4_string_prop(self._raw_text(ITEM_NAME, 32))
+        self._clear_name_flag()
+        self.CreateLTEXTEntry(text, LTEXT_TYPE, PIM_GROUP, self.exemplar.entry.tgi[2], UVNK, ITEM_NAME)
 
     def OnConvertToIDK(self, event):
-        txt = self.exemplar.GetPropObject(2317746857).rawdata
-        utxt = decode_sc4_string_prop(txt)
-
-        self.CreateLTEXTEntry(utxt, 539399691, self.exemplar.entry.tgi[1], self.exemplar.entry.tgi[2], 3393284789,
-                              2317746857)
+        text = decode_sc4_string_prop(self._raw_text(ITEM_DESCRIPTION))
+        tgi = self.exemplar.entry.tgi
+        self.CreateLTEXTEntry(text, LTEXT_TYPE, tgi[1], tgi[2], IDK, ITEM_DESCRIPTION)
 
     def OnAddItemName(self, event):
-        newPropStr = CreateAPropFromString(self.virtual_dat.properties[2308635565],
-                                           self.exemplar.GetPropObject(32).rawdata)
-        if not self.exemplar.AddTextProp(newPropStr):
-            return None
-        if self.exemplar.GetProp(1788208387) and self.exemplar.GetProp(1788208387)[0]:
-            newProp = CreateAProp(self.virtual_dat.properties[1788208387], (False,))
-            self.exemplar.AddTextProp(newProp)
-        self.listProperties.DeleteAllItems()
-        self.FillTheList()
-        self.bSave.Enable(True)
-        self.descriptor.name = self._safe_exemplar_name()
-        self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-        self.parent.parent.listItems.Refresh()
-        return None
+        if not self.exemplar.AddTextProp(text_line(self.virtual_dat, ITEM_NAME, self._raw_text(32))):
+            return
+        self._clear_name_flag()
+        self._edited()
 
     def OnAddDescription(self, event):
-        try:
-            txt = self.exemplar.GetPropObject(2308635565).rawdata
-        except Exception:
-            txt = self.exemplar.GetPropObject(32).rawdata
-
-        newPropStr = CreateAPropFromString(self.virtual_dat.properties[2317746857], txt)
-        if not self.exemplar.AddTextProp(newPropStr):
-            return None
-        self.listProperties.DeleteAllItems()
-        self.FillTheList()
-        self.bSave.Enable(True)
-        self.descriptor.name = self._safe_exemplar_name()
-        self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-        self.parent.parent.listItems.Refresh()
-        return None
-
-    def OnAddProperty(self, event):
-        k = self.virtual_dat.properties.keys()
-        choices = [self.virtual_dat.properties[idx].Name for idx in k]
-        choices.sort(key=str.lower)
-        dlg = wx.SingleChoiceDialog(self, addPropertyMsg, addPropertyTitle, choices, wx.CHOICEDLG_STYLE)
-        if dlg.ShowModal() == wx.ID_OK:
-            choose = dlg.GetStringSelection()
-            propChoosen = None
-            for id, v in self.virtual_dat.properties.items():
-                if v.Name == choose:
-                    propChoosen = id
-                    break
-
-            if propChoosen:
-                msg = valuePropertyMsg % choose
-                title = addPropertyTitle
-                value = ''
-                dlgVal = wx.TextEntryDialog(self, msg, title, value)
-                if dlgVal.ShowModal() == wx.ID_OK:
-                    newValue = dlgVal.GetValue()
-                    newPropStr = CreateAPropFromString(self.virtual_dat.properties[propChoosen], newValue)
-                    if not self.exemplar.AddTextProp(newPropStr):
-                        dlgVal.Destroy()
-                        dlg.Destroy()
-                        return
-                    self.listProperties.DeleteAllItems()
-                    self.FillTheList()
-                    self.bSave.Enable(True)
-                    self.descriptor.name = self._safe_exemplar_name()
-                    self._refresh_t21_rules()
-                    self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-                    self.parent.parent.tree.Recategorize(self.descriptor)
-                    self.parent.parent.listItems.Refresh()
-                dlgVal.Destroy()
-        dlg.Destroy()
-        return
-
-    def SelectedPropForNonAdvanced(self):
-        index = self.listProperties.GetFirstSelected()
-        if index == -1:
-            return False
-        while index != -1:
-            i = index - 3
-            if i >= 0 and i < len(self.exemplar.props):
-                prop = self.exemplar.props[i]
-                if prop.id >= 2297284864 and prop.id < 2297286144:
-                    if prop.values[0] == 0:
-                        return False
-                else:
-                    return False
-            index = self.listProperties.GetNextSelected(index)
-
-        return True
-
-    def OnCopy(self, event):
-        self.parent.clipboard = []
-        index = self.listProperties.GetFirstSelected()
-        while index != -1:
-            i = index - 3
-            if i >= 0 and i < len(self.exemplar.props):
-                self.parent.clipboard.append(self.exemplar.props[i].TextRep())
-            index = self.listProperties.GetNextSelected(index)
-
-    def OnPaste(self, event):
-        prop2Add = []
-        for line in self.parent.clipboard:
-            id = int(line[2:2 + 8].lower(), 16)
-            if id >= 2297284864 and id < 2297286144:
-                prop2Add.append(line)
-            else:
-                self.exemplar.AddTextProp(line)
-
-        if prop2Add != []:
-            currentID = 2297284864
-            for id in range(2297284864, 2297286144):
-                values = self.exemplar.GetProp(id)
-                if values is None:
-                    currentID = id
-                    break
-
-            for prop in prop2Add:
-                line = hex2str(currentID) + prop[10:]
-                self.exemplar.AddTextProp(line)
-                currentID += 1
-
-            self.exemplar.ReindexLotConfig(True)
-        if self.parent.clipboard != []:
-            self.listProperties.DeleteAllItems()
-            self.FillTheList()
-            self.bSave.Enable(True)
-            self.descriptor.name = self._safe_exemplar_name()
-            self._refresh_t21_rules()
-            self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-            self.parent.parent.tree.Recategorize(self.descriptor)
-            self.parent.parent.listItems.Refresh()
-        return
-
-    def OnDelete(self, event):
-        index = self.listProperties.GetFirstSelected()
-        prop2Remove = []
-        while index != -1:
-            i = index - 3
-            if i >= 0 and i < len(self.exemplar.props):
-                prop2Remove.append(self.exemplar.props[i].id)
-            index = self.listProperties.GetNextSelected(index)
-
-        bNeedReindex = False
-        for id in prop2Remove:
-            if id >= 2297284864 and id < 2297286144:
-                bNeedReindex = True
-            self.exemplar.RemoveProp(id)
-
-        if bNeedReindex:
-            self.exemplar.ReindexLotConfig()
-        if prop2Remove != []:
-            self.listProperties.DeleteAllItems()
-            self.FillTheList()
-            self.bSave.Enable(True)
-            self.descriptor.name = self._safe_exemplar_name()
-            self._refresh_t21_rules()
-            self.parent.SetPageText(self.parent.currentPage, self.descriptor.name)
-            self.parent.parent.tree.Recategorize(self.descriptor)
-            self.parent.parent.listItems.Refresh()
+        line = text_line(self.virtual_dat, ITEM_DESCRIPTION, self._raw_text(ITEM_NAME, 32))
+        if self.exemplar.AddTextProp(line):
+            self._edited()
 
 
 class SC4NoteBook(wx.Notebook):
@@ -5829,25 +2787,22 @@ class SC4NoteBook(wx.Notebook):
         self.Bind(wx.EVT_MIDDLE_DOWN, self.OnMiddleDown)
         self.Bind(wx.EVT_RIGHT_DOWN, self.OnRightDown)
         self.clipboard = []
-        return
 
     def LoadPics(self, virtualDAT):
         if _env_true('SC4PIM_SKIP_NOTEBOOK_PICS'):
             return
-        il = wx.ImageList(47, 37)
-        for i, cat in virtualDAT.categories.items():
-            icon_path = str(asset_path('icons', cat.imgName))
-            img = wx.Image(icon_path)
-            if not img.IsOk():
-                logger.debug('Missing category icon: %s', icon_path)
-                img = wx.Image(1, 1)
-            cat.imgIdx = il.Add(img.ConvertToBitmap())
-
-        self.AssignImageList(il)
+        images = wx.ImageList(47, 37)
+        for category in virtualDAT.categories.values():
+            path = str(asset_path('icons', category.imgName))
+            image = wx.Image(path)
+            if not image.IsOk():
+                logger.debug('Missing category icon: %s', path)
+                image = wx.Image(1, 1)
+            category.imgIdx = images.Add(image.ConvertToBitmap())
+        self.AssignImageList(images)
 
     def OnPageChanged(self, event):
-        newPage = event.GetSelection()
-        self.RestorePage(newPage)
+        self.RestorePage(event.GetSelection())
         event.Skip()
 
     def OnFocus(self, event):
@@ -5856,154 +2811,111 @@ class SC4NoteBook(wx.Notebook):
         self.ChangeSelection(self.currentPage)
         self.RestorePage(self.currentPage)
         event.Skip()
-        return
 
     def _close_tab_at(self, index):
-        if index < 0 or index >= self.GetPageCount():
-            return
-        page = self.GetPage(index)
-        if page is not None and hasattr(page, 'OnCloseTab'):
-            page.OnCloseTab(None)
+        if 0 <= index < self.GetPageCount():
+            page = self.GetPage(index)
+            if page is not None and hasattr(page, 'OnCloseTab'):
+                page.OnCloseTab(None)
 
     def OnMiddleDown(self, event):
-        tab_idx, _flags = self.HitTest(event.GetPosition())
-        if tab_idx != wx.NOT_FOUND:
-            self._close_tab_at(tab_idx)
+        index, _flags = self.HitTest(event.GetPosition())
+        if index != wx.NOT_FOUND:
+            self._close_tab_at(index)
             return
         event.Skip()
 
     def OnRightDown(self, event):
-        tab_idx, _flags = self.HitTest(event.GetPosition())
-        if tab_idx == wx.NOT_FOUND:
+        index, _flags = self.HitTest(event.GetPosition())
+        if index == wx.NOT_FOUND:
             event.Skip()
             return
         menu = wx.Menu()
-        close_item = menu.Append(wx.ID_ANY, 'Close Tab')
-        close_others_item = menu.Append(wx.ID_ANY, 'Close Other Tabs')
-        close_all_item = menu.Append(wx.ID_ANY, 'Close All Tabs')
+
+        def add(label, action):
+            item = menu.Append(wx.ID_ANY, label)
+            self.Bind(wx.EVT_MENU, lambda _event: action(), item)
+            return item
+
+        add('Close Tab', lambda: self._close_tab_at(index))
+        add('Close Other Tabs', lambda: self._close_other_tabs(index)).Enable(self.GetPageCount() > 1)
+        add('Close All Tabs', self._close_all_tabs)
         menu.AppendSeparator()
-        save_all_item = menu.Append(wx.ID_ANY, 'Save All')
-        close_others_item.Enable(self.GetPageCount() > 1)
-        self.Bind(wx.EVT_MENU, lambda _e: self._close_tab_at(tab_idx), close_item)
-        self.Bind(wx.EVT_MENU, lambda _e: self._close_other_tabs(tab_idx), close_others_item)
-        self.Bind(wx.EVT_MENU, lambda _e: self._close_all_tabs(), close_all_item)
-        self.Bind(wx.EVT_MENU, lambda _e: self._save_all_tabs(), save_all_item)
+        add('Save All', self._save_all_tabs)
         self.PopupMenu(menu, event.GetPosition())
         menu.Destroy()
 
-    def _close_other_tabs(self, keep_idx):
-        for idx in range(self.GetPageCount() - 1, -1, -1):
-            if idx != keep_idx:
-                self._close_tab_at(idx)
+    def _close_other_tabs(self, keep):
+        for index in range(self.GetPageCount() - 1, -1, -1):
+            if index != keep:
+                self._close_tab_at(index)
 
     def _close_all_tabs(self):
-        for idx in range(self.GetPageCount() - 1, -1, -1):
-            self._close_tab_at(idx)
+        self._close_other_tabs(None)
 
     def _save_all_tabs(self):
-        for idx in range(self.GetPageCount()):
-            page = self.GetPage(idx)
+        for index in range(self.GetPageCount()):
+            page = self.GetPage(index)
             if page is not None and hasattr(page, 'OnSaveTab'):
                 page.OnSaveTab(None)
 
     def RestorePage(self, newPage):
+        frame = self.parent
         self.Freeze()
-        self.parent.staticFileName.SetLabel(unknownRK)
+        frame.staticFileName.SetLabel(unknownRK)
         self.currentPage = newPage
-        if hasattr(self.parent, 'viewer') and hasattr(self.parent.viewer, 's3d_mesh') and self.parent.viewer.s3d_mesh is not None:
-            self.parent.viewer.s3d_mesh = None
-
-        if self.parent.viewer.s3d_mesh is not None:
-            self.parent.viewer.s3d_mesh.free_3d(self.parent.viewer.s3d_textures_holder)
-            self.parent.viewer.s3d_mesh = None
-            self.parent.viewer.refresh(False)
-        descriptor = self.descriptors[newPage]
-        exemplar = descriptor.exemplar
-        self.parent.SetModelStateChoices(model_state_choices(exemplar.GetProp(662775844)), exemplar=exemplar)
+        if getattr(frame.viewer, 's3d_mesh', None) is not None:
+            frame.viewer.s3d_mesh = None
+        exemplar = self.descriptors[newPage].exemplar
+        frame.SetModelStateChoices(model_state_choices(exemplar.GetProp(RKT4)), exemplar=exemplar)
         try:
             self.GetPage(newPage).RebuildViewer()
             view = self.GetPage(newPage).view
         except Exception:
             view = None
-
         if view:
-            zoom = self.parent.cbZoom.GetClientData(self.parent.cbZoom.GetSelection())
-            rot = self.parent.cbRotation.GetClientData(self.parent.cbRotation.GetSelection())
-            state, night = self.parent._resolve_state()
-            self.parent._apply_night_mode(night)
-
-            view.draw(self.parent.viewer, self.parent.staticFileName, zoom, rot, state)
-            self.parent.currentModel = view
+            _draw_model(frame, view)
         else:
-            self.parent.currentModel = None
-            self.parent.staticFileName.SetLabel(unknownRK)
+            frame.staticFileName.SetLabel(unknownRK)
+        frame.currentModel = view or None
         self.Thaw()
-        return
 
     def CloseCurrentTab(self):
-        if self.GetCurrentPage() is None:
+        page = self.GetCurrentPage()
+        if page is None:
             return
-        self.GetCurrentPage().UndoInCaseModified()
-        self.GetCurrentPage().OnClose()
-        del self.descriptors[self.currentPage]
-        oldPage = self.currentPage
-        if self.currentPage >= len(self.descriptors):
-            self.currentPage = len(self.descriptors) - 1
-            if self.currentPage == -1:
-                self.currentPage = None
-        self.DeletePage(oldPage)
+        page.UndoInCaseModified()
+        page.OnClose()
+        closed = self.currentPage
+        del self.descriptors[closed]
+        if closed >= len(self.descriptors):
+            self.currentPage = len(self.descriptors) - 1 if self.descriptors else None
+        self.DeletePage(closed)
         if self.currentPage is not None:
             self.ChangeSelection(self.currentPage)
             self.RestorePage(self.currentPage)
         self.Refresh(False)
-        return
 
     def OnCloseTab(self, event):
-        if self.GetCurrentPage() is None:
-            return
-        self.GetCurrentPage().UndoInCaseModified()
-        self.GetCurrentPage().OnClose()
-        del self.descriptors[self.currentPage]
-        oldPage = self.currentPage
-        if self.currentPage >= len(self.descriptors):
-            self.currentPage = len(self.descriptors) - 1
-            if self.currentPage == -1:
-                self.currentPage = None
-        self.DeletePage(oldPage)
-        if self.currentPage is not None:
-            self.ChangeSelection(self.currentPage)
-            self.RestorePage(self.currentPage)
-        self.Refresh(False)
-        return
+        self.CloseCurrentTab()
 
     def ReplaceCurrentPage(self, descriptor, virtualDAT):
-        if self.parent.viewer.s3d_mesh is not None:
-            self.parent.viewer.s3d_mesh.free_3d(self.parent.viewer.s3d_textures_holder)
-            self.parent.viewer.s3d_mesh = None
-            self.parent.viewer.refresh(False)
-        i = self._find_tab(descriptor)
-        if i is not None:
-            self.ChangeSelection(i)
-            self.RestorePage(i)
+        _free_preview_mesh(self.parent)
+        index = self._find_tab(descriptor)
+        if index is not None:
+            self.ChangeSelection(index)
+            self.RestorePage(index)
             return
-
         self.Freeze()
         self.descriptors[self.currentPage] = descriptor
         panel = self.GetCurrentPage()
         self.SetPageText(self.currentPage, descriptor.name)
         panel.Change(descriptor)
         self.Thaw()
-        return
 
     def RefreshOpenDescriptor(self, descriptor, virtualDAT):
-        """Replace a stale open tab when *descriptor* is now authoritative.
-
-        Override packages deliberately reuse TGIs. An existing tab therefore
-        cannot be identified as current by TGI alone: it may still point at
-        the superseded entry object even though VirtualDat has registered the
-        new one. This refresh intentionally does not call ``Change`` because
-        its undo path would reread and recategorize the superseded source.
-        """
+        """Point a tab with a superseded entry of the same TGI at *descriptor*. Not through Change: its undo
+        would reread the superseded source."""
         tgi = descriptor.exemplar.entry.tgi
         if virtualDAT.getEntry(*tgi) is not descriptor.exemplar.entry:
             return False
@@ -6011,44 +2923,39 @@ class SC4NoteBook(wx.Notebook):
         for index, existing in enumerate(self.descriptors):
             if existing.exemplar.entry.tgi != tgi or self.GetPage(index).is_shadowed_copy:
                 continue
-            if existing is descriptor:
-                self.SetPageText(index, title)
-                return True
-            panel = self.GetPage(index)
-            self.descriptors[index] = descriptor
-            # Not closed: the editor can be the parent of the modal dialog that made the override.
-            panel.lotEditorWin = None
-            panel.listProperties.DeleteAllItems()
-            panel.descriptor = descriptor
-            panel.exemplar = descriptor.exemplar
-            panel.virtual_dat = virtualDAT
-            panel.FillTheList()
-            panel.bSave.Enable(False)
+            if existing is not descriptor:
+                panel = self.GetPage(index)
+                self.descriptors[index] = descriptor
+                # Not closed: the editor can be the parent of the modal dialog that made the override.
+                panel.lotEditorWin = None
+                panel.listProperties.DeleteAllItems()
+                panel.descriptor = descriptor
+                panel.exemplar = descriptor.exemplar
+                panel.virtual_dat = virtualDAT
+                panel.FillTheList()
+                panel.bSave.Enable(False)
             self.SetPageText(index, title)
             return True
         return False
 
     def _find_tab(self, descriptor):
-        """Index of the tab that shows *descriptor*, or None.
-        A shadowed T21 and the T21 that replaces it have the same TGI, but each has its own tab."""
+        """A shadowed T21 and the T21 that replaces it share a TGI but have their own tabs."""
         entry = descriptor.exemplar.entry
-        for i, desc in enumerate(self.descriptors):
+        for index, desc in enumerate(self.descriptors):
             if desc.exemplar.entry is entry:
-                return i
-        if getattr(descriptor, 'is_shadowed', False):
-            return None
-        for i, desc in enumerate(self.descriptors):
-            if desc.exemplar.entry.tgi == entry.tgi and not self.GetPage(i).is_shadowed_copy:
-                return i
+                return index
+        if not getattr(descriptor, 'is_shadowed', False):
+            for index, desc in enumerate(self.descriptors):
+                if desc.exemplar.entry.tgi == entry.tgi and not self.GetPage(index).is_shadowed_copy:
+                    return index
         return None
 
     def rename_tab(self, page, name):
-        """Show *name* on the tab of *page* and in the item list."""
         self.SetPageText(self.FindPage(page), name)
         self.parent.listItems.Refresh()
 
     def open_t21_editor(self, descriptor, virtualDAT):
-        """Show *descriptor* in a tab and open the T21 Editor of that tab. Returns the editor."""
+        """Open the T21 Editor of the tab of *descriptor* and return it."""
         page = self.GetCurrentPage()
         if page is None or page.descriptor is not descriptor:
             page = self.AddNewDesc(descriptor, virtualDAT, False)
@@ -6059,8 +2966,7 @@ class SC4NoteBook(wx.Notebook):
                     frame.Iconize(False)
                 frame.Raise()
                 return frame
-            # OnClose closes only the editor that the page keeps.
-            frame.Close(True)
+            frame.Close(True)  # its OnClose closes only the editor that the page keeps
         frame = LotEditorWin(page, -1, LEXT21EditorTitle + ' - ' + page.descriptor.name, size=T21_EDITOR_SIZE)
         frame.descPage = page
         frame.Display(page.exemplar, page.virtual_dat)
@@ -6069,7 +2975,6 @@ class SC4NoteBook(wx.Notebook):
         return frame
 
     def open_lot_editor(self, descriptor, virtualDAT):
-        """Show *descriptor* in a tab and open a Lot Editor that saves to that tab. Returns the editor."""
         page = self.AddNewDesc(descriptor, virtualDAT, False)
         page._close_editor()
         frame = LotEditorWin(page, -1, 'LotPreview ' + descriptor.name, size=(800, 800))
@@ -6079,37 +2984,30 @@ class SC4NoteBook(wx.Notebook):
         return frame
 
     def AddNewDesc(self, descriptor, virtualDAT, bAdd):
+        """Show *descriptor* in a tab; *bAdd* reuses an unmodified current tab. Returns the page or its index."""
         try:
-            img = virtualDAT.categories[descriptor.cats[0]].imgIdx
+            image = virtualDAT.categories[descriptor.cats[0]].imgIdx
         except Exception:
-            img = virtualDAT.categories[4089082401].imgIdx
-
+            image = virtualDAT.categories[4089082401].imgIdx
         if bAdd and len(self.descriptors):
             panel = self.GetCurrentPage()
-            # Another item in this tab closes its editor, so a tab with an open editor stays.
             if not panel.exemplar.modified and not panel.lotEditorWin:
                 self.ReplaceCurrentPage(descriptor, virtualDAT)
-                self.SetPageImage(self.currentPage, img)
+                self.SetPageImage(self.currentPage, image)
                 return self.currentPage
-        if self.parent.viewer.s3d_mesh is not None:
-            self.parent.viewer.s3d_mesh.free_3d(self.parent.viewer.s3d_textures_holder)
-            self.parent.viewer.s3d_mesh = None
-            self.parent.viewer.refresh(False)
-        i = self._find_tab(descriptor)
-        if i is not None:
+        _free_preview_mesh(self.parent)
+        index = self._find_tab(descriptor)
+        if index is not None:
             self.RefreshOpenDescriptor(descriptor, virtualDAT)
-            # Keep the visible title synchronized even when the tab was
-            # already refreshed earlier in the override commit path.
-            self.SetPageText(i, decode_unicode_escape(str(descriptor.name)))
-            self.ChangeSelection(i)
-            self.RestorePage(i)
-            self.SetPageImage(i, img)
-            return self.GetPage(i)
-
+            self.SetPageText(index, decode_unicode_escape(str(descriptor.name)))
+            self.ChangeSelection(index)
+            self.RestorePage(index)
+            self.SetPageImage(index, image)
+            return self.GetPage(index)
         self.Freeze()
         page = NoteBookPanel(self, descriptor, virtualDAT)
         self.descriptors.append(descriptor)
-        self.AddPage(page, decode_unicode_escape(str(descriptor.name)), True, img)
+        self.AddPage(page, decode_unicode_escape(str(descriptor.name)), True, image)
         self.ChangeSelection(self.GetPageCount() - 1)
         self.Thaw()
         return page
@@ -6128,40 +3026,33 @@ class ConfigureDialog(sc.SizedDialog):
         self.maxisFolder = parent.maxisFolder
         self.rootFolder = parent.rootFolder
         self.listFolder = []
-        rootPane = sc.SizedPanel(pane, -1)
-        rootPane.SetSizerType('horizontal')
-        rootPane.SetSizerProp('expand', True)
-        root_lbl = wx.StaticText(rootPane, -1, configurationDialogPluginsRoot)
-        root_lbl.SetSizerProp('valign', 'center')
-        self.rootFolderCtrl = wx.TextCtrl(rootPane, -1, self.rootFolder, size=Size(520, -1))
-        self.rootFolderCtrl.SetSizerProp('expand', True)
-        self.rootFolderCtrl.SetSizerProp('proportion', 1)
-        self.rootFolderCtrl.SetSizerProp('valign', 'center')
-        self.bBrowseRoot = wx.Button(rootPane, -1, configurationDialogBrowse)
+        row = sc.SizedPanel(pane, -1)
+        row.SetSizerType('horizontal')
+        row.SetSizerProp('expand', True)
+        wx.StaticText(row, -1, configurationDialogPluginsRoot).SetSizerProp('valign', 'center')
+        self.rootFolderCtrl = wx.TextCtrl(row, -1, self.rootFolder, size=wx.Size(520, -1))
+        for key, value in (('expand', True), ('proportion', 1), ('valign', 'center')):
+            self.rootFolderCtrl.SetSizerProp(key, value)
+        self.bBrowseRoot = wx.Button(row, -1, configurationDialogBrowse)
         set_button_icon(self.bBrowseRoot, "folder-open")
         self.bBrowseRoot.SetSizerProp('valign', 'center')
         self.bBrowseRoot.Bind(wx.EVT_BUTTON, self.OnBrowseRoot)
-        self.game_folders = _existing_unique_paths([parent.maxisFolder] + getattr(parent, 'gameFolders', []))
-        self._checked_paths = set()
+        self.game_folders = existing_unique_paths([parent.maxisFolder] + getattr(parent, 'gameFolders', []))
         self._visible_folders = []
         self._build_folder_choices()
-        self._checked_paths = {
-            self._normalise_path(self.listFolder[i]) for i in self.to_check
-        }
+        self._checked_paths = {self._normalise_path(self.listFolder[i]) for i in self.to_check}
         self.folderSearch = wx.SearchCtrl(pane, -1)
         self.folderSearch.SetDescriptiveText(configurationDialogSearchHint)
         self.folderSearch.ShowCancelButton(True)
         self.folderSearch.SetSizerProp('expand', True)
         self.folderSearch.Bind(wx.EVT_TEXT, self.OnFilterFolders)
         self.folderSearch.Bind(wx.EVT_SEARCHCTRL_CANCEL_BTN, self.OnClearFolderFilter)
-        self.lb1 = wx.CheckListBox(pane, -1, choices=[], style=wx.LB_SINGLE | wx.LB_HSCROLL, size=Size(700, 260))
+        self.lb1 = wx.CheckListBox(pane, -1, choices=[], style=wx.LB_SINGLE | wx.LB_HSCROLL, size=wx.Size(700, 260))
         self.lb1.SetSizerProp('expand', True)
         self.lb1.SetSizerProp('proportion', 1)
         self.lb1.Bind(wx.EVT_CHECKLISTBOX, self.OnToggleFolder)
         self._apply_folder_filter()
-        self.showAtStartup = wx.CheckBox(
-            pane, -1, configurationDialogShowAtStartup
-        )
+        self.showAtStartup = wx.CheckBox(pane, -1, configurationDialogShowAtStartup)
         self.showAtStartup.SetValue(self.showFileConfigurationAtStartup)
         self.SetButtonSizer(dialog_button_sizer(self))
         self.Fit()
@@ -6171,53 +3062,38 @@ class ConfigureDialog(sc.SizedDialog):
         self.Bind(wx.EVT_BUTTON, self.OnCancel, id=wx.ID_CANCEL)
 
     def _build_folder_choices(self):
-        self.listFolder = []
-        self.to_check = []
-        default_folders = []
-        for game_folder in self.game_folders:
-            default_folders.append((game_folder, False))
-            default_folders.append((os.path.join(game_folder, 'Plugins'), True))
-            default_folders.append((os.path.join(game_folder, 'plugins'), True))
-        default_folders.append((self.rootFolder, True))
-        seen_folders = set()
-        for folder, recurse_by_default in default_folders:
-            if not folder or not os.path.isdir(folder):
-                continue
+        """Game folders, their Plugins, the plugins root and its direct subfolders; to_check holds the
+        indices checked by default."""
+        self.listFolder, self.to_check = [], []
+        seen = set()
+
+        def add(folder, checked):
             normalised = self._normalise_path(folder)
-            if normalised in seen_folders:
-                continue
-            seen_folders.add(normalised)
-            self.listFolder.append(os.path.normpath(folder))
-            if recurse_by_default or normalised in self.pathToScan:
-                self.to_check.append(len(self.listFolder) - 1)
+            if normalised not in seen:
+                seen.add(normalised)
+                self.listFolder.append(os.path.normpath(folder))
+                if checked or normalised in self.pathToScan:
+                    self.to_check.append(len(self.listFolder) - 1)
+
+        candidates = [(os.path.join(game, *tail), bool(tail))
+                      for game in self.game_folders for tail in ((), ('Plugins',), ('plugins',))]
+        for folder, checked in candidates + [(self.rootFolder, True)]:
+            if folder and os.path.isdir(folder):
+                add(folder, checked)
         if os.path.isdir(self.rootFolder):
-            for root, dirs, files in os.walk(self.rootFolder):
-                for folder in dirs:
-                    path = os.path.join(self.rootFolder, folder)
-                    normalised = self._normalise_path(path)
-                    if normalised in seen_folders:
-                        continue
-                    seen_folders.add(normalised)
-                    self.listFolder.append(os.path.normpath(path))
-                    if normalised in self.pathToScan:
-                        self.to_check.append(len(self.listFolder) - 1)
-                break
+            for name in next(os.walk(self.rootFolder), (None, [], []))[1]:
+                add(os.path.join(self.rootFolder, name), False)
 
     def _refresh_folder_list(self):
-        previous_checked = set(self._checked_paths)
+        previous = set(self._checked_paths)
         self._build_folder_choices()
-        self._checked_paths = {
-            self._normalise_path(path)
-            for i, path in enumerate(self.listFolder)
-            if self._normalise_path(path) in previous_checked or i in self.to_check
-        }
+        self._checked_paths = {self._normalise_path(path) for i, path in enumerate(self.listFolder)
+                               if self._normalise_path(path) in previous or i in self.to_check}
         self._apply_folder_filter()
 
     @staticmethod
     def _filter_folder_paths(folders, query):
         needle = (query or '').strip().lower()
-        if not needle:
-            return list(folders)
         return [path for path in folders if needle in path.lower()]
 
     def _apply_folder_filter(self):
@@ -6247,7 +3123,8 @@ class ConfigureDialog(sc.SizedDialog):
                 self._checked_paths.discard(normalised)
 
     def OnBrowseRoot(self, event):
-        dlg = wx.DirDialog(self, chooseFolderMsg, defaultPath=self.rootFolder, style=wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST)
+        dlg = wx.DirDialog(self, chooseFolderMsg, defaultPath=self.rootFolder,
+                           style=wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST)
         if dlg.ShowModal() == wx.ID_OK:
             self.rootFolder = os.path.normpath(dlg.GetPath())
             self.rootFolderCtrl.SetValue(self.rootFolder)
@@ -6255,7 +3132,6 @@ class ConfigureDialog(sc.SizedDialog):
         dlg.Destroy()
 
     def OnOK(self, event):
-        # Save configuration before closing
         self.OnSave(None)
         self.EndModal(wx.ID_OK)
 
@@ -6263,276 +3139,168 @@ class ConfigureDialog(sc.SizedDialog):
         self.EndModal(wx.ID_CANCEL)
 
     def ReadConfig(self):
-        self.pathToScan = [
-            self._normalise_path(path) for path, _recurse in config.load_folders()
-        ]
-        startup = config.load_startup()
-        self.showFileConfigurationAtStartup = bool(
-            startup['ShowFileConfigurationAtStartup']
-        )
+        self.pathToScan = [self._normalise_path(path) for path, _recurse in config.load_folders()]
+        self.showFileConfigurationAtStartup = bool(config.load_startup()['ShowFileConfigurationAtStartup'])
 
     @staticmethod
     def _normalise_path(path):
         return os.path.normcase(os.path.normpath(path))
 
     def OnSave(self, parent):
-        root_folder = self.rootFolderCtrl.GetValue().strip()
-        if root_folder:
-            new_root = os.path.normpath(root_folder)
-            if self._normalise_path(new_root) != self._normalise_path(self.rootFolder):
-                self.rootFolder = new_root
-                self._refresh_folder_list()
+        typed = self.rootFolderCtrl.GetValue().strip()
+        if typed and self._normalise_path(typed) != self._normalise_path(self.rootFolder):
+            self.rootFolder = os.path.normpath(typed)
+            self._refresh_folder_list()
         if parent is not None:
             parent.rootFolder = self.rootFolder
         config.save_user_plugins_root(self.rootFolder)
-        folders = []
-        maxis_root = self._normalise_path(self.maxisFolder) if self.maxisFolder else ''
-        plugins_root = self._normalise_path(self.rootFolder) if self.rootFolder else ''
-        for path in self.listFolder:
-            if path and self._normalise_path(path) in self._checked_paths:
-                normalised = self._normalise_path(path)
-                recurse = normalised not in (maxis_root, plugins_root)
-                folders.append((path, recurse))
-        config.save_folders(folders)
-        config.save_startup({
-            'ShowFileConfigurationAtStartup': bool(self.showAtStartup.GetValue()),
-        })
+        roots = [self._normalise_path(p) if p else '' for p in (self.maxisFolder, self.rootFolder)]
+        config.save_folders([(path, self._normalise_path(path) not in roots) for path in self.listFolder
+                             if path and self._normalise_path(path) in self._checked_paths])
+        config.save_startup({'ShowFileConfigurationAtStartup': bool(self.showAtStartup.GetValue())})
 
 
 class MainFrame(wx.Frame):
 
     def __init__(self):
-        self._mw_settings = config.load_main_window()
-        size = Size(int(self._mw_settings['Width']), int(self._mw_settings['Height']))
-        override = override_label('new_properties.xml') or 'user override' if is_user_override('new_properties.xml') else ''
-        wx.Frame.__init__(self, None, title='%s %s%s' % (
-            appTitle, get_version(),
-            ' [new_properties.xml: %s]' % override if override else '',
-        ), size=size)
+        self._mw_settings = settings = config.load_main_window()
+        title = '%s %s' % (appTitle, get_version())
+        if is_user_override('new_properties.xml'):
+            title += ' [new_properties.xml: %s]' % (override_label('new_properties.xml') or 'user override')
+        wx.Frame.__init__(self, None, title=title,
+                          size=wx.Size(int(settings['Width']), int(settings['Height'])))
         UITheme.apply_app_icon(self)
-        pos_x = int(self._mw_settings['X'])
-        pos_y = int(self._mw_settings['Y'])
-        if pos_x >= 0 and pos_y >= 0:
-            self.SetPosition((pos_x, pos_y))
-        # Initialize GID (Group ID) from Windows registry or generate new one.
-        self.GID = _read_user_group_id_from_registry()
+        position = int(settings['X']), int(settings['Y'])
+        if min(position) >= 0:
+            self.SetPosition(position)
+        self.GID = user_group_id_from_registry()
         if self.GID is None:
-            init = datetime.datetime(2005, 5, 5, 21, 24, 15)
-            today = datetime.datetime.today()
-            dt = today - init
-            dt = dt.days * 24 * 3600 + dt.seconds
-            first = random.randrange(1, 15, 2)
-            self.GID = first * 268435456 + (dt & 268435455)
-        # Clamp to 32-bit unsigned: the GID is a 32-bit DBPF group id, and
-        # struct 'L' is platform-width (8 bytes on 64-bit Unix).
-        self.GID &= 0xFFFFFFFF
-
-        menuBar = wx.MenuBar()
-        menu1 = wx.Menu()
-        self.configureMenuItem = menu1.Append(201, configurationDialogTitle + '...')
-        self.languageMenu = wx.Menu()
-        self._language_menu_codes = {}
-        selected_language = str(config.load_settings().get('Language', translation_catalog.DEFAULT_LANGUAGE))
-        available_language_codes = translation_catalog.available_languages()
-        if selected_language not in available_language_codes:
-            selected_language = translation_catalog.DEFAULT_LANGUAGE
-        for code in available_language_codes:
-            item_id = wx.NewIdRef()
-            item = self.languageMenu.AppendRadioItem(item_id, translation_catalog.language_display_name(code))
-            self._language_menu_codes[int(item_id)] = code
-            item.Check(code == selected_language)
-            self.Bind(wx.EVT_MENU, self.OnSelectLanguage, id=int(item_id))
-        menu1.AppendSubMenu(self.languageMenu, languageMenuLabel)
-        self.appearanceMenu = wx.Menu()
-        self._appearance_menu_modes = {}
-        selected_appearance = UITheme.appearance_mode()
-        for mode, label in (
-            ('system', appearanceSystemLabel),
-            ('light', appearanceLightLabel),
-            ('dark', appearanceDarkLabel),
-        ):
-            item_id = wx.NewIdRef()
-            item = self.appearanceMenu.AppendRadioItem(item_id, label)
-            self._appearance_menu_modes[int(item_id)] = mode
-            item.Check(mode == selected_appearance)
-            self.Bind(wx.EVT_MENU, self.OnSelectAppearance, id=int(item_id))
-        menu1.AppendSubMenu(self.appearanceMenu, appearanceMenuLabel)
-        self.confirmExitMenuItem = menu1.AppendCheckItem(wx.ID_ANY, menuConfirmExit)
-        self.confirmExitMenuItem.Check(config.confirm_exit_enabled())
-        self.Bind(wx.EVT_MENU, self.OnToggleConfirmExit, self.confirmExitMenuItem)
-        menu1.AppendSeparator()
-        menu1.Append(104, menuItem1_1)
-        menuBar.Append(menu1, menuItem1)
-        # Plugin-wide submenu tools need no open exemplar. Building-specific
-        # membership actions remain on the building context menu.
-        submenuMenu = wx.Menu()
-        self.newSubmenuMenuItem = submenuMenu.Append(wx.ID_ANY, LEXNewSubmenuMenuItem)
-        assignmentMenu = wx.Menu()
-        self.exemplarBatchMenuItem = assignmentMenu.Append(
-            wx.ID_ANY, LEXSubmenuExemplarBatchMenuItem)
-        self.patchSubmenuMenuItem = assignmentMenu.Append(
-            wx.ID_ANY, LEXSubmenuBatchPatchMenuItem)
-        submenuMenu.AppendSubMenu(assignmentMenu, LEXSubmenuAssignMenuItem)
-        submenuMenu.AppendSeparator()
-        self.submenuTreeMenuItem = submenuMenu.Append(wx.ID_ANY, LEXSubmenuTreeMenuItem)
-        menuBar.Append(submenuMenu, LEXSubmenuMenuTitle)
-        t21Menu = wx.Menu()
-        self.t21NewMenuItem = t21Menu.Append(wx.ID_ANY, LEXT21NewMenuItem)
-        self.t21ConflictInspectorMenuItem = t21Menu.Append(wx.ID_ANY, LEXT21TilesMenuItem)
-        menuBar.Append(t21Menu, LEXT21MenuTitle)
-        helpMenu = wx.Menu()
-        self.userGuideMenuItem = helpMenu.Append(wx.ID_HELP, 'User Guide...')
-        helpMenu.AppendSeparator()
-        self.aboutMenuItem = helpMenu.Append(wx.ID_ABOUT, aboutMenuItem)
-        menuBar.Append(helpMenu, helpMenuTitle)
-        self.SetMenuBar(menuBar)
-        self.Bind(wx.EVT_MENU, self.OnQuit, id=104)
-        self.Bind(wx.EVT_MENU, self.OnConfigure, id=201)
-        self.Bind(wx.EVT_MENU, self.OnOpenUserGuide, self.userGuideMenuItem)
-        self.Bind(wx.EVT_MENU, self.OnAbout, self.aboutMenuItem)
-        self.Bind(wx.EVT_MENU, self.OnShowSubmenuTree, self.submenuTreeMenuItem)
-        self.Bind(wx.EVT_MENU, self.OnNewSubmenu, self.newSubmenuMenuItem)
-        self.Bind(wx.EVT_MENU, self.OnBatchEditSubmenuExemplars, self.exemplarBatchMenuItem)
-        self.Bind(wx.EVT_MENU, self.OnPatchIntoSubmenu, self.patchSubmenuMenuItem)
-        self.Bind(wx.EVT_MENU, self.OnOpenT21ConflictInspector, self.t21ConflictInspectorMenuItem)
-        self.Bind(wx.EVT_MENU, lambda _e: self.new_t21(), self.t21NewMenuItem)
-        # Every one of these reads the plugins index, so they stay off until
-        # the scan has finished (see _set_core_ready).
-        self._set_submenu_tools_enabled(False)
+            self.GID = time_id(1, 15, 2)
+        self.GID &= 0xFFFFFFFF  # a DBPF group id has 32 bits
+        self._build_menus()
         splitter = wx.SplitterWindow(self, -1, style=wx.CLIP_CHILDREN | wx.SP_LIVE_UPDATE | wx.SP_3D)
-        splitterHoriz = wx.SplitterWindow(splitter, -1, style=wx.CLIP_CHILDREN | wx.SP_LIVE_UPDATE | wx.SP_3D)
-        self.splitter = splitter
-        self.splitterHoriz = splitterHoriz
-        rightUpPanel = wx.Panel(splitterHoriz)
-        rightDownPanel = wx.Panel(splitterHoriz)
-        leftPanel = wx.Panel(splitter)
-        self.leftPanel = leftPanel
+        horizontal = wx.SplitterWindow(splitter, -1, style=wx.CLIP_CHILDREN | wx.SP_LIVE_UPDATE | wx.SP_3D)
+        self.splitter, self.splitterHoriz = splitter, horizontal
+        upper, lower = wx.Panel(horizontal), wx.Panel(horizontal)
+        self.leftPanel = left = wx.Panel(splitter)
         self.currentModel = None
         self.listItemsCat = None
-        # The tree node whose contents the list currently shows. Used to tell a
-        # genuine navigation (clear the filter) from a transient re-selection
-        # such as the one drag-and-drop triggers (keep the filter).
+        self.backupCat = None
+        # Tells a navigation (clear the filter) from a re-selection such as drag and drop makes (keep it).
         self._current_list_node = None
         self.virtualDAT = VirtualDat(None)
         self.virtualDAT.getEntry(0, 0, 0)
-        self.tree = MyTreeCtrl(self.virtualDAT, leftPanel, self,
-                               style=wx.TR_HAS_BUTTONS | wx.TR_ROW_LINES | wx.TAB_TRAVERSAL, size=(400,
-                                                                                                   400))
+        self.tree = MyTreeCtrl(self.virtualDAT, left, self,
+                               style=wx.TR_HAS_BUTTONS | wx.TR_ROW_LINES | wx.TAB_TRAVERSAL, size=(400, 400))
         if not _env_true('SC4PIM_SAFE_MODE'):
             self.tree.ExpandAll()
-        self._saved_tree_expanded = self._mw_settings.get('TreeExpanded', [])
-        self.treeSearch = wx.SearchCtrl(leftPanel, -1, style=wx.TE_PROCESS_ENTER)
-        self.treeSearch.SetDescriptiveText(treeSearchHint)
-        self.treeSearch.ShowCancelButton(True)
-        self.treeSearch.Bind(wx.EVT_TEXT, self.OnTreeSearch)
-        self.treeSearch.Bind(wx.EVT_TEXT_ENTER, self.OnTreeSearchNext)
-        self.treeSearch.Bind(wx.EVT_SEARCHCTRL_SEARCH_BTN, self.OnTreeSearchNext)
-        self.treeSearch.Bind(wx.EVT_SEARCHCTRL_CANCEL_BTN, self.OnTreeSearchCancel)
-        self.bTreeExpand = icon_button(leftPanel, "fold-down", treeExpandAllTip)
-        self.bTreeExpand.Bind(wx.EVT_BUTTON, lambda evt: self.tree.ExpandAll())
-        self.bTreeCollapse = icon_button(leftPanel, "fold-up", treeCollapseAllTip)
+        self._saved_tree_expanded = settings.get('TreeExpanded', [])
+
+        def search(parent, hint, on_text, on_cancel, on_enter=None):
+            control = wx.SearchCtrl(parent, -1, style=wx.TE_PROCESS_ENTER)
+            control.SetDescriptiveText(hint)
+            control.ShowCancelButton(True)
+            control.Bind(wx.EVT_TEXT, on_text)
+            control.Bind(wx.EVT_SEARCHCTRL_CANCEL_BTN, on_cancel)
+            if on_enter:
+                control.Bind(wx.EVT_TEXT_ENTER, on_enter)
+                control.Bind(wx.EVT_SEARCHCTRL_SEARCH_BTN, on_enter)
+            return control
+
+        self.treeSearch = search(left, treeSearchHint, self.OnTreeSearch, self.OnTreeSearchCancel,
+                                 self.OnTreeSearchNext)
+        self.bTreeExpand = icon_button(left, "fold-down", treeExpandAllTip)
+        self.bTreeExpand.Bind(wx.EVT_BUTTON, lambda _event: self.tree.ExpandAll())
+        self.bTreeCollapse = icon_button(left, "fold-up", treeCollapseAllTip)
         self.bTreeCollapse.Bind(wx.EVT_BUTTON, self.OnTreeCollapseAll)
         self.virtualDAT.tree = self.tree
-        dt = treeDnD.DropTarget(self.tree, self.OnDrop, self.OnDropFile)
-        self.tree.SetDropTarget(dt)
+        self.tree.SetDropTarget(treeDnD.DropTarget(self.tree, self.OnDrop, self.OnDropFile))
         self.Bind(wx.EVT_TREE_SEL_CHANGED, self.OnSelChanged, self.tree)
         if _env_true('SC4PIM_SKIP_VIEWER'):
             logger.info('Skipping viewer (SC4PIM_SKIP_VIEWER)')
-            self.glCanvas = wx.Panel(leftPanel)
-            self.s3dviewer = None
-            self.atcviewer = None
-            self.viewer = None
+            self.glCanvas = wx.Panel(left)
+            self.s3dviewer = self.atcviewer = self.viewer = None
         else:
-            self.glCanvas = MyCanvasBase(leftPanel)
+            self.glCanvas = MyCanvasBase(left)
             self.s3dviewer = S3DViewer(None, self.glCanvas)
             self.atcviewer = ATCViewer(None, self.glCanvas)
-            ATCProxy.viewer = self.atcviewer
-            ATC.viewer = self.atcviewer
-            StandardModel.viewer = self.s3dviewer
-            SC4Model.viewer = self.s3dviewer
-            SC4ModelMesh.viewer = self.s3dviewer
-            SC4Model1MeshPerZoom.viewer = self.s3dviewer
+            ATCProxy.viewer = ATC.viewer = self.atcviewer
+            for cls in (StandardModel, SC4Model, SC4ModelMesh, SC4Model1MeshPerZoom):
+                cls.viewer = self.s3dviewer
             self.viewer = self.atcviewer
-        self.startupPreview = StartupPreviewPanel(leftPanel)
+        self.startupPreview = StartupPreviewPanel(left)
         self.glCanvas.Hide()
-        self.cbZoom = wx.ComboBox(leftPanel, -1, viewerZoomBest, style=wx.CB_READONLY)
-        choices = [(viewerZoomBest, -1), (viewerZoom1, 0), (viewerZoom2, 1), (viewerZoom3, 2), (viewerZoom4, 3),
-                   (viewerZoom5, 4)]
-        for ch in choices:
-            self.cbZoom.Append(ch[0], ch[1])
 
-        self.cbZoom.SetValue(viewerZoomBest)
-        self.Bind(wx.EVT_COMBOBOX, self.EvtComboBoxZoom, self.cbZoom)
-        self.cbRotation = wx.ComboBox(leftPanel, -1, viewerRotSouth, style=wx.CB_READONLY)
-        choices = [(viewerRotSouth, 0), (viewerRotEast, 1), (viewerRotNorth, 2), (viewerRotWest, 3)]
-        for ch in choices:
-            self.cbRotation.Append(ch[0], ch[1])
+        def combo(first, choices, handler):
+            """A choice box of (label, first + position), showing the first."""
+            box = wx.ComboBox(left, -1, choices[0], style=wx.CB_READONLY)
+            for value, label in enumerate(choices, first):
+                box.Append(label, value)
+            box.SetValue(choices[0])
+            self.Bind(wx.EVT_COMBOBOX, handler, box)
+            return box
 
-        self.cbRotation.SetValue(viewerRotSouth)
-        self.Bind(wx.EVT_COMBOBOX, self.EvtComboBoxRotation, self.cbRotation)
-        self.cbStateChoice = wx.ComboBox(leftPanel, -1, viewerModel, style=wx.CB_READONLY)
+        self.cbZoom = combo(-1, (viewerZoomBest, viewerZoom1, viewerZoom2, viewerZoom3, viewerZoom4, viewerZoom5),
+                            self.EvtComboBoxZoom)
+        self.cbRotation = combo(0, (viewerRotSouth, viewerRotEast, viewerRotNorth, viewerRotWest),
+                                self.EvtComboBoxRotation)
+        self.cbStateChoice = wx.ComboBox(left, -1, viewerModel, style=wx.CB_READONLY)
         self.Bind(wx.EVT_COMBOBOX, self.EvtComboBoxState, self.cbStateChoice)
         self.SetModelStateChoices([])
-        self.staticFileName = wx.StaticText(leftPanel, -1, '', style=wx.ST_ELLIPSIZE_MIDDLE)
-        self.t21ScopeChoice = wx.Choice(rightUpPanel, choices=[label for label, _test in T21_SCOPES])
+        self.staticFileName = wx.StaticText(left, -1, '', style=wx.ST_ELLIPSIZE_MIDDLE)
+        self.t21ScopeChoice = wx.Choice(upper, choices=[label for label, _test in T21_SCOPES])
         self.t21ScopeChoice.SetSelection(0)
         self.t21ScopeChoice.Bind(wx.EVT_CHOICE, self.OnT21ScopeChange)
         self.t21ScopeChoice.Hide()
-        self.listSearch = wx.SearchCtrl(rightUpPanel, -1, style=wx.TE_PROCESS_ENTER)
-        self.listSearch.SetDescriptiveText(listSearchHint)
-        self.listSearch.ShowCancelButton(True)
-        self.listSearch.Bind(wx.EVT_TEXT, self.OnListSearch)
-        self.listSearch.Bind(wx.EVT_SEARCHCTRL_CANCEL_BTN, self.OnListSearchCancel)
-        self.listCount = wx.StaticText(rightUpPanel, -1, '')
-        self.listItems = VirtualListCtrl(rightUpPanel)
-        self.listItems.on_filter_change = self._update_list_count
-        self.listItems.InsertColumn(0, itemColumName)
-        self.listItems.InsertColumn(1, itemColumFilename)
-        self.listItems.SetColumnWidth(0, self._resource_name_col_width())
-        self.listItems.Bind(wx.EVT_LIST_BEGIN_DRAG, self.OnBeginDrag)
-        self.listItems.Bind(wx.EVT_LIST_COL_END_DRAG, self.OnListColResize)
-        self.Bind(wx.EVT_LIST_ITEM_SELECTED, self.OnItemListSelected, self.listItems)
-        self.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.OnItemListActivated, self.listItems)
-        self.Bind(wx.EVT_LIST_ITEM_FOCUSED, self.OnItemListSelected, self.listItems)
-        self.nb = SC4NoteBook(rightDownPanel, self)
-        boxLeft = wx.BoxSizer(wx.VERTICAL)
-        treeBar = wx.BoxSizer(wx.HORIZONTAL)
-        treeBar.Add(self.treeSearch, 1, wx.ALIGN_CENTRE_VERTICAL | wx.RIGHT, 4)
-        treeBar.Add(self.bTreeExpand, 0, wx.ALIGN_CENTRE_VERTICAL | wx.RIGHT, 2)
-        treeBar.Add(self.bTreeCollapse, 0, wx.ALIGN_CENTRE_VERTICAL, 0)
-        boxLeft.Add(treeBar, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 5)
-        boxLeft.Add(self.tree, 1, wx.ALL | wx.EXPAND, 5)
-        boxLeft.Add(self.startupPreview, 0, wx.ALL | wx.CENTRE, 5)
-        boxLeft.Add(self.glCanvas, 0, wx.ALL | wx.CENTRE, 5)
-        hsizer = wx.BoxSizer(wx.HORIZONTAL)
-        hsizer.Add(self.cbZoom, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
-        hsizer.Add(self.cbRotation, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
-        hsizer.Add(self.cbStateChoice, 1, wx.ALIGN_CENTER_VERTICAL)
-        boxLeft.Add(hsizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
-        boxLeft.Add(self.staticFileName, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 5)
-        leftPanel.SetSizer(boxLeft)
-        boxRight = wx.BoxSizer(wx.VERTICAL)
-        listBar = wx.BoxSizer(wx.HORIZONTAL)
-        listBar.Add(self.t21ScopeChoice, 0, wx.ALIGN_CENTRE_VERTICAL | wx.RIGHT, 6)
-        listBar.Add(self.listSearch, 1, wx.ALIGN_CENTRE_VERTICAL | wx.RIGHT, 6)
-        listBar.Add(self.listCount, 0, wx.ALIGN_CENTRE_VERTICAL)
-        boxRight.Add(listBar, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 5)
-        boxRight.Add(self.listItems, 1, wx.ALL | wx.GROW, 5)
-        rightUpPanel.SetSizer(boxRight)
-        boxRight = wx.BoxSizer(wx.VERTICAL)
-        boxRight.Add(self.nb, 1, wx.ALL | wx.EXPAND, 5)
-        rightDownPanel.SetSizer(boxRight)
-        splitterHoriz.SplitHorizontally(rightUpPanel, rightDownPanel, int(self._mw_settings['ListSash']))
-        splitterHoriz.SetMinimumPaneSize(200)
-        splitter.SplitVertically(leftPanel, splitterHoriz, int(self._mw_settings['TreeSash']))
+        self.listSearch = search(upper, listSearchHint, self.OnListSearch, self.OnListSearchCancel)
+        self.listCount = wx.StaticText(upper, -1, '')
+        self.listItems = items = VirtualListCtrl(upper)
+        items.on_filter_change = self._update_list_count
+        items.InsertColumn(0, itemColumName)
+        items.InsertColumn(1, itemColumFilename)
+        items.SetColumnWidth(0, self._resource_name_col_width())
+        items.Bind(wx.EVT_LIST_BEGIN_DRAG, self.OnBeginDrag)
+        items.Bind(wx.EVT_LIST_COL_END_DRAG, self.OnListColResize)
+        self.Bind(wx.EVT_LIST_ITEM_SELECTED, self.OnItemListSelected, items)
+        self.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self.OnItemListActivated, items)
+        self.Bind(wx.EVT_LIST_ITEM_FOCUSED, self.OnItemListSelected, items)
+        self.nb = SC4NoteBook(lower, self)
+
+        def box(orientation, *rows):
+            """rows: (window or sizer, proportion, flags, border)."""
+            sizer = wx.BoxSizer(orientation)
+            for row in rows:
+                sizer.Add(*row)
+            return sizer
+
+        middle = wx.ALIGN_CENTRE_VERTICAL
+        edges = wx.LEFT | wx.RIGHT
+        left.SetSizer(box(
+            wx.VERTICAL,
+            (box(wx.HORIZONTAL, (self.treeSearch, 1, middle | wx.RIGHT, 4),
+                 (self.bTreeExpand, 0, middle | wx.RIGHT, 2), (self.bTreeCollapse, 0, middle, 0)),
+             0, wx.EXPAND | edges | wx.TOP, 5),
+            (self.tree, 1, wx.ALL | wx.EXPAND, 5),
+            (self.startupPreview, 0, wx.ALL | wx.CENTRE, 5),
+            (self.glCanvas, 0, wx.ALL | wx.CENTRE, 5),
+            (box(wx.HORIZONTAL, (self.cbZoom, 1, middle | wx.RIGHT, 4), (self.cbRotation, 1, middle | wx.RIGHT, 4),
+                 (self.cbStateChoice, 1, middle)), 0, wx.EXPAND | edges | wx.BOTTOM, 5),
+            (self.staticFileName, 0, wx.EXPAND | edges | wx.BOTTOM, 5)))
+        upper.SetSizer(box(
+            wx.VERTICAL,
+            (box(wx.HORIZONTAL, (self.t21ScopeChoice, 0, middle | wx.RIGHT, 6),
+                 (self.listSearch, 1, middle | wx.RIGHT, 6), (self.listCount, 0, middle)),
+             0, wx.EXPAND | edges | wx.TOP, 5),
+            (items, 1, wx.ALL | wx.GROW, 5)))
+        lower.SetSizer(box(wx.VERTICAL, (self.nb, 1, wx.ALL | wx.EXPAND, 5)))
+        horizontal.SplitHorizontally(upper, lower, int(settings['ListSash']))
+        horizontal.SetMinimumPaneSize(200)
+        splitter.SplitVertically(left, horizontal, int(settings['TreeSash']))
         splitter.SetMinimumPaneSize(300)
         self.startupPanel = StartupPanel(self, loadingDialogMsg)
-        root_sizer = wx.BoxSizer(wx.VERTICAL)
-        root_sizer.Add(self.startupPanel, 0, wx.EXPAND)
-        root_sizer.Add(splitter, 1, wx.EXPAND)
-        self.SetSizer(root_sizer)
+        self.SetSizer(box(wx.VERTICAL, (self.startupPanel, 0, wx.EXPAND), (splitter, 1, wx.EXPAND)))
         splitter.Enable(False)
-        if self._mw_settings.get('Maximized'):
+        if settings.get('Maximized'):
             self.Maximize(True)
         if not _env_true('SC4PIM_SAFE_MODE'):
             self.nb.LoadPics(self.virtualDAT)
@@ -6543,88 +3311,114 @@ class MainFrame(wx.Frame):
         self._startup_waiting_for_configuration = False
         self._startup_steps = None
         self._startup_timer = None
-        return
+
+    def _build_menus(self):
+        def add(menu, label, handler, ident=wx.ID_ANY):
+            item = menu.Append(ident, label)
+            self.Bind(wx.EVT_MENU, handler, item)
+            return item
+
+        bar = wx.MenuBar()
+        file_menu = wx.Menu()
+        self.configureMenuItem = add(file_menu, configurationDialogTitle + '...', self.OnConfigure, 201)
+
+        def radio_menu(label, options, selected, handler):
+            menu, values = wx.Menu(), {}
+            for value, title in options:
+                ident = wx.NewIdRef()
+                item = menu.AppendRadioItem(ident, title)
+                values[int(ident)] = value
+                item.Check(value == selected)
+                self.Bind(wx.EVT_MENU, handler, id=int(ident))
+            file_menu.AppendSubMenu(menu, label)
+            return menu, values
+
+        language = str(config.load_settings().get('Language', translation_catalog.DEFAULT_LANGUAGE))
+        codes = translation_catalog.available_languages()
+        self.languageMenu, self._language_menu_codes = radio_menu(
+            languageMenuLabel, [(code, translation_catalog.language_display_name(code)) for code in codes],
+            language if language in codes else translation_catalog.DEFAULT_LANGUAGE, self.OnSelectLanguage)
+        self.appearanceMenu, self._appearance_menu_modes = radio_menu(
+            appearanceMenuLabel, (('system', appearanceSystemLabel), ('light', appearanceLightLabel),
+                                  ('dark', appearanceDarkLabel)), UITheme.appearance_mode(), self.OnSelectAppearance)
+        self.confirmExitMenuItem = file_menu.AppendCheckItem(wx.ID_ANY, menuConfirmExit)
+        self.confirmExitMenuItem.Check(config.confirm_exit_enabled())
+        self.Bind(wx.EVT_MENU, self.OnToggleConfirmExit, self.confirmExitMenuItem)
+        file_menu.AppendSeparator()
+        add(file_menu, menuItem1_1, self.OnQuit, 104)
+        bar.Append(file_menu, menuItem1)
+        submenus = wx.Menu()
+        self.newSubmenuMenuItem = add(submenus, LEXNewSubmenuMenuItem, self.OnNewSubmenu)
+        assign = wx.Menu()
+        self.exemplarBatchMenuItem = add(assign, LEXSubmenuExemplarBatchMenuItem, self.OnBatchEditSubmenuExemplars)
+        self.patchSubmenuMenuItem = add(assign, LEXSubmenuBatchPatchMenuItem, self.OnPatchIntoSubmenu)
+        submenus.AppendSubMenu(assign, LEXSubmenuAssignMenuItem)
+        submenus.AppendSeparator()
+        self.submenuTreeMenuItem = add(submenus, LEXSubmenuTreeMenuItem, self.OnShowSubmenuTree)
+        bar.Append(submenus, LEXSubmenuMenuTitle)
+        t21 = wx.Menu()
+        self.t21NewMenuItem = add(t21, LEXT21NewMenuItem, lambda _event: self.new_t21())
+        self.t21ConflictInspectorMenuItem = add(t21, LEXT21TilesMenuItem, self.OnOpenT21ConflictInspector)
+        bar.Append(t21, LEXT21MenuTitle)
+        help_menu = wx.Menu()
+        self.userGuideMenuItem = add(help_menu, 'User Guide...', self.OnOpenUserGuide, wx.ID_HELP)
+        help_menu.AppendSeparator()
+        self.aboutMenuItem = add(help_menu, aboutMenuItem, self.OnAbout, wx.ID_ABOUT)
+        bar.Append(help_menu, helpMenuTitle)
+        self.SetMenuBar(bar)
+        self._set_submenu_tools_enabled(False)  # they read the plugin index
 
     def _bind_global_shortcuts(self):
-        self._shortcut_focus_list_search_id = wx.NewIdRef()
-        self._shortcut_focus_tree_search_id = wx.NewIdRef()
-        self._shortcut_save_tab_id = wx.NewIdRef()
-        self._shortcut_close_tab_id = wx.NewIdRef()
-        self._shortcut_quit_id = wx.NewIdRef()
-        self.Bind(wx.EVT_MENU, self.OnShortcutFocusListSearch, id=self._shortcut_focus_list_search_id)
-        self.Bind(wx.EVT_MENU, self.OnShortcutFocusTreeSearch, id=self._shortcut_focus_tree_search_id)
-        self.Bind(wx.EVT_MENU, self.OnShortcutSaveTab, id=self._shortcut_save_tab_id)
-        self.Bind(wx.EVT_MENU, self.OnShortcutCloseTab, id=self._shortcut_close_tab_id)
-        self.Bind(wx.EVT_MENU, self.OnQuit, id=self._shortcut_quit_id)
-        self.SetAcceleratorTable(wx.AcceleratorTable([
-            (wx.ACCEL_CTRL, ord('F'), int(self._shortcut_focus_list_search_id)),
-            (wx.ACCEL_CTRL | wx.ACCEL_SHIFT, ord('F'), int(self._shortcut_focus_tree_search_id)),
-            (wx.ACCEL_CTRL, ord('S'), int(self._shortcut_save_tab_id)),
-            (wx.ACCEL_CTRL, ord('W'), int(self._shortcut_close_tab_id)),
-            (wx.ACCEL_CTRL, ord('Q'), int(self._shortcut_quit_id)),
-        ]))
+        accelerators = []
+        for flags, key, handler in ((wx.ACCEL_CTRL, 'F', self.OnShortcutFocusListSearch),
+                                    (wx.ACCEL_CTRL | wx.ACCEL_SHIFT, 'F', self.OnShortcutFocusTreeSearch),
+                                    (wx.ACCEL_CTRL, 'S', self.OnShortcutSaveTab),
+                                    (wx.ACCEL_CTRL, 'W', self.OnShortcutCloseTab),
+                                    (wx.ACCEL_CTRL, 'Q', self.OnQuit)):
+            ident = wx.NewIdRef()
+            self.Bind(wx.EVT_MENU, handler, id=ident)
+            accelerators.append((flags, ord(key), int(ident)))
+        self.SetAcceleratorTable(wx.AcceleratorTable(accelerators))
+
+    def _focus_search(self, name):
+        control = getattr(self, name, None)
+        if control is not None and control.IsShownOnScreen():
+            control.SetFocus()
+            control.SelectAll()
 
     def OnShortcutFocusListSearch(self, event):
-        if hasattr(self, 'listSearch') and self.listSearch.IsShownOnScreen():
-            self.listSearch.SetFocus()
-            self.listSearch.SelectAll()
+        self._focus_search('listSearch')
 
     def OnShortcutFocusTreeSearch(self, event):
-        if hasattr(self, 'treeSearch') and self.treeSearch.IsShownOnScreen():
-            self.treeSearch.SetFocus()
-            self.treeSearch.SelectAll()
+        self._focus_search('treeSearch')
+
+    def _current_tab_action(self, name):
+        page = self.nb.GetCurrentPage() if hasattr(self, 'nb') else None
+        if page is not None and hasattr(page, name):
+            getattr(page, name)(None)
 
     def OnShortcutSaveTab(self, event):
-        page = self.nb.GetCurrentPage() if hasattr(self, 'nb') else None
-        if page is not None and hasattr(page, 'OnSaveTab'):
-            page.OnSaveTab(None)
+        self._current_tab_action('OnSaveTab')
 
     def OnShortcutCloseTab(self, event):
-        page = self.nb.GetCurrentPage() if hasattr(self, 'nb') else None
-        if page is not None and hasattr(page, 'OnCloseTab'):
-            page.OnCloseTab(None)
+        self._current_tab_action('OnCloseTab')
 
-    def StartStartup(self):
-        """Begin configuration and data loading after the frame is visible."""
-        if self._startup_started:
-            return
-        self._startup_started = True
-        self.startupPanel.StartPulse()
-        self.startupPanel.SetStatus(startupPreparingWorkspace, '')
-        if not self.PreLoadDatas():
-            self._startup_waiting_for_configuration = True
-            self.startupPanel.StopPulse()
-            self.startupPanel.SetStatus(startupPaused, startupOpenConfiguration)
-            return
-        if _env_true('SC4PIM_SKIP_LOAD'):
-            self._set_core_ready()
-            self._finish_startup()
-            return
-        self.LoadDatas()
+    # -- window and menu commands
 
     def OnToggleConfirmExit(self, event):
         config.save_confirm_exit(self.confirmExitMenuItem.IsChecked())
 
     def _has_unsaved_tabs(self):
-        for index in range(self.nb.GetPageCount()):
-            page = self.nb.GetPage(index)
-            if getattr(getattr(page, 'exemplar', None), 'modified', False):
-                return True
-        return False
+        return any(getattr(getattr(self.nb.GetPage(i), 'exemplar', None), 'modified', False)
+                   for i in range(self.nb.GetPageCount()))
 
     def OnCloseWindow(self, event):
         if config.confirm_exit_enabled():
-            msg = quitMsg
-        elif self._has_unsaved_tabs():
-            # Unsaved work still warns even with the routine prompt turned off.
-            msg = quitUnsavedMsg
+            message = quitMsg
         else:
-            msg = None
-        if msg is not None:
-            dlg = wx.MessageDialog(self, msg, appTitle, wx.YES_NO | wx.YES_DEFAULT | wx.ICON_INFORMATION)
-            res = dlg.ShowModal()
-            dlg.Destroy()
-            if res == wx.ID_NO:
+            message = quitUnsavedMsg if self._has_unsaved_tabs() else None
+        if message is not None:
+            if _message(self, message, appTitle, wx.YES_NO | wx.YES_DEFAULT | wx.ICON_INFORMATION) == wx.ID_NO:
                 event.Veto()
                 return
         self._save_main_window_state()
@@ -6635,41 +3429,33 @@ class MainFrame(wx.Frame):
     def _stop_texture_loader(self):
         loader = getattr(self, 'texLoader', None)
         if loader is not None:
-            # Its callbacks use the windows of this frame.
-            loader.on_progress = loader.on_done = None
+            loader.on_progress = loader.on_done = None  # they use windows of this frame
             loader.Stop()
 
     def _save_main_window_state(self):
-        """Persist window geometry, sash positions and column widths."""
         try:
             settings = dict(self._mw_settings)
             settings['Maximized'] = bool(self.IsMaximized())
             if not self.IsMaximized():
-                width, height = self.GetSize()
-                pos_x, pos_y = self.GetPosition()
-                settings.update(Width=int(width), Height=int(height),
-                                X=int(pos_x), Y=int(pos_y))
+                (width, height), (x, y) = self.GetSize(), self.GetPosition()
+                settings.update(Width=int(width), Height=int(height), X=int(x), Y=int(y))
             settings['TreeSash'] = int(self.splitter.GetSashPosition())
             settings['TreeExpanded'] = self.tree.GetExpandedKeys()
             settings['ListSash'] = int(self.splitterHoriz.GetSashPosition())
             settings.update(list_width_settings(self.listItems))
             page = self.nb.GetCurrentPage() if hasattr(self, 'nb') else None
-            prop_list = getattr(page, 'listProperties', None)
-            if prop_list is not None and prop_list.GetColumnCount() >= 4:
-                settings['PropColName'] = int(prop_list.GetColumnWidth(0))
-                settings['PropColNameValue'] = int(prop_list.GetColumnWidth(1))
-                settings['PropColType'] = int(prop_list.GetColumnWidth(2))
-                settings['PropColRep'] = int(prop_list.GetColumnWidth(3))
+            table = getattr(page, 'listProperties', None)
+            if table is not None and table.GetColumnCount() >= 4:
+                for col, key in enumerate(_PROP_COL_SETTINGS):
+                    settings[key] = int(table.GetColumnWidth(col))
             config.save_main_window(settings)
         except Exception:
             logger.exception('Failed to save main window state')
 
     def OnOpenUserGuide(self, event):
-        wx.LaunchDefaultBrowser('https://caspervg.github.io/SC4PIM-X/')
+        wx.LaunchDefaultBrowser(_USER_GUIDE)
 
     def OnAbout(self, event):
-        import wx.adv
-
         info = wx.adv.AboutDialogInfo()
         info.SetName(appTitle)
         info.SetVersion(get_version())
@@ -6678,7 +3464,7 @@ class MainFrame(wx.Frame):
         info.SetDevelopers(aboutDevelopers)
         info.SetTranslators(aboutTranslators)
         info.SetLicence(aboutLicence)
-        info.SetWebSite('https://caspervg.github.io/SC4PIM-X/', 'User Guide')
+        info.SetWebSite(_USER_GUIDE, 'User Guide')
         bundle = UITheme.app_icon_bundle()
         if bundle is not None:
             info.SetIcon(bundle.GetIcon(wx.Size(64, 64)))
@@ -6698,774 +3484,24 @@ class MainFrame(wx.Frame):
 
     def OnSelectLanguage(self, event):
         code = self._language_menu_codes.get(event.GetId())
-        if code is None:
-            return
-        current = str(config.load_settings().get('Language', translation_catalog.DEFAULT_LANGUAGE))
-        if code == current:
+        if code is None or code == str(config.load_settings().get('Language', translation_catalog.DEFAULT_LANGUAGE)):
             return
         config.save_language(code)
-        dlg = wx.MessageDialog(self, languageRestartMessage, languageMenuLabel.replace('&', ''),
-                               wx.OK | wx.ICON_INFORMATION)
-        dlg.ShowModal()
-        dlg.Destroy()
+        _message(self, languageRestartMessage, languageMenuLabel.replace('&', ''))
 
     def OnSelectAppearance(self, event):
         mode = self._appearance_menu_modes.get(event.GetId())
-        if mode is None:
-            return
-        current = UITheme.appearance_mode()
-        if mode == current:
+        if mode is None or mode == UITheme.appearance_mode():
             return
         config.save_appearance(mode)
-        dlg = wx.MessageDialog(self, appearanceRestartMessage, appearanceMenuLabel.replace('&', ''),
-                               wx.OK | wx.ICON_INFORMATION)
-        dlg.ShowModal()
-        dlg.Destroy()
+        _message(self, appearanceRestartMessage, appearanceMenuLabel.replace('&', ''))
 
     def OnQuit(self, event):
         self.OnCloseWindow(event)
 
-    def OnDrop(self, data, item):
-        if data < 0 or data >= len(self.listItems.list_datas):
-            return
-        what = self.listItems.list_datas[data]
-        category = self.tree.GetItemData(item)
-        bbox = (8, 1, 8)
-        try:
-            bbox = _model_occupant_bbox(what.sc4Model) or bbox
-        except Exception:
-            logger.exception('Failed to read dropped model bounds for %s', getattr(what, 'name', what))
-
-        self.CreateAnExamplar(what.name, (1523640343, what.sc4Model.GID, what.sc4Model.IID), bbox, category)
-
-    def CreateAnExamplar(self, whatName, whatRTK, bbox, category, fd=None):
-        fileNameBase = whatName
-        dlg = wx.TextEntryDialog(self, descCreationDialogMsg, descCreationDialogTitle, whatName)
-        if dlg.ShowModal() == wx.ID_OK:
-            fileNameBase = dlg.GetValue()
-            dlg.Destroy()
-        else:
-            dlg.Destroy()
-            return
-        init = datetime.datetime(2005, 5, 5, 21, 24, 15)
-        today = datetime.datetime.today()
-        dt = today - init
-        dt = dt.days * 24 * 3600 + dt.seconds
-        first = random.randrange(1, 15, 2)
-        IID = first * 268435456 + (dt & 268435455)
-        buffer = struct.pack('III', 1697917002, self.GID, IID)
-        buffer += struct.pack('II', 0, 0)
-        if IsAChild(category, 3431971885):
-            descFileName = '%s-0x%08x-0x%08x-0x%08x._LooseDesc' % (fileNameBase, 1697917002, self.GID, IID)
-        else:
-            descFileName = '%s-0x%08x-0x%08x-0x%08x.SC4Desc' % (fileNameBase, 1697917002, self.GID, IID)
-        entry = SC4Entry(buffer, 0, os.path.join(self.rootFolder, descFileName))
-        props = []
-        Height = round(bbox[1], 4)
-        Width = round(clamp_to_tile(bbox[0]), 4)
-        Depth = round(clamp_to_tile(bbox[2]), 4)
-        if fd is None:
-            fillingDegree = 0.5
-        else:
-            fillingDegree = fd[0]
-        volume = Height * Width * Depth * fillingDegree
-        exemplarName = str(fileNameBase)
-        props.append(CreateAPropFromString(self.virtualDAT.properties[32], str(fileNameBase)))
-        initcat = category
-        cat = category
-        variablesName = []
-        variables = []
-        while 1:
-            for variable, what in cat.code:
-                if variable not in variablesName:
-                    variablesName.append(variable)
-                    variables.append((variable, '(' + what + ')'))
-
-            if cat.parent is not None:
-                cat = cat.parent
-            else:
-                break
-
-        del variablesName
-        propCreated = []
-        while 1:
-            for prop2CreatID in category.evalProperties.keys():
-                if prop2CreatID in propCreated:
-                    pass
-                else:
-                    propCreated.append(prop2CreatID)
-                    codetxt = category.evalProperties[prop2CreatID]
-                    try:
-                        while 1:
-                            codetxt2 = codetxt
-                            for variable, what in variables:
-                                codetxt = codetxt.replace(variable, what)
-
-                            if codetxt == codetxt2:
-                                break
-
-                        values = eval(codetxt)
-                    except Exception:
-                        logger.exception('Error evaluating category formula: %s\n  variables: %s',
-                                         codetxt, variables)
-                        raise
-
-                    prop2CreatValue = []
-                    if not isinstance(values, tuple):
-                        values = (
-                            values,)
-                    for v in values:
-                        if self.virtualDAT.properties[prop2CreatID].Type == 'Float32':
-                            prop2CreatValue.append(str(v))
-                        elif self.virtualDAT.properties[prop2CreatID].Type == 'Sint64':
-                            prop2CreatValue.append(hex2str(v, 64))
-                        elif self.virtualDAT.properties[prop2CreatID].Type[-2:] == '32':
-                            prop2CreatValue.append(hex2str(v, 32))
-                        else:
-                            prop2CreatValue.append(hex2str(v, 8))
-
-                    props.append(
-                        CreateAPropFromString(self.virtualDAT.properties[prop2CreatID], ','.join(prop2CreatValue)))
-
-            for prop2CreatID in category.programProperties.keys():
-                if prop2CreatID in propCreated:
-                    pass
-                else:
-                    propCreated.append(prop2CreatID)
-                    prop2CreatValue = category.programProperties[prop2CreatID]
-                    props.append(CreateAPropFromString(self.virtualDAT.properties[prop2CreatID],
-                                                       str(prop2CreatValue.replace('IID', '0x%08X' % IID).replace('GID',
-                                                                                                                  '0x%08X' % self.GID).replace(
-                                                           'exemplarName', exemplarName))))
-
-            for prop2CreatID in category.setProperties.keys():
-                if prop2CreatID in propCreated:
-                    pass
-                else:
-                    propCreated.append(prop2CreatID)
-                    prop2CreatValue = category.setProperties[prop2CreatID]
-                    props.append(CreateAPropFromString(self.virtualDAT.properties[prop2CreatID], str(prop2CreatValue)))
-
-            for prop2CreatID in category.factorProperties.keys():
-                if prop2CreatID in propCreated:
-                    pass
-                else:
-                    propCreated.append(prop2CreatID)
-                    factors = category.factorProperties[prop2CreatID]
-                    prop2CreatValue = []
-                    for factor in factors:
-                        v = factor * volume
-                        v = Clamp(self.virtualDAT.properties[prop2CreatID], v)
-                        if self.virtualDAT.properties[prop2CreatID].Type == 'Float32':
-                            prop2CreatValue.append(str(v))
-                        elif self.virtualDAT.properties[prop2CreatID].Type == 'Sint64':
-                            prop2CreatValue.append(hex2str(v, 64))
-                        elif self.virtualDAT.properties[prop2CreatID].Type[:-2] == 32:
-                            prop2CreatValue.append(hex2str(v, 32))
-                        else:
-                            prop2CreatValue.append(hex2str(v, 8))
-
-                    props.append(
-                        CreateAPropFromString(self.virtualDAT.properties[prop2CreatID], ','.join(prop2CreatValue)))
-
-            for prop2CreatID in category.pairedFactorProperties.keys():
-                if prop2CreatID in propCreated:
-                    pass
-                else:
-                    propCreated.append(prop2CreatID)
-                    factors = category.pairedFactorProperties[prop2CreatID]
-                    prop2CreatValue = []
-                    for factor in factors:
-                        v = factor[1] * volume
-                        v = Clamp(self.virtualDAT.properties[prop2CreatID], v)
-                        if self.virtualDAT.properties[prop2CreatID].Type == 'Float32':
-                            prop2CreatValue.append(factor[0])
-                            prop2CreatValue.append(str(v))
-                        elif self.virtualDAT.properties[prop2CreatID].Type == 'Sint64':
-                            prop2CreatValue.append(factor[0])
-                            prop2CreatValue.append(hex2str(v, 64))
-                        elif self.virtualDAT.properties[prop2CreatID].Type[:-2] == 32:
-                            prop2CreatValue.append(factor[0])
-                            prop2CreatValue.append(hex2str(v, 32))
-                        else:
-                            prop2CreatValue.append(factor[0])
-                            prop2CreatValue.append(hex2str(v, 8))
-
-                    props.append(
-                        CreateAPropFromString(self.virtualDAT.properties[prop2CreatID], ','.join(prop2CreatValue)))
-
-            if category.parent is not None:
-                category = category.parent
-            else:
-                break
-
-        if 662775824 not in propCreated:
-            props.append(CreateAProp(self.virtualDAT.properties[662775824], (Width, Height, Depth)))
-        try:
-            whatRTK = tuple(whatRTK)
-        except Exception:
-            logger.error('Failed to convert whatRTK: %r', whatRTK)
-            raise
-
-        if whatRTK in self.virtualDAT.standardModelsDict:
-            if 662775841 not in propCreated:
-                props.append(CreateAProp(self.virtualDAT.properties[662775841], whatRTK))
-        elif 662775840 not in propCreated:
-            props.append(CreateAProp(self.virtualDAT.properties[662775840], whatRTK))
-        props.sort(key=functools.cmp_to_key(lambda x, y: basic_cmp(x[2:2 + 8], y[2:2 + 8])))
-        props = [p for p in props if str(p[2:2 + 8].upper()) not in initcat.removeProperties.values()]
-        buffer = 'EQZT1###\r\n' + 'ParentCohort=Key:{0x00000000,0x00000000,0x00000000}\r\n' + 'PropCount=0x%08x\r\n' % len(
-            props)
-        buffer += '\r\n'.join(props)
-        entry.content = entry.rawContent = buffer
-        exemplar = SC4Exemplar(entry, self.virtualDAT)
-        exemplar.entry = entry
-        entry.exemplar = exemplar
-        data = descriptor = BuildingDesc(entry)
-        self.FillPropList(data, False)
-        entries = [entry]
-        if exemplar.GetProp(2319542937) is not None:
-            tgi = exemplar.GetProp(2319542937)
-            if tgi != [0, 0, 0]:
-                txt = u'Name of the building' + exemplarName
-                encoded_txt = encode_sc4_text(txt)
-                buffer = struct.pack('III', tgi[0], tgi[1], tgi[2])
-                buffer += struct.pack('II', 0, 4 + len(encoded_txt))
-                entry2 = SC4Entry(buffer, 0, os.path.join(self.rootFolder, descFileName))
-                buffer = struct.pack('H', len(txt))
-                buffer += struct.pack('H', 4096)
-                buffer += encoded_txt
-                entry2.content = entry2.rawContent = buffer
-                entries.append(entry2)
-        if exemplar.GetProp(3393284789) is not None:
-            tgi = exemplar.GetProp(3393284789)
-            if tgi != [0, 0, 0]:
-                txt = u'Description of the building' + v
-                encoded_txt = encode_sc4_text(txt)
-                buffer = struct.pack('III', tgi[0], tgi[1], tgi[2])
-                buffer += struct.pack('II', 0, 4 + len(encoded_txt))
-                entry2 = SC4Entry(buffer, 0, os.path.join(self.rootFolder, descFileName))
-                buffer = struct.pack('H', len(txt))
-                buffer += struct.pack('H', 4096)
-                buffer += encoded_txt
-                entry2.content = entry2.rawContent = buffer
-                entries.append(entry2)
-        entry.exemplar.Maj()
-        WriteADat(entry.fileName, entries, None, True)
-        self.virtualDAT.addEntries(entries, None, False, False)
-        Categorize(self.virtualDAT.rootCategory, descriptor)
-        return descriptor
-
-    def OnDropFile(self, filenames, item):
-        return None
-
-    def OnBeginDrag(self, event):
-        idx = event.GetIndex()
-        # idx is a row in the (possibly filtered) displayed list; OnDrop
-        # resolves it the same way.
-        if not isinstance(self.listItemsCat, list) or idx < 0 or idx >= len(self.listItems.list_datas):
-            return
-        what = self.listItems.list_datas[idx]
-        bOk = False
-        if what.__class__ == StandardModel:
-            bOk = True
-        if bOk:
-            # Must run inside the mouse event that started the drag: wxOSX hands
-            # the current NSEvent to the drag session, so a deferred (CallAfter)
-            # call finds no mouse event and the drag silently never starts.
-            dd = treeDnD.DropData()
-            dd.setObject(idx)
-            comp = wx.DataObjectComposite()
-            comp.Add(dd)
-            dropSource = wx.DropSource(self)
-            dropSource.SetData(comp)
-            dropSource.DoDragDrop(wx.Drag_AllowMove)
-
-    def PreLoadDatas(self):
-        global _preload_config_result
-        if _preload_config_result is not None:
-            return _preload_config_result
-        logger.debug('Preloading startup configuration')
-        self.pathToScan = []
-        registry_folder = _read_sc4_install_folder_from_registry()
-        self.gameFolders = _existing_unique_paths([registry_folder] + _common_sc4_install_folders())
-        self.maxisFolder = self.gameFolders[0] if self.gameFolders else ''
-        self.maxisPluginsFolder = os.path.join(self.maxisFolder, 'Plugins') if self.maxisFolder else ''
-        self.mydocs = wx.StandardPaths.Get().GetDocumentsDir()
-        default_root = _default_plugins_root()
-        try:
-            self.rootFolder = os.path.normpath(config.load_user_plugins_root(default_root))
-        except Exception:
-            logger.exception('Could not read local configuration')
-            self.rootFolder = os.path.normpath(default_root)
-        try:
-            configured_folders = config.load_folders()
-        except Exception:
-            logger.exception('Could not read startup configuration')
-            configured_folders = []
-        show_file_configuration = config.should_show_file_configuration()
-        if configured_folders and self.rootFolder and not show_file_configuration:
-            self.pathToScan = configured_folders
-            _preload_config_result = True
-            logger.debug('Using saved startup configuration')
-            _exit_after('preload:ok')
-            return _preload_config_result
-
-        # Configuration is an onboarding/recovery step, not a mandatory stop
-        # on every launch. The regular Configuration command remains available
-        # after startup for intentional changes.
-        logger.debug('Showing configuration dialog')
-        dlg = ConfigureDialog(parent=self)
-        if dlg.ShowModal() == wx.ID_OK:
-            dlg.OnSave(self)
-            dlg.Destroy()
-            _preload_config_result = True
-            logger.debug('Startup configuration accepted')
-            _exit_after('preload:ok')
-            return _preload_config_result
-        dlg.Destroy()
-        _preload_config_result = False
-        logger.debug('Startup configuration cancelled')
-        _exit_after('preload:cancel')
-        return _preload_config_result
-
-    def LoadDatas(self):
-        """Kick off data loading on a background thread and return immediately.
-
-        DBPF files are parsed in parallel by a worker thread pool; the merge,
-        finalize and tree-population steps are marshalled back onto the GUI
-        thread. The progress dialog stays animated throughout.
-        """
-        logger.debug('Loading application data')
-        self.configureMenuItem.Enable(False)
-        safe_mode = _env_true('SC4PIM_SAFE_MODE')
-        if safe_mode:
-            logger.debug('Safe mode enabled')
-        self.virtualDAT.maxis_folder = self.maxisFolder or None
-        if _env_true('SC4PIM_SKIP_DAT_SCAN'):
-            self.pathToScan = []
-        try:
-            self.pathToScan = config.load_folders()
-        except Exception:
-            logger.exception('Could not load plugin scan folders from config.toml')
-            self.pathToScan = []
-        logger.debug('Configured plugin scan folders: %d', len(self.pathToScan))
-
-        # Build the ordered job list on the GUI thread (registry access etc.).
-        # Each job is ('file', name, bStandard) or ('folder', name, recurse).
-        jobs = [('file', str(asset_path('dbpf', 'cohorts.dat')), True)]
-        for path, recurse in self.pathToScan:
-            if path == self.maxisFolder:
-                logger.debug('Queuing Maxis install data from %s', self.maxisFolder)
-                for name in MAXIS_LOAD_ARCHIVES:
-                    jobs.append(('file', os.path.join(self.maxisFolder, name), False))
-                jobs.append(('file', os.path.join(self.maxisFolder,
-                                                  self._maxis_locale_file()), False))
-            else:
-                normalised = os.path.normcase(os.path.normpath(path))
-                plugins_root = os.path.normcase(os.path.normpath(self.rootFolder))
-                if normalised == plugins_root:
-                    recurse = False
-                jobs.append(('folder', path, recurse))
-        # Copy T21 reads the load order from it.
-        self.scanJobs = jobs
-
-        logger.debug('Starting data load in main window')
-        dlg = self.startupPanel
-        dlg.SetStatus(loadingDialogMsg, '')
-        start = time.time()
-        logger.debug('Starting background loader thread')
-        loader = threading.Thread(target=self._load_worker,
-                                  args=(dlg, jobs, start, safe_mode),
-                                  name='sc4-loader-main', daemon=True)
-        loader.start()
-
-    def _maxis_locale_file(self):
-        """Return the relative path of the Maxis locale DAT for the OS language."""
-        try:
-            if HAS_WIN32:
-                maxisKey = win32api.RegOpenKeyEx(win32con.HKEY_LOCAL_MACHINE,
-                                                 'SOFTWARE\\Maxis\\SimCity 4\\1.0')
-                language = win32api.RegQueryValueEx(maxisKey, 'Language')[0]
-            else:
-                language = 1  # Default to English
-        except Exception:
-            language = 1  # Default to English if registry read fails
-        paths = {1: 'English', 2: 'French', 3: 'German', 4: 'Italian', 5: 'Spanish',
-                 6: 'Swedish', 7: 'Finnish', 8: 'Dutch', 9: 'Danish', 10: 'Portgese',
-                 11: 'Czech', 12: 'Hebrew', 13: 'Greek', 14: 'Japanese', 15: 'Korean',
-                 16: 'Russian', 17: 'SChinese', 18: 'TChinese', 19: 'UKEnglsh',
-                 20: 'Polish', 21: 'Thai', 22: 'Norwgian'}
-        return os.path.join(paths.get(language, 'English'), MAXIS_LOCALE_ARCHIVE)
-
-    def _load_worker(self, dlg, jobs, start, safe_mode):
-        """Background thread: expand folders, parse DBPF files, merge entries."""
-        try:
-            file_list = []  # ordered (fileName, bStandard)
-            for job in jobs:
-                if job[0] == 'file':
-                    _, fileName, bStandard = job
-                    if os.path.exists(fileName):
-                        file_list.append((fileName, bStandard))
-                    else:
-                        logger.debug('Skipping missing file %s', fileName)
-                else:
-                    _, folderName, recurse = job
-                    dlg.SetStatus(startupScanningFolder % folderName,
-                                  startupBuildingFileList)
-                    try:
-                        for f in self.virtualDAT.gather_container_files(folderName, recurse):
-                            file_list.append((f, False))
-                    except Exception:
-                        logger.warning('Could not scan folder %s', folderName, exc_info=True)
-
-            def _progress(done, total, fileName):
-                if done % 15 == 0 or done == total:
-                    dlg.SetStatus(startupLoadingPlugins % (done, total),
-                                  os.path.basename(fileName),
-                                  progress=(done, total))
-
-            self.virtualDAT.load_files_parallel(file_list, progress_cb=_progress)
-        except Exception:
-            logger.exception('Background loader thread failed')
-        finally:
-            # Hand finalization back to the GUI thread regardless of outcome.
-            wx.CallAfter(self._load_finalize, dlg, start, safe_mode)
-
-    def _load_finalize(self, dlg, start, safe_mode):
-        """Start incremental GUI-thread finalization."""
-        self._startup_steps = self._load_finalize_steps(dlg, start, safe_mode)
-        self._advance_startup()
-
-    def _advance_startup(self):
-        """Run startup batches for one time slice, then yield back to wx."""
-        if not self:
-            return
-        deadline = time.perf_counter() + _STARTUP_TIMESLICE_SECONDS
-        while True:
-            try:
-                next(self._startup_steps)
-            except StopIteration:
-                self._startup_steps = None
-                self._startup_timer = None
-                if not getattr(self, '_background_preview_active', False):
-                    self._finish_startup()
-                return
-            except Exception:
-                logger.exception('Data finalization failed')
-                self._startup_steps = None
-                self._startup_timer = None
-                self.startupPanel.StopPulse()
-                self.startupPanel.SetStatus(startupFailed, startupLogDetails)
-                self.configureMenuItem.Enable(True)
-                return
-            if time.perf_counter() >= deadline:
-                break
-
-        # Pump pending OS paint/timer/input events periodically before re-queuing
-        # so Windows does not starve WM_PAINT / WM_TIMER behind wx.CallAfter,
-        # without paying Yield() + EVT_IDLE overhead on every 10 ms slice.
-        app = wx.GetApp()
-        if app is not None:
-            now = time.perf_counter()
-            if now - getattr(self, '_last_ui_yield', 0.0) >= 0.08:
-                self._last_ui_yield = now
-                app.Yield(True)
-        if not self:
-            return
-        self._startup_timer = None
-        wx.CallAfter(self._advance_startup)
-
-    def _load_finalize_steps(self, dlg, start, safe_mode):
-        """Yield after bounded finalization and optional-preview work batches."""
-        dlg.SetStatus(startupFinalizing, '')
-        logger.debug('Finalizing loaded data')
-        if not _env_true('SC4PIM_SKIP_FINALIZE'):
-            yield from self.virtualDAT.FinalizeIncremental(dlg)
-        else:
-            logger.debug('Skipping data finalization')
-
-        logger.debug('Loading texture image lists')
-        if not safe_mode and not _env_true('SC4PIM_SKIP_TEXTURE_IMAGES'):
-            self.texLoader = ImageListLoaderTexture(self.virtualDAT)
-            self.texLoader.Start()
-        else:
-            logger.debug('Skipping texture image loading')
-
-        sc4path_entries = getattr(self.virtualDAT, 'sc4path_entries', None) or []
-        missing_path_items = getattr(self.virtualDAT, 'missing_sc4path_pictures', None) or []
-        if sc4path_entries:
-            # Parsing thousands of SC4Path entries can dominate warm startup
-            # even when every thumbnail PNG is already cached. Keep startup to
-            # catalog + missing-thumbnail work; the picker fills metadata on
-            # demand and reuses this table for the session.
-            self.virtualDAT.sc4path_metadata = {}
-            logger.debug('Deferred SC4Path metadata for %d entries (%d need thumbs)',
-                         len(sc4path_entries), len(missing_path_items))
-
-        logger.debug('Loading prop image list')
-        if not safe_mode and not _env_true('SC4PIM_SKIP_PROP_IMAGES'):
-            self.propLoader = ImageListLoaderProps(self.virtualDAT)
-            self.propLoader.Start()
-        else:
-            logger.debug('Skipping prop image loading')
-
-        self.tree.RefreshCounts()
-        self.tree.ApplyExpandedKeys(self._saved_tree_expanded)
-        self.tree.EnsureVisible(self.tree.standard_models_item)
-        if not _env_true('SC4PIM_SKIP_TREE_SELECT'):
-            self.tree.SelectItem(self.tree.standard_models_item)
-        else:
-            logger.debug('Skipping initial tree selection')
-        self.tree.EnsureVisible(self.tree.root)
-        InfoEx()
-        if not safe_mode and not _env_true('SC4PIM_SKIP_REFRESH_TIMER'):
-            self.t2 = wx.CallLater(500, self.RefreshEvent)
-
-        skip_previews = safe_mode or _env_true('SC4PIM_SKIP_MISSING_PICS')
-        missing_models = self.virtualDAT.missing_pictures or []
-        missing_atcs = getattr(self.virtualDAT, 'missing_atc_pictures', None) or []
-        has_background_work = bool(
-            not skip_previews and (missing_models or missing_atcs or missing_path_items)
-        )
-        logger.debug('Core workspace ready in %.3fs', time.time() - start)
-        self._set_core_ready(background_work=has_background_work)
-        yield
-
-        if has_background_work and missing_models:
-            logger.debug('Generating %d missing model pictures', len(missing_models))
-            builder = ImageDBBuilder(self.startupPreview)
-            self.startupPreview.AttachPreview(builder, startupModelThumbnails)
-            try:
-                total_models = len(missing_models)
-                dlg.SetStatus(startupGeneratingModelPreviews,
-                              startupModelProgress % (0, total_models))
-                dlg.SetProgress(0, total_models)
-                last_ui_update = 0.0
-                slice_start = time.perf_counter()
-                prefetch_ahead = 4
-                for p_idx in range(min(prefetch_ahead, total_models)):
-                    builder.Prefetch(missing_models[p_idx])
-                for index, data in enumerate(missing_models, 1):
-                    next_p = index - 1 + prefetch_ahead
-                    if next_p < total_models:
-                        builder.Prefetch(missing_models[next_p])
-                    now = time.perf_counter()
-                    should_present = (now - last_ui_update >= 0.08) or (index == total_models)
-                    if should_present:
-                        last_ui_update = now
-                        dlg.SetStatus(startupGeneratingModelPreviews,
-                                      startupModelProgress % (index, total_models),
-                                      progress=(index, total_models))
-                    try:
-                        builder.Draw(data, present=should_present, async_save=True)
-                    except Exception:
-                        logger.exception('Could not generate thumbnail for model %s', data[0])
-                    dlg.Increment()
-                    if time.perf_counter() - slice_start >= 0.05:
-                        yield
-                        slice_start = time.perf_counter()
-                builder.flush_saves()
-            finally:
-                builder.flush_saves()
-                self.startupPreview.ClearPreview(destroy_embedded=True)
-
-        if has_background_work and (missing_atcs or missing_path_items):
-            self._background_preview_active = True
-            worker = threading.Thread(
-                target=self._run_background_preview_caches,
-                args=(dlg, start, missing_atcs, missing_path_items),
-                name='sc4-preview-cache',
-                daemon=True,
-            )
-            worker.start()
-            return
-
-        self._log_load_complete(start)
-
-    def _log_load_complete(self, start):
-        logger.debug(
-            'LoadDatas completed in %.3fs with %d entries, %d standard models, %d textures',
-            time.time() - start,
-            len(self.virtualDAT.allEntries),
-            len(self.virtualDAT.standardModels),
-            len(self.virtualDAT.allTextures))
-
-    def _show_atc_preview(self, file_path, iid):
-        if not self or not os.path.exists(file_path):
-            return
-        bitmap = wx.Bitmap(file_path, wx.BITMAP_TYPE_JPEG)
-        if bitmap.IsOk():
-            self.startupPreview.ShowBitmapPreview('0x%08X' % iid, bitmap)
-
-    def _show_path_preview(self, preview, item, width, height, rgb_bytes):
-        if not self:
-            return
-        bmp = wx.Bitmap.FromBuffer(width, height, rgb_bytes)
-        if bmp.IsOk():
-            preview.Show(item, bmp)
-
-    def _update_sc4path_metadata(self, batch):
-        if not self:
-            return
-        self.virtualDAT.sc4path_metadata.update(batch)
-
-    def _cleanup_path_preview(self, preview):
-        if not self:
-            return
-        preview.Destroy()
-        self.startupPreview.ClearPreview()
-
-    def _finish_background_previews(self, start):
-        self._background_preview_active = False
-        if not self:
-            return
-        self._log_load_complete(start)
-        self._finish_startup()
-
-    def _run_background_preview_caches(self, dlg, start, missing_atcs, missing_path_items):
-        """Generate ATC and SC4Path thumbnails off the GUI thread."""
-        from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-
-        try:
-            if missing_atcs and self:
-                logger.debug('Generating %d missing ATC thumbnails', len(missing_atcs))
-                total_atcs = len(missing_atcs)
-                dlg.SetStatus(startupGeneratingAnimatedPropPreviews,
-                              startupPropProgress % (0, total_atcs))
-                dlg.SetProgress(0, total_atcs)
-                workers = min(8, os.cpu_count() or 4)
-                completed = 0
-                last_ui_update = 0.0
-                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='sc4-atc-thumb') as pool:
-                    pending = {}
-                    atc_iter = iter(missing_atcs)
-                    for _ in range(workers * 4):
-                        nxt = next(atc_iter, None)
-                        if nxt is None:
-                            break
-                        file_name, atc = nxt
-                        pending[pool.submit(_generate_atc_thumbnail, self.virtualDAT, atc, file_name)] = (file_name, atc)
-
-                    while pending and self:
-                        done, _ = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
-                        latest_atc = None
-                        for fut in done:
-                            file_name, atc = pending.pop(fut)
-                            completed += 1
-                            try:
-                                fut.result()
-                                latest_atc = (file_name, atc)
-                            except Exception:
-                                logger.exception("Could not generate ATC thumbnail for 0x%08X-0x%08X",
-                                                 atc.tgi[1], atc.tgi[2])
-                            dlg.Increment()
-                            nxt = next(atc_iter, None)
-                            if nxt is not None:
-                                nf, na = nxt
-                                pending[pool.submit(_generate_atc_thumbnail, self.virtualDAT, na, nf)] = (nf, na)
-                        now = time.perf_counter()
-                        if done and (now - last_ui_update >= 0.08 or completed == total_atcs):
-                            last_ui_update = now
-                            dlg.SetStatus(startupGeneratingAnimatedPropPreviews,
-                                          startupPropProgress % (completed, total_atcs))
-                            dlg.SetProgress(completed, total_atcs)
-                            if latest_atc is not None:
-                                lf, la = latest_atc
-                                wx.CallAfter(self._show_atc_preview, lf, la.tgi[2])
-
-            if missing_path_items and self:
-                from .paths import sc4path_thumb_dir
-                from .SC4PathPicker import SC4PathImageBuilder, populate_sc4path_cache_worker
-
-                sc4path_thumb_dir().mkdir(parents=True, exist_ok=True)
-                preview_holder = []
-                ready_event = threading.Event()
-
-                def _create_preview():
-                    if self:
-                        preview_holder.append(SC4PathImageBuilder(self.startupPreview))
-                    ready_event.set()
-
-                wx.CallAfter(_create_preview)
-                ready_event.wait(timeout=5.0)
-                preview = preview_holder[0] if preview_holder else None
-                total_paths = len(missing_path_items)
-                dlg.SetStatus(startupGeneratingPathPreviews,
-                              startupPathProgress % (0, total_paths))
-                dlg.SetProgress(0, total_paths)
-                workers = min(8, os.cpu_count() or 4)
-                completed = 0
-                last_ui_update = 0.0
-                pending_meta = {}
-                try:
-                    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='sc4-path-thumb') as pool:
-                        pending = {}
-                        items_iter = iter(missing_path_items)
-                        window = workers * 4
-                        for _ in range(window):
-                            nxt = next(items_iter, None)
-                            if nxt is None:
-                                break
-                            png_path, item = nxt
-                            pending[pool.submit(populate_sc4path_cache_worker, item, png_path)] = item
-
-                        while pending and self:
-                            done, _ = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
-                            latest_preview = None
-                            for fut in done:
-                                item = pending.pop(fut)
-                                completed += 1
-                                try:
-                                    metadata, pil_img = fut.result()
-                                    pending_meta[item.iid] = metadata
-                                    if pil_img is not None:
-                                        latest_preview = (item, pil_img)
-                                except Exception:
-                                    logger.exception("Could not render SC4Path 0x%08X", item.iid)
-                                dlg.Increment()
-                                nxt = next(items_iter, None)
-                                if nxt is not None:
-                                    png_path, next_item = nxt
-                                    pending[pool.submit(populate_sc4path_cache_worker, next_item, png_path)] = next_item
-                            now = time.perf_counter()
-                            if done and (now - last_ui_update >= 0.08 or completed == total_paths):
-                                last_ui_update = now
-                                if pending_meta:
-                                    wx.CallAfter(self._update_sc4path_metadata, pending_meta)
-                                    pending_meta = {}
-                                dlg.SetStatus(startupGeneratingPathPreviews,
-                                              startupPathProgress % (completed, total_paths))
-                                dlg.SetProgress(completed, total_paths)
-                                if latest_preview is not None and preview is not None:
-                                    p_item, pil_img = latest_preview
-                                    wx.CallAfter(
-                                        self._show_path_preview,
-                                        preview,
-                                        p_item,
-                                        pil_img.width,
-                                        pil_img.height,
-                                        pil_img.tobytes(),
-                                    )
-                    if pending_meta:
-                        wx.CallAfter(self._update_sc4path_metadata, pending_meta)
-                finally:
-                    if preview is not None:
-                        wx.CallAfter(self._cleanup_path_preview, preview)
-        except Exception:
-            logger.exception('Background preview cache generation failed')
-        finally:
-            wx.CallAfter(self._finish_background_previews, start)
-
-    def _set_submenu_tools_enabled(self, enabled):
-        for item in (self.submenuTreeMenuItem, self.newSubmenuMenuItem,
-                     self.exemplarBatchMenuItem, self.patchSubmenuMenuItem,
-                     self.t21ConflictInspectorMenuItem, self.t21NewMenuItem):
-            item.Enable(enabled)
-
     def new_t21(self, tile_id=None, open_tab=True):
-        """Ask for a tile, a name and a file, write a new T21 there, and open it in the T21 Editor.
-        Returns the editor, or the descriptor when *open_tab* is False, or None."""
+        """Ask for a tile, a name and a file, write a new T21 and open it in the T21 Editor.
+        Returns the editor, the descriptor when *open_tab* is False, or None."""
         from .T21ManagerDlg import COPY_NEW, pick_network_tile
 
         vdat = self.virtualDAT
@@ -7473,15 +3509,15 @@ class MainFrame(wx.Frame):
             tile_id = pick_network_tile(self, vdat)
             if tile_id is None:
                 return None
-        # Piece LTEXTs are often hover sentences, so they make poor default names.
-        choice = _ask_t21_copy(self, vdat, _plugins_folder(self), name="T21 0x%08X" % tile_id, src_path="",
-                               gid=T21_GROUP_ID, modes=(COPY_NEW,), scan_jobs=getattr(self, 'scanJobs', ()))
+        choice = _ask_t21_copy(self, vdat, getattr(self, 'rootFolder', '') or _default_plugins_root(),
+                               name="T21 0x%08X" % tile_id, src_path="", gid=T21_GROUP_ID, modes=(COPY_NEW,),
+                               scan_jobs=getattr(self, 'scanJobs', ()))
         if choice is None:
             return None
         _mode, path, iid, name, _wins = choice
         try:
-            entry, _ex = build_new_t21([tile_id], vdat, path, name=name, new_iid=iid,
-                                       append_existing=os.path.exists(path), maxis_folder=vdat.maxis_folder)
+            entry, _exemplar = build_new_t21([tile_id], vdat, path, name=name, new_iid=iid,
+                                             append_existing=os.path.exists(path), maxis_folder=vdat.maxis_folder)
         except Exception as exc:
             logger.exception('Writing a new T21 to %s failed', path)
             wx.MessageBox(str(exc), LEXT21NewTitle, wx.OK | wx.ICON_ERROR, self)
@@ -7492,23 +3528,13 @@ class MainFrame(wx.Frame):
     def OnOpenT21ConflictInspector(self, _event):
         from .T21ManagerDlg import ConflictInspectorDlg
 
-        def _open_desc(desc):
-            self.nb.open_t21_editor(desc, self.virtualDAT)
-
-        def _copy(desc):
-            page = self.nb.AddNewDesc(desc, self.virtualDAT, False)
-            return page.copy_t21(desc)
-
-        dlg = ConflictInspectorDlg(self, self.virtualDAT, on_open_t21=_open_desc, on_copy=_copy)
+        dlg = ConflictInspectorDlg(
+            self, self.virtualDAT, on_open_t21=lambda desc: self.nb.open_t21_editor(desc, self.virtualDAT),
+            on_copy=lambda desc: self.nb.AddNewDesc(desc, self.virtualDAT, False).copy_t21(desc))
         try:
             dlg.ShowModal()
         finally:
             dlg.Destroy()
-
-    def OnT21ScopeChange(self, _event):
-        self.listItems.scope_filter = T21_SCOPES[max(self.t21ScopeChoice.GetSelection(), 0)][1]
-        if _event is not None:
-            self.listItems._refilter()
 
     def OnShowSubmenuTree(self, _event):
         open_submenu_tree_view(self, self.virtualDAT)
@@ -7521,6 +3547,448 @@ class MainFrame(wx.Frame):
 
     def OnPatchIntoSubmenu(self, _event):
         patch_into_submenu_flow(self, self, self.virtualDAT)
+
+    # -- new exemplars and drag and drop
+
+    def OnDrop(self, data, item):
+        if data < 0 or data >= len(self.listItems.list_datas):
+            return
+        what = self.listItems.list_datas[data]
+        category = self.tree.GetItemData(item)
+        box = (8, 1, 8)
+        try:
+            box = model_occupant_bbox(what.sc4Model) or box
+        except Exception:
+            logger.exception('Failed to read dropped model bounds for %s', getattr(what, 'name', what))
+        self.CreateAnExamplar(what.name, (1523640343, what.sc4Model.GID, what.sc4Model.IID), box, category)
+
+    def CreateAnExamplar(self, whatName, whatRTK, bbox, category, fd=None):
+        """Ask for a name, then write and categorise a description of the model *whatRTK*."""
+        name = _modal(wx.TextEntryDialog(self, descCreationDialogMsg, descCreationDialogTitle, whatName), 'GetValue')
+        if name is None:
+            return None
+        vdat = self.virtualDAT
+        entry = description_exemplar(vdat, name, whatRTK, bbox, category, self.GID, self.rootFolder, fd)
+        descriptor = BuildingDesc(entry)
+        self.FillPropList(descriptor, False)
+        entries = [entry] + description_texts(entry, name)
+        entry.exemplar.Maj()
+        WriteADat(entry.fileName, entries, None, True)
+        vdat.addEntries(entries, None, False, False)
+        Categorize(vdat.rootCategory, descriptor)
+        return descriptor
+
+    def OnDropFile(self, filenames, item):
+        return None
+
+    def OnBeginDrag(self, event):
+        index = event.GetIndex()
+        rows = self.listItems.list_datas
+        if not isinstance(self.listItemsCat, list) or not 0 <= index < len(rows):
+            return
+        if rows[index].__class__ == StandardModel:
+            # Must run inside this mouse event: wxOSX starts the drag from the current NSEvent.
+            dragged = treeDnD.DropData()
+            dragged.setObject(index)
+            composite = wx.DataObjectComposite()
+            composite.Add(dragged)
+            source = wx.DropSource(self)
+            source.SetData(composite)
+            source.DoDragDrop(wx.Drag_AllowMove)
+
+    # -- startup
+
+    def StartStartup(self):
+        if self._startup_started:
+            return
+        self._startup_started = True
+        self.startupPanel.StartPulse()
+        self.startupPanel.SetStatus(startupPreparingWorkspace, '')
+        if not self.PreLoadDatas():
+            self._startup_waiting_for_configuration = True
+            self.startupPanel.StopPulse()
+            self.startupPanel.SetStatus(startupPaused, startupOpenConfiguration)
+            return
+        if _env_true('SC4PIM_SKIP_LOAD'):
+            self._set_core_ready()
+            self._finish_startup()
+            return
+        self.LoadDatas()
+
+    def PreLoadDatas(self):
+        """Find the folders, asking with the configuration dialog when needed. False: cancelled."""
+        global _preload_config_result
+        if _preload_config_result is not None:
+            return _preload_config_result
+        logger.debug('Preloading startup configuration')
+        self.pathToScan = []
+        self.gameFolders = existing_unique_paths([sc4_install_folder_from_registry()] + common_sc4_install_folders())
+        self.maxisFolder = self.gameFolders[0] if self.gameFolders else ''
+        self.maxisPluginsFolder = os.path.join(self.maxisFolder, 'Plugins') if self.maxisFolder else ''
+        self.mydocs = wx.StandardPaths.Get().GetDocumentsDir()
+        default_root = _default_plugins_root()
+        try:
+            self.rootFolder = os.path.normpath(config.load_user_plugins_root(default_root))
+        except Exception:
+            logger.exception('Could not read local configuration')
+            self.rootFolder = os.path.normpath(default_root)
+        try:
+            folders = config.load_folders()
+        except Exception:
+            logger.exception('Could not read startup configuration')
+            folders = []
+        show_dialog = config.should_show_file_configuration()
+        if folders and self.rootFolder and not show_dialog:
+            self.pathToScan = folders
+            _preload_config_result = True
+            logger.debug('Using saved startup configuration')
+        else:
+            logger.debug('Showing configuration dialog')
+            dlg = ConfigureDialog(parent=self)
+            _preload_config_result = dlg.ShowModal() == wx.ID_OK
+            if _preload_config_result:
+                dlg.OnSave(self)
+            dlg.Destroy()
+            logger.debug('Startup configuration %s', 'accepted' if _preload_config_result else 'cancelled')
+        _exit_after('preload:ok' if _preload_config_result else 'preload:cancel')
+        return _preload_config_result
+
+    def LoadDatas(self):
+        """Start loading on a background thread."""
+        logger.debug('Loading application data')
+        self.configureMenuItem.Enable(False)
+        safe_mode = _env_true('SC4PIM_SAFE_MODE')
+        if safe_mode:
+            logger.debug('Safe mode enabled')
+        self.virtualDAT.maxis_folder = self.maxisFolder or None
+        try:
+            self.pathToScan = config.load_folders()
+        except Exception:
+            logger.exception('Could not load plugin scan folders from config.toml')
+            self.pathToScan = []
+        logger.debug('Configured plugin scan folders: %d', len(self.pathToScan))
+        # ('file', name, is_standard) or ('folder', name, recurse), in load order
+        jobs = [('file', str(asset_path('dbpf', 'cohorts.dat')), True)]
+        for path, recurse in self.pathToScan:
+            if path == self.maxisFolder:
+                logger.debug('Queuing Maxis install data from %s', self.maxisFolder)
+                jobs += [('file', os.path.join(self.maxisFolder, name), False)
+                         for name in (*MAXIS_LOAD_ARCHIVES, maxis_locale_file())]
+            else:
+                if os.path.normcase(os.path.normpath(path)) == os.path.normcase(os.path.normpath(self.rootFolder)):
+                    recurse = False
+                jobs.append(('folder', path, recurse))
+        self.scanJobs = jobs  # Copy T21 reads the load order from it
+        logger.debug('Starting data load in main window')
+        panel = self.startupPanel
+        panel.SetStatus(loadingDialogMsg, '')
+        start = time.time()
+        logger.debug('Starting background loader thread')
+        threading.Thread(target=self._load_worker, args=(panel, jobs, start, safe_mode), name='sc4-loader-main',
+                         daemon=True).start()
+
+    def _load_worker(self, dlg, jobs, start, safe_mode):
+        try:
+            files = []  # (file name, is standard)
+            for kind, name, option in jobs:
+                if kind == 'file':
+                    if os.path.exists(name):
+                        files.append((name, option))
+                    else:
+                        logger.debug('Skipping missing file %s', name)
+                    continue
+                dlg.SetStatus(startupScanningFolder % name, startupBuildingFileList)
+                try:
+                    files.extend((f, False) for f in self.virtualDAT.gather_container_files(name, option))
+                except Exception:
+                    logger.warning('Could not scan folder %s', name, exc_info=True)
+
+            def progress(done, total, file_name):
+                if done % 15 == 0 or done == total:
+                    dlg.SetStatus(startupLoadingPlugins % (done, total), os.path.basename(file_name),
+                                  progress=(done, total))
+
+            self.virtualDAT.load_files_parallel(files, progress_cb=progress)
+        except Exception:
+            logger.exception('Background loader thread failed')
+        finally:
+            wx.CallAfter(self._load_finalize, dlg, start, safe_mode)
+
+    def _load_finalize(self, dlg, start, safe_mode):
+        self._startup_steps = self._load_finalize_steps(dlg, start, safe_mode)
+        self._advance_startup()
+
+    def _advance_startup(self):
+        """Run startup batches for one time slice, then yield back to wx."""
+        if not self:
+            return
+        deadline = time.perf_counter() + _STARTUP_TIMESLICE_SECONDS
+        while True:
+            try:
+                next(self._startup_steps)
+            except StopIteration:
+                self._startup_steps = self._startup_timer = None
+                if not getattr(self, '_background_preview_active', False):
+                    self._finish_startup()
+                return
+            except Exception:
+                logger.exception('Data finalization failed')
+                self._startup_steps = self._startup_timer = None
+                self.startupPanel.StopPulse()
+                self.startupPanel.SetStatus(startupFailed, startupLogDetails)
+                self.configureMenuItem.Enable(True)
+                return
+            if time.perf_counter() >= deadline:
+                break
+        # Windows starves paint and timer events behind CallAfter; a Yield on each slice would be too costly.
+        app = wx.GetApp()
+        if app is not None:
+            now = time.perf_counter()
+            if now - getattr(self, '_last_ui_yield', 0.0) >= 0.08:
+                self._last_ui_yield = now
+                app.Yield(True)
+        if not self:
+            return
+        self._startup_timer = None
+        wx.CallAfter(self._advance_startup)
+
+    def _load_finalize_steps(self, dlg, start, safe_mode):
+        def enabled(name):
+            return not safe_mode and not _env_true(name)
+
+        vdat = self.virtualDAT
+        dlg.SetStatus(startupFinalizing, '')
+        logger.debug('Finalizing loaded data')
+        if not _env_true('SC4PIM_SKIP_FINALIZE'):
+            yield from vdat.FinalizeIncremental(dlg)
+        else:
+            logger.debug('Skipping data finalization')
+        logger.debug('Loading texture image lists')
+        if enabled('SC4PIM_SKIP_TEXTURE_IMAGES'):
+            self.texLoader = ImageListLoaderTexture(vdat)
+            self.texLoader.Start()
+        else:
+            logger.debug('Skipping texture image loading')
+        path_entries = getattr(vdat, 'sc4path_entries', None) or []
+        missing_paths = getattr(vdat, 'missing_sc4path_pictures', None) or []
+        if path_entries:
+            vdat.sc4path_metadata = {}  # parsed on demand: thousands of entries are slow
+            logger.debug('Deferred SC4Path metadata for %d entries (%d need thumbs)',
+                         len(path_entries), len(missing_paths))
+        logger.debug('Loading prop image list')
+        if enabled('SC4PIM_SKIP_PROP_IMAGES'):
+            self.propLoader = ImageListLoaderProps(vdat)
+            self.propLoader.Start()
+        else:
+            logger.debug('Skipping prop image loading')
+        tree = self.tree
+        tree.RefreshCounts()
+        tree.ApplyExpandedKeys(self._saved_tree_expanded)
+        tree.EnsureVisible(tree.standard_models_item)
+        if not _env_true('SC4PIM_SKIP_TREE_SELECT'):
+            tree.SelectItem(tree.standard_models_item)
+        else:
+            logger.debug('Skipping initial tree selection')
+        tree.EnsureVisible(tree.root)
+        if enabled('SC4PIM_SKIP_REFRESH_TIMER'):
+            self.t2 = wx.CallLater(500, self.RefreshEvent)
+        skip_previews = safe_mode or _env_true('SC4PIM_SKIP_MISSING_PICS')
+        missing_models = vdat.missing_pictures or []
+        missing_atcs = getattr(vdat, 'missing_atc_pictures', None) or []
+        background = bool(not skip_previews and (missing_models or missing_atcs or missing_paths))
+        logger.debug('Core workspace ready in %.3fs', time.time() - start)
+        self._set_core_ready(background_work=background)
+        yield
+        if background and missing_models:
+            yield from self._render_model_previews(dlg, missing_models)
+        if background and (missing_atcs or missing_paths):
+            self._background_preview_active = True
+            threading.Thread(target=self._run_background_preview_caches,
+                             args=(dlg, start, missing_atcs, missing_paths), name='sc4-preview-cache',
+                             daemon=True).start()
+            return
+        self._log_load_complete(start)
+
+    def _render_model_previews(self, dlg, models):
+        """Model thumbnails need GL, so they are drawn on the GUI thread in slices."""
+        logger.debug('Generating %d missing model pictures', len(models))
+        builder = ImageDBBuilder(self.startupPreview)
+        self.startupPreview.AttachPreview(builder, startupModelThumbnails)
+        try:
+            total = len(models)
+            dlg.SetStatus(startupGeneratingModelPreviews, startupModelProgress % (0, total))
+            dlg.SetProgress(0, total)
+            last_update = 0.0
+            slice_start = time.perf_counter()
+            ahead = 4
+            for model in models[:ahead]:
+                builder.Prefetch(model)
+            for index, model in enumerate(models, 1):
+                if index - 1 + ahead < total:
+                    builder.Prefetch(models[index - 1 + ahead])
+                now = time.perf_counter()
+                present = now - last_update >= 0.08 or index == total
+                if present:
+                    last_update = now
+                    dlg.SetStatus(startupGeneratingModelPreviews, startupModelProgress % (index, total),
+                                  progress=(index, total))
+                try:
+                    builder.Draw(model, present=present, async_save=True)
+                except Exception:
+                    logger.exception('Could not generate thumbnail for model %s', model[0])
+                dlg.Increment()
+                if time.perf_counter() - slice_start >= 0.05:
+                    yield
+                    slice_start = time.perf_counter()
+        finally:
+            builder.flush_saves()
+            self.startupPreview.ClearPreview(destroy_embedded=True)
+
+    def _log_load_complete(self, start):
+        logger.debug('LoadDatas completed in %.3fs with %d entries, %d standard models, %d textures',
+                     time.time() - start, len(self.virtualDAT.allEntries), len(self.virtualDAT.standardModels),
+                     len(self.virtualDAT.allTextures))
+
+    def _show_atc_preview(self, file_path, iid):
+        if not self or not os.path.exists(file_path):
+            return
+        bitmap = wx.Bitmap(file_path, wx.BITMAP_TYPE_JPEG)
+        if bitmap.IsOk():
+            self.startupPreview.ShowBitmapPreview('0x%08X' % iid, bitmap)
+
+    def _show_path_preview(self, preview, item, width, height, rgb_bytes):
+        if not self:
+            return
+        bitmap = wx.Bitmap.FromBuffer(width, height, rgb_bytes)
+        if bitmap.IsOk():
+            preview.Show(item, bitmap)
+
+    def _update_sc4path_metadata(self, batch):
+        if self:
+            self.virtualDAT.sc4path_metadata.update(batch)
+
+    def _cleanup_path_preview(self, preview):
+        if self:
+            preview.Destroy()
+            self.startupPreview.ClearPreview()
+
+    def _finish_background_previews(self, start):
+        self._background_preview_active = False
+        if self:
+            self._log_load_complete(start)
+            self._finish_startup()
+
+    def _render_in_pool(self, dlg, jobs, texts, prefix, submit, finished, present):
+        """Run submit(job) = (function, *args) on a thread pool with a bounded queue, reporting progress.
+        *finished* gets each (job, future); *present* runs at most every 80 ms."""
+        status, detail = texts
+        total = len(jobs)
+        dlg.SetStatus(status, detail % (0, total))
+        dlg.SetProgress(0, total)
+        workers = min(8, os.cpu_count() or 4)
+        completed, last_update = 0, 0.0
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix=prefix) as pool:
+            queue = iter(jobs)
+            pending = {pool.submit(*submit(job)): job for job in itertools.islice(queue, workers * 4)}
+            while pending and self:
+                done, _ = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+                for future in done:
+                    job = pending.pop(future)
+                    completed += 1
+                    finished(job, future)
+                    dlg.Increment()
+                    for following in itertools.islice(queue, 1):
+                        pending[pool.submit(*submit(following))] = following
+                now = time.perf_counter()
+                if done and (now - last_update >= 0.08 or completed == total):
+                    last_update = now
+                    present()
+                    dlg.SetStatus(status, detail % (completed, total))
+                    dlg.SetProgress(completed, total)
+
+    def _run_background_preview_caches(self, dlg, start, missing_atcs, missing_path_items):
+        """ATC and SC4Path thumbnails, off the GUI thread."""
+        try:
+            if missing_atcs and self:
+                self._render_atc_previews(dlg, missing_atcs)
+            if missing_path_items and self:
+                self._render_path_previews(dlg, missing_path_items)
+        except Exception:
+            logger.exception('Background preview cache generation failed')
+        finally:
+            wx.CallAfter(self._finish_background_previews, start)
+
+    def _render_atc_previews(self, dlg, missing):
+        logger.debug('Generating %d missing ATC thumbnails', len(missing))
+        latest = []
+
+        def finished(job, future):
+            try:
+                future.result()
+                latest[:] = [job]
+            except Exception:
+                logger.exception("Could not generate ATC thumbnail for 0x%08X-0x%08X", job[1].tgi[1], job[1].tgi[2])
+
+        def present():
+            if latest:
+                file_name, atc = latest.pop()
+                wx.CallAfter(self._show_atc_preview, file_name, atc.tgi[2])
+
+        self._render_in_pool(dlg, missing, (startupGeneratingAnimatedPropPreviews, startupPropProgress),
+                             'sc4-atc-thumb',
+                             lambda job: (generate_atc_thumbnail, self.virtualDAT, job[1], job[0]), finished, present)
+
+    def _render_path_previews(self, dlg, missing):
+        from .paths import sc4path_thumb_dir
+        from .SC4PathPicker import SC4PathImageBuilder
+        from .SC4PathThumbs import populate_sc4path_cache_worker
+
+        sc4path_thumb_dir().mkdir(parents=True, exist_ok=True)
+        holder, ready = [], threading.Event()
+
+        def create_preview():
+            if self:
+                holder.append(SC4PathImageBuilder(self.startupPreview))
+            ready.set()
+
+        wx.CallAfter(create_preview)
+        ready.wait(timeout=5.0)
+        preview = holder[0] if holder else None
+        metadata, latest = {}, []
+
+        def finished(job, future):
+            item = job[1]
+            try:
+                metadata[item.iid], image = future.result()
+                if image is not None:
+                    latest[:] = [(item, image)]
+            except Exception:
+                logger.exception("Could not render SC4Path 0x%08X", item.iid)
+
+        def flush():
+            if metadata:
+                wx.CallAfter(self._update_sc4path_metadata, dict(metadata))
+                metadata.clear()
+
+        def present():
+            flush()
+            if latest and preview is not None:
+                item, image = latest.pop()
+                wx.CallAfter(self._show_path_preview, preview, item, image.width, image.height, image.tobytes())
+
+        try:
+            self._render_in_pool(dlg, missing, (startupGeneratingPathPreviews, startupPathProgress),
+                                 'sc4-path-thumb', lambda job: (populate_sc4path_cache_worker, job[1], job[0]),
+                                 finished, present)
+            flush()
+        finally:
+            if preview is not None:
+                wx.CallAfter(self._cleanup_path_preview, preview)
+
+    def _set_submenu_tools_enabled(self, enabled):
+        for item in (self.submenuTreeMenuItem, self.newSubmenuMenuItem, self.exemplarBatchMenuItem,
+                     self.patchSubmenuMenuItem, self.t21ConflictInspectorMenuItem, self.t21NewMenuItem):
+            item.Enable(enabled)
 
     def _set_core_ready(self, background_work=False):
         self.splitter.Enable(True)
@@ -7537,7 +4005,7 @@ class MainFrame(wx.Frame):
         self.splitter.Enable(True)
         loader = getattr(self, 'texLoader', None)
         if loader is not None and not loader.done:
-            # The Lot Editor texture lists are still loading: keep the bar and show their progress.
+            # Keep the bar while the Lot Editor texture lists still load.
             loader.on_progress = self._show_texture_progress
             loader.on_done = self._hide_startup_panel
             self._show_texture_progress(loader.added, loader.total)
@@ -7546,16 +4014,14 @@ class MainFrame(wx.Frame):
         _exit_after('loaddatas:done')
 
     def _show_texture_progress(self, added, total):
-        if not self:
-            return
-        self.startupPanel.SetStatus(startupLoadingTextures, startupTextureProgress % (added, total),
-                                    progress=(added, total))
+        if self:
+            self.startupPanel.SetStatus(startupLoadingTextures, startupTextureProgress % (added, total),
+                                        progress=(added, total))
 
     def _hide_startup_panel(self):
-        if not self:
-            return
-        self.startupPanel.Hide()
-        self.Layout()
+        if self:
+            self.startupPanel.Hide()
+            self.Layout()
 
     def _show_main_viewer(self):
         if self.startupPreview.IsShown():
@@ -7563,128 +4029,155 @@ class MainFrame(wx.Frame):
             self.glCanvas.Show()
             self.leftPanel.Layout()
 
+    # -- model preview
+
     def RefreshEvent(self):
         if not hasattr(self, 'viewer') or not hasattr(self.viewer, 's3d_mesh'):
             return
-        if self.currentModel is not None:
-            zoom = self.cbZoom.GetClientData(self.cbZoom.GetSelection())
-            rot = self.cbRotation.GetClientData(self.cbRotation.GetSelection())
-            if self.currentModel.__class__ == ATC:
-                self.currentModel.draw(self.viewer, self.staticFileName, zoom, rot)
-            else:
-                state, night = self._resolve_state()
-                self._apply_night_mode(night)
-                self.currentModel.draw(self.viewer, self.staticFileName, zoom, rot, state)
-            self.t2.Restart(100)
+        if self.currentModel is None:
+            self.t2.Restart(500)
             return
-        self.t2.Restart(500)
-        return
+        if self.currentModel.__class__ == ATC:
+            self.currentModel.draw(self.viewer, self.staticFileName,
+                                   self.cbZoom.GetClientData(self.cbZoom.GetSelection()),
+                                   self.cbRotation.GetClientData(self.cbRotation.GetSelection()))
+        else:
+            _draw_model(self, self.currentModel)
+        self.t2.Restart(100)
 
     def EvtComboBoxState(self, evt):
-        zoom = self.cbZoom.GetClientData(self.cbZoom.GetSelection())
-        rot = self.cbRotation.GetClientData(self.cbRotation.GetSelection())
-        state, night = self._resolve_state()
-        self._apply_night_mode(night)
-
-        if self.currentModel:
-            # State change can swap to a mesh with a different frame count;
-            # reset so we don't briefly index past the new range.
-            for attr in ('currentFrame', '_lastFrameTime'):
-                if hasattr(self.currentModel, attr):
-                    setattr(self.currentModel, attr, 0 if attr == 'currentFrame' else None)
-            self.currentModel.draw(self.viewer, self.staticFileName, zoom, rot, state)
+        model = self.currentModel
+        if model:
+            # Another state can have fewer frames.
+            for attr, value in (('currentFrame', 0), ('_lastFrameTime', None)):
+                if hasattr(model, attr):
+                    setattr(model, attr, value)
+        self.EvtComboBoxZoom(evt)
 
     def EvtComboBoxRotation(self, evt):
-        zoom = self.cbZoom.GetClientData(self.cbZoom.GetSelection())
-        rot = self.cbRotation.GetClientData(self.cbRotation.GetSelection())
-        state, night = self._resolve_state()
-        self._apply_night_mode(night)
-
-        if self.currentModel:
-            self.currentModel.draw(self.viewer, self.staticFileName, zoom, rot, state)
+        self.EvtComboBoxZoom(evt)
 
     def EvtComboBoxZoom(self, evt):
-        zoom = self.cbZoom.GetClientData(self.cbZoom.GetSelection())
-        rot = self.cbRotation.GetClientData(self.cbRotation.GetSelection())
-        state, night = self._resolve_state()
-        self._apply_night_mode(night)
-
         if self.currentModel:
-            self.currentModel.draw(self.viewer, self.staticFileName, zoom, rot, state)
+            _draw_model(self, self.currentModel)
+        else:
+            self._apply_night_mode(self._resolve_state()[1])
+
+    def SetModelStateChoices(self, choices, exemplar=None):
+        self.cbStateChoice.Clear()
+        self._currentPreviewExemplar = exemplar
+        for label, value in choices or [(viewerModel, 0)]:
+            self.cbStateChoice.Append(label, value)
+        self._currentNightState = night_state_for(exemplar)  # the state shown under night lighting
+        self.cbStateChoice.Append(viewerNight, 'night')
+        self.cbStateChoice.SetSelection(0)
+
+    def _resolve_state(self):
+        """(state index, night mode) of the state choice."""
+        selection = self.cbStateChoice.GetSelection()
+        if selection < 0:
+            return 0, False
+        try:
+            raw = self.cbStateChoice.GetClientData(selection)
+        except Exception:
+            return 0, False
+        if raw == 'night':
+            return int(getattr(self, '_currentNightState', 0) or 0), True
+        try:
+            return int(raw), False
+        except (TypeError, ValueError):
+            return 0, False
+
+    def _apply_night_mode(self, night):
+        viewer = getattr(self, 'viewer', None)
+        holder = getattr(viewer, 's3d_textures_holder', None)
+        if holder is None:
+            return
+        try:
+            changed = bool(holder.SetNightMode(night))
+            set_night_mode = getattr(viewer, 'set_night_mode', None)
+            if callable(set_night_mode):
+                changed = bool(set_night_mode(night)) or changed
+            set_prelit = getattr(viewer, 'set_prelit', None)
+            if callable(set_prelit):
+                prelit = model_is_prelit(getattr(self, '_currentPreviewExemplar', None))
+                changed = bool(set_prelit(prelit)) or changed
+        except Exception:
+            logger.exception('Failed to set night-light mode on model viewer')
+            return
+        if changed:  # drawing an unchanged mesh would not repaint
+            try:
+                viewer.refresh(False)
+            except Exception:
+                pass
+
+    # -- tree and item list
 
     def RefreshItemsList(self):
         if self.backupCat is not None:
             self.FillItemsList(self.tree.virtual_dat.categories[self.backupCat])
-        return
 
     def _resource_name_col_width(self):
         return max(int(self._mw_settings.get('ColName', 240)), 240)
 
     def _show_list_rows(self, datas, same_list):
-        """Show *datas*. When the list shows the same category again, the scroll position stays."""
+        """The scroll position stays when the list shows the same category again."""
         top = self.listItems.GetTopItem() if same_list else 0
         self.listItems.SetData(datas)
         if 0 < top < self.listItems.GetItemCount():
             self.listItems.ScrollList(0, top * self.listItems.GetItemRect(0).height)
 
+    def _set_list_columns(self, columns, rebuild):
+        """*columns*: (label, width or None) each."""
+        if not rebuild:
+            return
+        self.listItems.ClearAll()
+        for col, (label, width) in enumerate(columns):
+            self.listItems.InsertColumn(col, label)
+            if width is not None:
+                self.listItems.SetColumnWidth(col, width)
+
     def FillItemsList(self, cat):
+        items = self.listItems
         same_list = cat is self.listItemsCat
         self.backupCat = cat.ID
         self.listItemsCat = cat
-        if cat.ID == T21_CATEGORY_ID:
+        t21 = cat.ID == T21_CATEGORY_ID
+        if t21:
             if not self.t21ScopeChoice.IsShown():
                 self.t21ScopeChoice.Show()
                 self.t21ScopeChoice.GetParent().Layout()
-            # Few columns: Windows draws every visible cell on each scroll step, and NAM has about 15,000 T21s.
-            layout = (
-                ('name', itemColumName, self._resource_name_col_width()),
-                ('tile_id', LEXT21ColTileId, 110),
-                ('zones', LEXT21ColZones, 160),
-                ('wealth', LEXT21ColWealth, 95),
-                ('status', LEXT21ColStatus, 125),
-                ('file', itemColumFilename, int(self._mw_settings['ColFile'])),
-            )
-            keys = [key for key, _label, _width in layout]
-            # The same columns keep the widths that the user set.
-            if self.listItems.columns != keys or self.listItems.GetColumnCount() != len(keys):
-                self.listItems.ClearAll()
-                for col, (_key, label, width) in enumerate(layout):
-                    self.listItems.InsertColumn(col, label)
-                    self.listItems.SetColumnWidth(col, width)
-            self.listItems.columns = keys
-            self.listItems.fill_last_column = False
-            self.listItems.SetColumnLabels([label for _key, label, _width in layout], keep_filters=same_list)
-            self.listItems.SetThumbnailProvider(None)
-            self.OnT21ScopeChange(None)
-            self._show_list_rows(cat.descriptors, same_list)
-            return
-
-        self._hide_t21_scope()
-        self.listItems.fill_last_column = True
-        if self.listItems.GetColumnCount() == 4 and self.listItems.columns == ['name', 'tgi', 'file', 'date']:
-            self.listItems.DeleteAllItems()
+            # Few columns: Windows draws every visible cell on each scroll step of about 15,000 rows.
+            layout = (('name', itemColumName, self._resource_name_col_width()), ('tile_id', LEXT21ColTileId, 110),
+                      ('zones', LEXT21ColZones, 160), ('wealth', LEXT21ColWealth, 95),
+                      ('status', LEXT21ColStatus, 125), ('file', itemColumFilename, int(self._mw_settings['ColFile'])))
         else:
-            self.listItems.ClearAll()
-            self.listItems.InsertColumn(0, itemColumName)
-            self.listItems.InsertColumn(1, itemColumTGI)
-            self.listItems.InsertColumn(2, itemColumFilename)
-            self.listItems.InsertColumn(3, itemColumDate)
-            self.listItems.SetColumnWidth(0, self._resource_name_col_width())
-            self.listItems.SetColumnWidth(1, int(self._mw_settings['ColTGI']))
-            self.listItems.SetColumnWidth(2, int(self._mw_settings['ColFile']))
-        self.listItems.columns = ['name', 'tgi', 'file', 'date']
-        self.listItems.SetColumnLabels([itemColumName, itemColumTGI, itemColumFilename, itemColumDate],
-                                       keep_filters=same_list)
-        self.listItems.SetThumbnailProvider(None)
-        cat.descriptors.sort(
-            key=functools.cmp_to_key(
-                lambda d1, d2: basic_cmp(
-                    d2.entry.dateUpdated,
-                    d1.entry.dateUpdated,
-                )
-            )
-        )
+            self._hide_t21_scope()
+            layout = (('name', itemColumName, self._resource_name_col_width()),
+                      ('tgi', itemColumTGI, int(self._mw_settings['ColTGI'])),
+                      ('file', itemColumFilename, int(self._mw_settings['ColFile'])),
+                      ('date', itemColumDate, None))
+        keys = [key for key, _label, _width in layout]
+        labels = [label for _key, label, _width in layout]
+        items.fill_last_column = not t21
+        # The same columns keep the widths that the user set.
+        rebuild = items.columns != keys or items.GetColumnCount() != len(keys)
+        if not rebuild and not t21:
+            items.DeleteAllItems()
+        self._set_list_columns([(label, width) for _key, label, width in layout], rebuild)
+        items.columns = keys
+        items.SetColumnLabels(labels, keep_filters=same_list)
+        items.SetThumbnailProvider(None)
+        if t21:
+            self.OnT21ScopeChange(None)
+        else:
+            cat.descriptors.sort(key=lambda d: d.entry.dateUpdated, reverse=True)
         self._show_list_rows(cat.descriptors, same_list)
+
+    def OnT21ScopeChange(self, _event):
+        self.listItems.scope_filter = T21_SCOPES[max(self.t21ScopeChoice.GetSelection(), 0)][1]
+        if _event is not None:
+            self.listItems._refilter()
 
     def _hide_t21_scope(self):
         if self.t21ScopeChoice.IsShown():
@@ -7693,41 +4186,31 @@ class MainFrame(wx.Frame):
         self.listItems.scope_filter = None
 
     def FillItemsListModel(self, what):
+        items = self.listItems
         same_list = what is self.listItemsCat
         self.backupCat = None
         self._hide_t21_scope()
-        self.listItems.fill_last_column = True
+        items.fill_last_column = True
         self.listItemsCat = what
-        if self.listItems.GetColumnCount() == 2:
-            self.listItems.DeleteAllItems()
-        else:
-            self.listItems.ClearAll()
-            self.listItems.InsertColumn(0, itemColumName)
-            self.listItems.InsertColumn(1, itemColumFilename)
-        self.listItems.SetColumnWidth(0, self._resource_name_col_width())
-        self.listItems.columns = ['name', 'file']
-        self.listItems.SetColumnLabels([itemColumName, itemColumFilename], keep_filters=same_list)
-        # Only the BAT Models section has rendered thumbnails in the image DB;
-        # other model lists would just show empty space, so skip thumbnails.
-        is_bat_models = what is self.virtualDAT.standardModels
-        self.listItems.SetThumbnailProvider(self._model_thumb_path if is_bat_models else None)
+        rebuild = items.GetColumnCount() != 2
+        if not rebuild:
+            items.DeleteAllItems()
+        self._set_list_columns(((itemColumName, None), (itemColumFilename, None)), rebuild)
+        items.SetColumnWidth(0, self._resource_name_col_width())
+        items.columns = ['name', 'file']
+        items.SetColumnLabels([itemColumName, itemColumFilename], keep_filters=same_list)
+        # Only BAT models have thumbnails in the image DB.
+        items.SetThumbnailProvider(self._model_thumb_path if what is self.virtualDAT.standardModels else None)
         self._show_list_rows(what, same_list)
-        return
 
     def _update_list_count(self):
-        """Refresh the '<shown> of <total>' label next to the list filter."""
-        shown = len(self.listItems.list_datas)
-        total = len(self.listItems.all_datas)
-        if shown == total:
-            self.listCount.SetLabel(listCountAll % total)
-        else:
-            self.listCount.SetLabel(listFilterCount % (shown, total))
+        shown, total = len(self.listItems.list_datas), len(self.listItems.all_datas)
+        self.listCount.SetLabel(listCountAll % total if shown == total else listFilterCount % (shown, total))
         sizer = self.listCount.GetContainingSizer()
         if sizer is not None:
             sizer.Layout()
 
     def OnListColResize(self, event):
-        """Capture a user column-drag so it survives a column rebuild + close."""
         event.Skip()
         wx.CallAfter(self._capture_list_col_widths)
 
@@ -7743,7 +4226,6 @@ class MainFrame(wx.Frame):
 
     @staticmethod
     def _model_thumb_path(data):
-        """Thumbnail JPG path for a model row in the resource list, or None."""
         model = getattr(data, 'sc4Model', None)
         if model is None:
             return None
@@ -7752,114 +4234,41 @@ class MainFrame(wx.Frame):
         except Exception:
             return None
 
-    def SetModelStateChoices(self, choices, exemplar=None):
-        self.cbStateChoice.Clear()
-        self._currentPreviewExemplar = exemplar
-        if choices:
-            for label, data in choices:
-                self.cbStateChoice.Append(label, data)
-        else:
-            self.cbStateChoice.Append(viewerModel, 0)
-        # Track the state index to render under night lighting (exemplar
-        # property 0x49C9C93C). _resolve_state() reads this when "Night" is
-        # selected; defaults to 0 when the property is absent / zero.
-        self._currentNightState = night_state_for(exemplar)
-        self.cbStateChoice.Append(viewerNight, 'night')
-        self.cbStateChoice.SetSelection(0)
-        return
-
-    def _resolve_state(self):
-        """Return (state_index, night_mode) for the current cbStateChoice
-        selection. The 'Night' entry is encoded with the client-data string
-        ``'night'``; everything else is a plain integer index."""
-        sel = self.cbStateChoice.GetSelection()
-        if sel < 0:
-            return 0, False
-        try:
-            raw = self.cbStateChoice.GetClientData(sel)
-        except Exception:
-            return 0, False
-        if raw == 'night':
-            return int(getattr(self, '_currentNightState', 0) or 0), True
-        try:
-            return int(raw), False
-        except (TypeError, ValueError):
-            return 0, False
-
-    def _apply_night_mode(self, night):
-        """Push the night-lighting flag to the active viewer's texture holder
-        so the next bind composites accordingly. Forces a canvas refresh when
-        the mode actually flipped, because the subsequent model.draw() call
-        early-returns in S3D.initialize when the mesh has not changed and so
-        on its own does not trigger a repaint."""
-        viewer = getattr(self, 'viewer', None)
-        if viewer is None:
-            return
-        holder = getattr(viewer, 's3d_textures_holder', None)
-        if holder is None:
-            return
-        try:
-            holder_changed = holder.SetNightMode(night)
-            set_night_mode = getattr(viewer, 'set_night_mode', None)
-            lighting_changed = bool(set_night_mode(night)) if callable(set_night_mode) else False
-            set_prelit = getattr(viewer, 'set_prelit', None)
-            if callable(set_prelit):
-                lighting_changed = bool(
-                    set_prelit(model_is_prelit(getattr(self, '_currentPreviewExemplar', None)))
-                ) or lighting_changed
-        except Exception:
-            logger.exception('Failed to set night-light mode on model viewer')
-            return
-        if holder_changed or lighting_changed:
-            try:
-                viewer.refresh(False)
-            except Exception:
-                pass
-
     def FillPropList(self, descriptor, bAdd):
         exemplar = descriptor.exemplar
-        self.SetModelStateChoices(model_state_choices(exemplar.GetProp(662775844)), exemplar=exemplar)
+        self.SetModelStateChoices(model_state_choices(exemplar.GetProp(RKT4)), exemplar=exemplar)
         self.nb.AddNewDesc(descriptor, self.virtualDAT, bAdd)
-        return
 
     def OnItemListSelected(self, event):
-        # Once the core workspace is available, explicit user interaction
-        # takes precedence over the optional startup-preview feed.
         if self.splitter.IsEnabled():
-            self._show_main_viewer()
-        idx = event.GetIndex()
-        if self.viewer is not None and self.viewer.s3d_mesh is not None:
-            self.viewer.s3d_mesh.free_3d(self.viewer.s3d_textures_holder)
+            self._show_main_viewer()  # the user comes before the startup preview
+        index = event.GetIndex()
+        _free_preview_mesh(self)
+        rows = self.listItems.list_datas  # the list may be filtered
+        if not 0 <= index < len(rows) or self.listItemsCat is None:
+            return
+        row = rows[index]
+        kind = self.listItemsCat.__class__.__name__
+        if kind == 'list':
+            self.SetModelStateChoices([])
+            model = row.sc4Model
+            zoom = self.cbZoom.GetClientData(self.cbZoom.GetSelection())
+            rot = self.cbRotation.GetClientData(self.cbRotation.GetSelection())
+            self.viewer = model.__class__.viewer
+            self.viewer.init_gl()
             self.viewer.s3d_mesh = None
             self.viewer.refresh(False)
-        # The list may be filtered, so resolve the row through the displayed
-        # list_datas rather than indexing the (unfiltered) category.
-        if idx < 0 or idx >= len(self.listItems.list_datas):
-            return
-        row = self.listItems.list_datas[idx]
-        if self.listItemsCat is not None:
-            if self.listItemsCat.__class__.__name__ == 'list':
-                self.SetModelStateChoices([])
-                data = row.sc4Model
-                zoom = self.cbZoom.GetClientData(self.cbZoom.GetSelection())
-                rot = self.cbRotation.GetClientData(self.cbRotation.GetSelection())
-                self.viewer = data.__class__.viewer
-                self.viewer.init_gl()
-                self.viewer.s3d_mesh = None
-                self.viewer.refresh(False)
-                self.staticFileName.SetLabel(row.fileName)
-                data.draw(self.viewer, self.staticFileName, zoom, rot)
-                self.currentModel = data
-            elif self.listItemsCat.__class__.__name__ == 'DictWrapper':
-                self.FillPropList(row, not wx.GetKeyState(wx.WXK_CONTROL))
-        return
+            self.staticFileName.SetLabel(row.fileName)
+            model.draw(self.viewer, self.staticFileName, zoom, rot)
+            self.currentModel = model
+        elif kind == 'DictWrapper':
+            self.FillPropList(row, not wx.GetKeyState(wx.WXK_CONTROL))
 
     def OnItemListActivated(self, event):
-        """Double-click or Enter: show the item, and open a T21 in the T21 Editor."""
         self.OnItemListSelected(event)
-        idx = event.GetIndex()
-        if 0 <= idx < len(self.listItems.list_datas):
-            row = self.listItems.list_datas[idx]
+        index = event.GetIndex()
+        if 0 <= index < len(self.listItems.list_datas):
+            row = self.listItems.list_datas[index]
             if isinstance(row, T21Desc):
                 self.nb.open_t21_editor(row, self.virtualDAT)
 
@@ -7879,56 +4288,39 @@ class MainFrame(wx.Frame):
 
     def OnSelChanged(self, event):
         logger.debug('Tree selection changed: %s', event)
-        item = event.GetItem()
-        tree = event.GetEventObject()
         try:
-            data = tree.GetItemData(item)
+            data = event.GetEventObject().GetItemData(event.GetItem())
         except Exception:
             data = None
-
-        # Navigating to a *different* node starts with a clean (unfiltered)
-        # list. A re-selection of the same node -- e.g. the UnselectAll/restore
-        # that drag-and-drop performs -- must keep the active filter so the
-        # dropped row still resolves to the model the user was dragging.
-        if data is not None and data is not self._current_list_node:
-            self.listSearch.ChangeValue('')
-            self.listItems.filter_text = ''
         if data is not None:
+            if data is not self._current_list_node:
+                self.listSearch.ChangeValue('')
+                self.listItems.filter_text = ''
             self._current_list_node = data
         if data:
-            if data.__class__.__name__ == 'list':
+            kind = data.__class__.__name__
+            if kind == 'list':
                 self.FillItemsListModel(data)
-                if self.viewer is not None and self.viewer.s3d_mesh is not None:
-                    self.viewer.s3d_mesh.free_3d(self.viewer.s3d_textures_holder)
-                    self.viewer.s3d_mesh = None
-                    self.viewer.refresh(False)
-            if data.__class__.__name__ == 'DictWrapper':
+            elif kind == 'DictWrapper':
                 self.FillItemsList(data)
-                if self.viewer is not None and self.viewer.s3d_mesh is not None:
-                    self.viewer.s3d_mesh.free_3d(self.viewer.s3d_textures_holder)
-                    self.viewer.s3d_mesh = None
-                    self.viewer.refresh(False)
+            else:
+                return
+            _free_preview_mesh(self)
         else:
             self.listItemsCat = None
             self.listItems.SetData([])
-            if self.viewer is not None and self.viewer.s3d_mesh is not None:
-                self.viewer.s3d_mesh.free_3d(self.viewer.s3d_textures_holder)
-                self.viewer.s3d_mesh = None
-                self.viewer.refresh(False)
+            _free_preview_mesh(self)
             self.currentModel = None
-        return
 
 
 class App(wx.App):
 
     def OnInit(self):
-        appearance = {
-            'light': wx.App.Appearance.Light,
-            'dark': wx.App.Appearance.Dark,
-        }.get(UITheme.appearance_mode(), wx.App.Appearance.System)
-        appearance_result = self.SetAppearance(appearance)
-        if appearance_result != wx.App.AppearanceResult.Ok:
-            logger.warning("Unable to enable the system application appearance: %s", appearance_result)
+        appearance = {'light': wx.App.Appearance.Light, 'dark': wx.App.Appearance.Dark}.get(
+            UITheme.appearance_mode(), wx.App.Appearance.System)
+        result = self.SetAppearance(appearance)
+        if result != wx.App.AppearanceResult.Ok:
+            logger.warning("Unable to enable the system application appearance: %s", result)
         frame = MainFrame()
         self.SetTopWindow(frame)
         frame.Show()
@@ -7940,142 +4332,61 @@ class App(wx.App):
         return True
 
 
-def _generate_atc_thumbnail(virtual_dat, atc, dest_path):
-    """Crop frame 0 from the ATC's source FSH and save it as small + large
-    thumbnails so the asset browser can resolve <gid>-<iid>.jpg for the prop.
-    """
-    atc.read_file()
-    if atc.fsh_tgi is None or atc.avp_iids is None or atc.avp_tid is None:
+def _enable_faulthandler():
+    global _faulthandler_file
+    if not _env_true('SC4PIM_FAULTHANDLER'):
         return
-    # Highest-detail zoom carries the largest frame. Earlier zooms are often 0.
-    avp_iid = next((i for i in reversed(atc.avp_iids) if i), 0)
-    if not avp_iid:
-        return
-    avp_entry = virtual_dat.getEntry(atc.avp_tid, atc.avp_gid, avp_iid)
-    fsh_entry = virtual_dat.getEntry(atc.fsh_tgi[0], atc.fsh_tgi[1], atc.fsh_tgi[2])
-    if avp_entry is None or fsh_entry is None:
-        return
-    avp = AVP(avp_entry, 256)
-    if not avp.chunks:
-        return
-    plane, (x_start, y_start), (w, h), _hotspot = avp.chunks[0]
-    if w <= 0 or h <= 0:
-        return
-    fsh_entry.read_file(None, True, True)
     try:
-        nbrLayers, trueAlpha, img, alpha, size = FSHConverter.decodeFSH(fsh_entry.content)
-    finally:
-        fsh_entry.content = None
-        fsh_entry.rawContent = None
-    layer_pixels = size[0] * size[1]
+        _faulthandler_file = open(ensure_user_data_dir() / 'faulthandler.log', 'w')
+    except OSError:
+        _faulthandler_file = None
+    target = {} if _faulthandler_file is None else {'file': _faulthandler_file}
+    faulthandler.enable(all_threads=True, **target)
+    faulthandler.dump_traceback_later(60, repeat=True, **target)
 
-    layer_cache = {}
 
-    def get_layer(fplane):
-        lp = fplane if 0 <= fplane < nbrLayers else 0
-        cached = layer_cache.get(lp)
-        if cached is not None:
-            return cached
-        rgb_start = lp * layer_pixels * 3
-        layer = Image.frombytes('RGB', size, img[rgb_start:rgb_start + layer_pixels * 3])
-        if trueAlpha:
-            # Match the mid-gray background of S3D thumbnails (rendered against
-            # glClearColor(0.5, 0.5, 0.5)) for a consistent asset-browser look.
-            a_start = lp * layer_pixels
-            blank = Image.new('RGB', size, (128, 128, 128))
-            alpha_layer = Image.frombytes('L', size, alpha[a_start:a_start + layer_pixels])
-            layer = Image.composite(layer, blank, alpha_layer)
-        layer_cache[lp] = layer
-        return layer
-
-    def crop_frame(fx, fy, fplane):
-        """Crop one animation frame (fx, fy, w, h) from FSH layer ``fplane``.
-
-        Each frame is tiled within an FSH layer; frame 0 lives on the AVP
-        chunk's "plane" and later frames may walk onto further layers. decodeFSH
-        returns every equal-sized layer concatenated, so slice the plane's layer
-        rather than always using layer 0 -- the live renderer does the same
-        (ATCReader.draw_le feeds the chunk plane to SetCurrentTex as the GL
-        layer). Cropping layer 0 with a higher-zoom frame size is what tiled
-        several grid cells into one image (the "whole framesheet" thumbnail).
-        """
-        # AVP coordinates are pixel coordinates within the layer. Clamp to the
-        # layer bounds so a malformed AVP can't crop out of range.
-        cx0 = max(0, min(size[0], fx))
-        cy0 = max(0, min(size[1], fy))
-        cx1 = max(cx0, min(size[0], fx + w))
-        cy1 = max(cy0, min(size[1], fy + h))
-        if cx1 <= cx0 or cy1 <= cy0:
-            return None
-        return get_layer(fplane).crop((cx0, cy0, cx1, cy1))
-
-    cropped = crop_frame(x_start, y_start, plane)
-    if cropped is None:
+def _enable_high_dpi():
+    """Windows otherwise bitmap-stretches the window on high-DPI screens. Call before any window exists."""
+    if not sys.platform.startswith('win'):
         return
-    head, name = os.path.split(dest_path)
-    large_dir = head + 'Large'
-    os.makedirs(large_dir, exist_ok=True)
-    large_frame0 = cropped.resize((128, 128), Image.BICUBIC)
-    large_frame0.save(os.path.join(large_dir, name))
-    cropped.resize((64, 64), Image.BICUBIC).save(dest_path)
+    import ctypes
 
-    # Animated props additionally get a looping GIF next to the large thumbnail,
-    # so the asset browser can play a preview on hover/selection. Frames walk the
-    # sheet exactly like the live renderer (ATCReader.draw_le, rotation 0): step
-    # +w across the layer, wrap a row by +h, wrap onto the next layer at the
-    # bottom. The frame duration matches the live viewer and LE asset grid.
-    num_frames = min(int(getattr(atc, 'num_frames', 1) or 1), _ATC_GIF_MAX_FRAMES)
-    if num_frames > 1:
-        frames = [large_frame0]
-        fx, fy, fplane = x_start, y_start, plane
-        for _ in range(1, num_frames):
-            fx += w
-            if fx + w > size[0]:
-                fx = 0
-                fy += h
-                if fy + h > size[1]:
-                    fy = 0
-                    fplane += 1
-            frame = crop_frame(fx, fy, fplane)
-            if frame is None:
-                break
-            frames.append(frame.resize((128, 128), Image.BICUBIC))
-        if len(frames) > 1:
-            gif_path = os.path.join(large_dir, os.path.splitext(name)[0] + '.gif')
-            p_frames = [
-                f.quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
-                for f in frames
-            ]
-            p_frames[0].save(
-                gif_path, save_all=True, append_images=p_frames[1:],
-                duration=ATC_PREVIEW_FRAME_MS, loop=0, disposal=2, optimize=False,
-            )
+    # Per-Monitor v2 (Windows 10 1703+).
+    try:
+        if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except (AttributeError, OSError):
+        pass
+    # Per-Monitor (Windows 8.1+).
+    try:
+        if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
+            return
+    except (AttributeError, OSError):
+        pass
+    # System DPI (Vista+).
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        pass
 
 
 def main() -> None:
     configure_logging()
     logger.info('SC4PIM-X %s starting', get_version())
     if is_user_override('new_properties.xml'):
-        np_path = user_data_path('new_properties.xml')
         logger.info('new_properties.xml: custom override loaded from %s (DisplayName: %s)',
-                    np_path, override_label('new_properties.xml') or '<not set>')
+                    user_data_path('new_properties.xml'), override_label('new_properties.xml') or '<not set>')
     else:
         logger.info('new_properties.xml: bundled default')
     _enable_high_dpi()
     _enable_faulthandler()
-    image_db = image_db_dir()
-    image_db_large = image_db_dir(large=True)
-    image_db.mkdir(parents=True, exist_ok=True)
-    image_db_large.mkdir(parents=True, exist_ok=True)
-
-    blank = Image.new('RGB', (64, 64), 8355711)
-    blank.save(image_db / '0xbadb57f1-0x00000000.jpg')
-    blank.save(image_db / '0x00000000-0x00000000.jpg')
-    blank = Image.new('RGB', (128, 128), 8355711)
-    blank.save(image_db_large / '0xbadb57f1-0x00000000.jpg')
-    blank.save(image_db_large / '0x00000000-0x00000000.jpg')
-    prog = App()
-    prog.MainLoop()
+    for size, large in ((64, False), (128, True)):
+        folder = image_db_dir(large=large)
+        folder.mkdir(parents=True, exist_ok=True)
+        blank = Image.new('RGB', (size, size), 8355711)
+        for name in ('0xbadb57f1-0x00000000.jpg', '0x00000000-0x00000000.jpg'):
+            blank.save(folder / name)
+    App().MainLoop()
 
 
 if __name__ == "__main__":

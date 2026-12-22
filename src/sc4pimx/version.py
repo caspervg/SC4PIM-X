@@ -1,5 +1,3 @@
-"""Application version helpers."""
-
 import os
 from importlib import metadata
 
@@ -7,7 +5,6 @@ VERSION = "2026.10.0"
 
 
 def get_version() -> str:
-    """Return the display version for source runs and packaged builds."""
     override = os.environ.get("SC4PIMX_VERSION")
     if override:
         return override.removeprefix("v")

@@ -1,23 +1,15 @@
-"""Submenu Tree: one window that shows the whole Submenus-DLL menu hierarchy.
-
-Read-only browsing plus the actions that belong to a place in the tree --
-create a child submenu, assign items by either supported method, or open a
-member item's property page. The model lives in :mod:`SC4MenuScanner`; this
-module only renders it and forwards the actions the host frame supplies.
-
-Modeless on purpose: the tree is a reference view you keep open next to the
-main window while editing, and its actions open their own modal dialogs on top.
-"""
-
+"""Modeless view of the whole submenu hierarchy, with the actions that belong to a place in it."""
 from __future__ import annotations
 
 import io
 import typing
+from functools import wraps
 
 import wx
 from PIL import Image
 
 from . import UITheme
+from .SC4IconMakerDlg import _pil_to_bitmap
 from .SC4MenuScanner import (
     KIND_MENU,
     KIND_ORPHAN,
@@ -31,15 +23,16 @@ from .SC4MenuScanner import (
     menu_members,
     menu_path,
 )
-from .SC4OccupantGroupPicker import _centre_on_top_level, _monospace_font
+from .SC4SubmenuWidgets import centre_on_top_level, monospace_font
 from .TablerIcons import icon_bitmap, icon_button, set_button_icon
 from .translation import *  # noqa: F401,F403
 
-_TREE_ICON_SIZE = 16
+_ICON = 16
+_TREE_EVENTS = (wx.EVT_TREE_SEL_CHANGED, wx.EVT_TREE_ITEM_ACTIVATED, wx.EVT_TREE_ITEM_RIGHT_CLICK)
 
 
 class SubmenuTreeActions:
-    """What the host frame lets the tree do, beyond looking at things."""
+    """What the host frame lets the tree do; an action left None is disabled."""
 
     def __init__(
         self,
@@ -60,20 +53,31 @@ class SubmenuTreeActions:
         self.remove_member = remove_member
 
 
+def _action(method):
+    """Event handler that rescans when the method returns true."""
+    @wraps(method)
+    def handler(self, event):
+        if method(self):
+            self.Reload(force=True)
+        if hasattr(event, "Skip"):
+            event.Skip()
+    return handler
+
+
+def _assignment(member):
+    return LEXSubmenuStatusAssignedPatch if member.via == VIA_PATCH else LEXSubmenuStatusAssignedExemplar
+
+
 class SubmenuTreeDialog(wx.Dialog):
     def __init__(self, parent, virtual_dat, actions: typing.Optional[SubmenuTreeActions] = None, title=None):
-        wx.Dialog.__init__(
-            self, parent, -1, title or LEXSubmenuTreeTitle,
-            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
-        )
+        wx.Dialog.__init__(self, parent, -1, title or LEXSubmenuTreeTitle,
+                           style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self.virtual_dat = virtual_dat
         UITheme.apply_app_icon(self)
         self.actions = actions or SubmenuTreeActions()
         self._entries = {}
         self._members = {}
-        # Tearing the tree down deletes its items one by one, and each deletion
-        # fires EVT_TREE_SEL_CHANGED at a control whose C++ side is already
-        # gone. Nothing selection-related may run once this is set.
+        # Deleting items fires selection events, also on a tree whose C++ side is going away.
         self._closing = False
         self._rebuilding = False
 
@@ -94,38 +98,33 @@ class SubmenuTreeDialog(wx.Dialog):
         top.Add(self.refreshButton, 0, wx.ALIGN_CENTER_VERTICAL)
 
         self.tree = wx.TreeCtrl(
-            self, -1,
-            style=wx.TR_HAS_BUTTONS | wx.TR_HIDE_ROOT | wx.TR_LINES_AT_ROOT | wx.TR_ROW_LINES,
-        )
+            self, -1, style=wx.TR_HAS_BUTTONS | wx.TR_HIDE_ROOT | wx.TR_LINES_AT_ROOT | wx.TR_ROW_LINES)
         self.tree.SetMinSize((520, 380))
-
         self.details = wx.StaticText(self, -1, LEXSubmenuTreeDetailNone, style=wx.ST_ELLIPSIZE_END)
-        self.details.SetFont(_monospace_font(self.details.GetFont()))
+        self.details.SetFont(monospace_font(self.details.GetFont()))
         self.countText = wx.StaticText(self, -1, "")
 
         actions_row = wx.WrapSizer(wx.HORIZONTAL, wx.REMOVE_LEADING_SPACES)
-        self.newButton = wx.Button(self, -1, LEXSubmenuTreeNewChild)
-        set_button_icon(self.newButton, "plus")
-        self.exemplarButton = wx.Button(self, -1, LEXSubmenuPostCreateExemplar)
-        set_button_icon(self.exemplarButton, "pencil")
-        self.patchButton = wx.Button(self, -1, LEXSubmenuPostCreatePatch)
-        set_button_icon(self.patchButton, "list")
-        self.iconButton = wx.Button(self, -1, LEXSubmenuIconMenuItem)
-        set_button_icon(self.iconButton, "photo")
-        self.openButton = wx.Button(self, -1, LEXSubmenuTreeOpenItem)
-        set_button_icon(self.openButton, "folder-open")
-        self.removeButton = wx.Button(self, -1, LEXSubmenuTreeRemoveItem)
-        set_button_icon(self.removeButton, "trash")
-        self.copyButton = wx.Button(self, -1, LEXSubmenuTreeCopyId)
-        set_button_icon(self.copyButton, "copy")
-        for button in (self.newButton, self.exemplarButton, self.patchButton,
-                       self.iconButton, self.openButton, self.removeButton,
-                       self.copyButton):
+        self._action_buttons = []
+        for name, label, icon, handler in (
+            ("newButton", LEXSubmenuTreeNewChild, "plus", self._on_new_submenu),
+            ("exemplarButton", LEXSubmenuPostCreateExemplar, "pencil", self._on_edit_exemplars),
+            ("patchButton", LEXSubmenuPostCreatePatch, "list", self._on_create_patch),
+            ("iconButton", LEXSubmenuIconMenuItem, "photo", self._on_change_icon),
+            ("openButton", LEXSubmenuTreeOpenItem, "folder-open", self._on_open_item),
+            ("removeButton", LEXSubmenuTreeRemoveItem, "trash", self._on_remove_member),
+            ("copyButton", LEXSubmenuTreeCopyId, "copy", self._on_copy_id),
+        ):
+            button = wx.Button(self, -1, label)
+            set_button_icon(button, icon)
+            button.Bind(wx.EVT_BUTTON, handler)
+            setattr(self, name, button)
+            self._action_buttons.append((button, label, handler))
             actions_row.Add(button, 0, wx.RIGHT | wx.BOTTOM, 6)
-        footer_row = wx.BoxSizer(wx.HORIZONTAL)
-        footer_row.AddStretchSpacer(1)
-        closeButton = wx.Button(self, wx.ID_CLOSE, LEXSubmenuTreeClose)
-        footer_row.Add(closeButton, 0)
+        footer = wx.BoxSizer(wx.HORIZONTAL)
+        footer.AddStretchSpacer(1)
+        close = wx.Button(self, wx.ID_CLOSE, LEXSubmenuTreeClose)
+        footer.Add(close, 0)
 
         sizer = wx.BoxSizer(wx.VERTICAL)
         sizer.Add(top, 0, wx.EXPAND | wx.ALL, 8)
@@ -133,30 +132,21 @@ class SubmenuTreeDialog(wx.Dialog):
         sizer.Add(self.countText, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 8)
         sizer.Add(self.details, 0, wx.EXPAND | wx.ALL, 8)
         sizer.Add(actions_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
-        sizer.Add(footer_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        sizer.Add(footer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
         self.SetSizerAndFit(sizer)
         self.SetMinSize((680, 560))
 
         self.search.Bind(wx.EVT_TEXT, self._on_filter)
         self.search.Bind(wx.EVT_SEARCHCTRL_CANCEL_BTN, self._on_search_cancel)
         self.showItems.Bind(wx.EVT_CHECKBOX, self._on_filter)
-        self.bExpand.Bind(wx.EVT_BUTTON, lambda _evt: self.tree.ExpandAll())
+        self.bExpand.Bind(wx.EVT_BUTTON, lambda _: self.tree.ExpandAll())
         self.bCollapse.Bind(wx.EVT_BUTTON, self._on_collapse_all)
         self.refreshButton.Bind(wx.EVT_BUTTON, self._on_refresh)
-        self.tree.Bind(wx.EVT_TREE_SEL_CHANGED, self._on_selection)
-        self.tree.Bind(wx.EVT_TREE_ITEM_ACTIVATED, self._on_activated)
-        self.tree.Bind(wx.EVT_TREE_ITEM_RIGHT_CLICK, self._on_right_click)
-        self.newButton.Bind(wx.EVT_BUTTON, self._on_new_submenu)
-        self.exemplarButton.Bind(wx.EVT_BUTTON, self._on_edit_exemplars)
-        self.patchButton.Bind(wx.EVT_BUTTON, self._on_create_patch)
-        self.iconButton.Bind(wx.EVT_BUTTON, self._on_change_icon)
-        self.openButton.Bind(wx.EVT_BUTTON, self._on_open_item)
-        self.removeButton.Bind(wx.EVT_BUTTON, self._on_remove_member)
-        self.copyButton.Bind(wx.EVT_BUTTON, self._on_copy_id)
-        closeButton.Bind(wx.EVT_BUTTON, lambda _evt: self.Close())
+        for event_type, handler in zip(_TREE_EVENTS, (self._on_selection, self._on_activated, self._on_right_click)):
+            self.tree.Bind(event_type, handler)
+        close.Bind(wx.EVT_BUTTON, lambda _: self.Close())
         self.Bind(wx.EVT_CLOSE, self._on_close)
         self.Bind(wx.EVT_WINDOW_DESTROY, self._on_destroy)
-
         self.Reload()
 
     def _on_close(self, event):
@@ -169,27 +159,20 @@ class SubmenuTreeDialog(wx.Dialog):
         event.Skip()
 
     def _deactivate_tree_events(self):
-        """Stop native tree callbacks before wx starts deleting its children."""
         if self._closing:
             return
         self._closing = True
         tree = getattr(self, "tree", None)
         if tree is None:
             return
-        for event_type in (
-            wx.EVT_TREE_SEL_CHANGED,
-            wx.EVT_TREE_ITEM_ACTIVATED,
-            wx.EVT_TREE_ITEM_RIGHT_CLICK,
-        ):
-            try:
+        try:
+            for event_type in _TREE_EVENTS:
                 tree.Unbind(event_type)
-            except RuntimeError:
-                break
-
-    # -- data ---------------------------------------------------------------
+        except RuntimeError:
+            pass
 
     def Reload(self, force: bool = False) -> None:
-        """Rebuild model and tree. ``force`` rescans the plugins folder."""
+        """Rebuild model and tree; force rescans the plugins."""
         busy = wx.BusyCursor()
         try:
             if force:
@@ -202,54 +185,43 @@ class SubmenuTreeDialog(wx.Dialog):
         self._rebuild()
 
     def _load_icons(self):
-        """Tree image list: each submenu's own game icon where one exists.
-
-        Rebuilt only on Reload -- filtering re-inserts items but never changes
-        which icon a menu has.
-        """
-        images = wx.ImageList(_TREE_ICON_SIZE, _TREE_ICON_SIZE)
-        self._icon_root = images.Add(icon_bitmap("folder-open", _TREE_ICON_SIZE))
-        self._icon_menu = images.Add(icon_bitmap("list", _TREE_ICON_SIZE))
-        self._icon_building = images.Add(icon_bitmap("building-community", _TREE_ICON_SIZE))
-        self._icon_flora = images.Add(icon_bitmap("trees", _TREE_ICON_SIZE))
+        images = wx.ImageList(_ICON, _ICON)
+        self._icon_root, self._icon_menu, self._icon_building, self._icon_flora = (
+            images.Add(icon_bitmap(name, _ICON))
+            for name in ("folder-open", "list", "building-community", "trees"))
         self._menu_icons = {}
         for value, entry in self._entries.items():
-            if not entry.tgi:
-                continue
-            png = menu_icon_png(self.virtual_dat, entry)
+            png = menu_icon_png(self.virtual_dat, entry) if entry.tgi else None
             if not png:
                 continue
             try:
                 with Image.open(io.BytesIO(png)) as source:
-                    cell = source.convert("RGB").crop(
-                        (0, 0, min(44, source.width), min(44, source.height)))
-                    thumb = cell.resize((_TREE_ICON_SIZE, _TREE_ICON_SIZE), Image.LANCZOS)
+                    # The first of the four 44 px button states.
+                    cell = source.convert("RGB").crop((0, 0, min(44, source.width), min(44, source.height)))
+                    thumb = cell.resize((_ICON, _ICON), Image.LANCZOS)
             except Exception:
                 continue
-            wx_image = wx.Image(_TREE_ICON_SIZE, _TREE_ICON_SIZE)
-            wx_image.SetData(thumb.tobytes())
-            self._menu_icons[value] = images.Add(wx_image.ConvertToBitmap())
+            self._menu_icons[value] = images.Add(_pil_to_bitmap(thumb))
         self.tree.AssignImageList(images)
 
     def _matches(self, text: str) -> bool:
         needle = self.search.GetValue().strip().lower()
-        if not needle:
-            return True
-        return needle.replace("0x", "") in text.lower().replace("0x", "")
+        return not needle or needle.replace("0x", "") in text.lower().replace("0x", "")
 
     def _menu_label(self, entry) -> str:
         count = len(self._members.get(entry.value, ()))
         label = "%s  %s" % (entry.hex, entry.label)
-        if count:
-            label += "  (%d)" % count
-        return label
+        return label + "  (%d)" % count if count else label
 
     def _member_label(self, member) -> str:
         kind = LEXSubmenuTreeKindFlora if member.kind == "flora" else LEXSubmenuTreeKindBuilding
-        assignment = (LEXSubmenuStatusAssignedPatch if member.via == VIA_PATCH
-                      else LEXSubmenuStatusAssignedExemplar)
-        kind = "%s, %s" % (kind, assignment)
-        return "%s  [%s]" % (member.name, kind)
+        return "%s  [%s, %s]" % (member.name, kind, _assignment(member))
+
+    def _children(self, item):
+        child, cookie = self.tree.GetFirstChild(item)
+        while child.IsOk():
+            yield child
+            child, cookie = self.tree.GetNextChild(item, cookie)
 
     def _rebuild(self) -> None:
         show_items = self.showItems.GetValue()
@@ -261,8 +233,7 @@ class SubmenuTreeDialog(wx.Dialog):
         try:
             self.tree.DeleteAllItems()
             root_id = self.tree.AddRoot("")
-            self._menu_count = 0
-            self._item_count = 0
+            self._menu_count = self._item_count = 0
             for node in roots:
                 self._add_node(root_id, node, show_items)
             if not self.tree.GetChildrenCount(root_id, False):
@@ -270,10 +241,8 @@ class SubmenuTreeDialog(wx.Dialog):
             if searching:
                 self.tree.ExpandAll()
             else:
-                child, cookie = self.tree.GetFirstChild(root_id)
-                while child.IsOk():
+                for child in self._children(root_id):
                     self.tree.Expand(child)
-                    child, cookie = self.tree.GetNextChild(root_id, cookie)
         finally:
             try:
                 self.tree.Thaw()
@@ -285,8 +254,9 @@ class SubmenuTreeDialog(wx.Dialog):
         self._update_details(None)
 
     def _add_node(self, parent_id, node, show_items):
-        """Insert ``node`` (and its subtree) unless the filter excludes it all."""
-        if node.kind == KIND_MENU:
+        """Insert the subtree unless the filter excludes all of it; true when inserted."""
+        menu = node.kind == KIND_MENU
+        if menu:
             entry = node.entry
             label = self._menu_label(entry)
             self_match = self._matches("%s %s" % (entry.hex, entry.label))
@@ -295,59 +265,41 @@ class SubmenuTreeDialog(wx.Dialog):
             label = node.label
             self_match = self._matches(node.label)
             image = self._icon_root
-
         members = []
-        if show_items and node.kind == KIND_MENU:
-            members = [m for m in self._members.get(node.entry.value, ())
-                       if self_match or self._matches(m.name)]
-
-        item_id = self.tree.AppendItem(parent_id, label, image)
-        self.tree.SetItemData(item_id, (node.kind, node.entry))
-        if node.kind == KIND_MENU:
+        if show_items and menu:
+            members = [m for m in self._members.get(node.entry.value, ()) if self_match or self._matches(m.name)]
+        item = self.tree.AppendItem(parent_id, label, image)
+        self.tree.SetItemData(item, (node.kind, node.entry))
+        if menu:
             self._menu_count += 1
         elif node.kind in (KIND_ROOT, KIND_ORPHAN):
-            self.tree.SetItemBold(item_id, True)
-
-        kept = 0
-        for child in node.children:
-            kept += 1 if self._add_node(item_id, child, show_items) else 0
+            self.tree.SetItemBold(item, True)
+        kept = sum([self._add_node(item, child, show_items) for child in node.children])
         for member in members:
-            member_image = self._icon_flora if member.kind == "flora" else self._icon_building
-            member_id = self.tree.AppendItem(item_id, self._member_label(member), member_image)
-            self.tree.SetItemData(member_id, ("member", member))
+            image = self._icon_flora if member.kind == "flora" else self._icon_building
+            self.tree.SetItemData(self.tree.AppendItem(item, self._member_label(member), image), ("member", member))
             self._item_count += 1
-            kept += 1
-
-        if kept or self_match:
+        if kept or members or self_match:
             return True
-        self.tree.Delete(item_id)
-        if node.kind == KIND_MENU:
+        self.tree.Delete(item)
+        if menu:
             self._menu_count -= 1
         return False
 
-    # -- selection ----------------------------------------------------------
-
     def _selected_data(self):
+        """(kind, payload) of the selection, or (None, None)."""
         if self._closing or self._rebuilding:
             return None, None
-        # _closing only catches this dialog's own Close()/Destroy() path.
-        # On Windows the native tree control can still fire a selection
-        # event off a TreeCtrl whose C++ side is already gone (e.g. the
-        # owning frame is torn down while this modeless dialog is still
-        # open), so the call itself must be guarded too.
+        # The C++ control can be gone without this dialog having closed (owner torn down).
         try:
             item = self.tree.GetSelection()
-            if not item.IsOk():
-                return None, None
-            data = self.tree.GetItemData(item)
+            data = self.tree.GetItemData(item) if item.IsOk() else None
         except RuntimeError:
             return None, None
-        if not data:
-            return None, None
-        return data
+        return data or (None, None)
 
     def _selected_menu_id(self) -> typing.Optional[int]:
-        """Button ID to act on: the selected menu, or a selected item's menu."""
+        """The selected menu, or the menu of the selected item."""
         if self._closing or self._rebuilding:
             return None
         try:
@@ -358,80 +310,60 @@ class SubmenuTreeDialog(wx.Dialog):
                     return data[1].value
                 item = self.tree.GetItemParent(item)
         except RuntimeError:
-            return None
+            pass
         return None
 
     def _on_selection(self, event):
-        if self._closing or self._rebuilding:
-            event.Skip()
-            return
-        kind, payload = self._selected_data()
-        self._update_details((kind, payload) if kind else None)
+        if not (self._closing or self._rebuilding):
+            kind, payload = self._selected_data()
+            self._update_details((kind, payload) if kind else None)
         event.Skip()
 
     def _update_details(self, selection) -> None:
-        has_menu = False
-        if selection is None:
-            self.details.SetLabel(LEXSubmenuTreeDetailNone)
+        kind, payload = selection or (None, None)
+        if kind == KIND_MENU:
+            source = (LEXSubmenuTreeSourceBuiltin if payload.source == SOURCE_BUILTIN
+                      else payload.file_name or LEXSubmenuTreeSourceScanned)
+            text = LEXSubmenuTreeDetailMenu % (
+                menu_path(self._entries, payload.value), payload.hex,
+                "0x%08X" % payload.parent_id if payload.parent_id else "-",
+                payload.item_order, len(self._members.get(payload.value, ())), source)
+        elif kind == "member":
+            text = LEXSubmenuTreeDetailItem % (payload.name, "0x%08X, 0x%08X, 0x%08X" % payload.tgi,
+                                               _assignment(payload))
         else:
-            kind, payload = selection
-            if kind == KIND_MENU:
-                has_menu = True
-                source = LEXSubmenuTreeSourceBuiltin if payload.source == SOURCE_BUILTIN else (
-                    payload.file_name or LEXSubmenuTreeSourceScanned)
-                parent = ("0x%08X" % payload.parent_id) if payload.parent_id else "-"
-                self.details.SetLabel(LEXSubmenuTreeDetailMenu % (
-                    menu_path(self._entries, payload.value), payload.hex, parent,
-                    payload.item_order, len(self._members.get(payload.value, ())), source,
-                ))
-            elif kind == "member":
-                self.details.SetLabel(LEXSubmenuTreeDetailItem % (
-                    payload.name, "0x%08X, 0x%08X, 0x%08X" % payload.tgi,
-                    LEXSubmenuStatusAssignedPatch if payload.via == VIA_PATCH
-                    else LEXSubmenuStatusAssignedExemplar,
-                ))
-            else:
-                self.details.SetLabel(payload.label if payload is not None else LEXSubmenuTreeDetailNone)
-        menu_id = self._selected_menu_id()
+            text = payload.label if payload is not None else LEXSubmenuTreeDetailNone
+        self.details.SetLabel(text)
+        has_menu_id = self._selected_menu_id() is not None
         self.newButton.Enable(self.actions.new_submenu is not None)
-        self.exemplarButton.Enable(self.actions.edit_exemplars is not None and menu_id is not None)
-        self.patchButton.Enable(self.actions.create_patch is not None and menu_id is not None)
+        self.exemplarButton.Enable(self.actions.edit_exemplars is not None and has_menu_id)
+        self.patchButton.Enable(self.actions.create_patch is not None and has_menu_id)
         self.iconButton.Enable(self._icon_editable() is not None)
         self.openButton.Enable(self._openable() is not None)
         self.removeButton.Enable(self._removable_member() is not None)
-        self.copyButton.Enable(has_menu)
+        self.copyButton.Enable(kind == KIND_MENU)
 
     def _removable_member(self):
         if self.actions.remove_member is None:
             return None
         kind, payload = self._selected_data()
         menu_id = self._selected_menu_id()
-        if kind == "member" and menu_id is not None:
-            return (menu_id, payload)
-        return None
+        return (menu_id, payload) if kind == "member" and menu_id is not None else None
 
     def _icon_editable(self):
-        """The selected menu, if its icon lives in an editable plugin file."""
+        """The selected menu when its icon lives in a plugin file."""
         if self.actions.change_icon is None:
             return None
         kind, payload = self._selected_data()
-        if kind == KIND_MENU and payload.tgi:
-            return payload
-        return None
+        return payload if kind == KIND_MENU and payload.tgi else None
 
     def _openable(self):
-        """What "Open Exemplar" would act on: a member item, or a menu button.
-
-        Curated menus that were not found on disk have no exemplar to open.
-        """
+        """What "Open Exemplar" acts on; curated menus not found on disk have none."""
         kind, payload = self._selected_data()
-        if kind == "member" and payload.descriptor is not None and self.actions.open_descriptor:
-            return ("member", payload)
-        if kind == KIND_MENU and payload.tgi and self.actions.open_menu:
-            return (KIND_MENU, payload)
+        if (kind == "member" and payload.descriptor is not None and self.actions.open_descriptor
+                or kind == KIND_MENU and payload.tgi and self.actions.open_menu):
+            return kind, payload
         return None
-
-    # -- events -------------------------------------------------------------
 
     def _on_filter(self, event):
         self._rebuild()
@@ -439,16 +371,13 @@ class SubmenuTreeDialog(wx.Dialog):
 
     def _on_search_cancel(self, event):
         self.search.SetValue("")
-        self._rebuild()
-        event.Skip()
+        self._on_filter(event)
 
     def _on_collapse_all(self, event):
         root_id = self.tree.GetRootItem()
         if root_id.IsOk():
-            child, cookie = self.tree.GetFirstChild(root_id)
-            while child.IsOk():
+            for child in self._children(root_id):
                 self.tree.CollapseAllChildren(child)
-                child, cookie = self.tree.GetNextChild(root_id, cookie)
         event.Skip()
 
     def _on_refresh(self, event):
@@ -456,8 +385,7 @@ class SubmenuTreeDialog(wx.Dialog):
         event.Skip()
 
     def _on_activated(self, event):
-        kind, _payload = self._selected_data()
-        if kind == "member":
+        if self._selected_data()[0] == "member":
             self._on_open_item(event)
         else:
             item = event.GetItem()
@@ -468,57 +396,40 @@ class SubmenuTreeDialog(wx.Dialog):
     def _on_right_click(self, event):
         self.tree.SelectItem(event.GetItem())
         menu = wx.Menu()
-        ids = {}
-        for label, handler, enabled in (
-            (LEXSubmenuTreeNewChild, self._on_new_submenu, self.actions.new_submenu is not None),
-            (LEXSubmenuPostCreateExemplar, self._on_edit_exemplars,
-             self.actions.edit_exemplars is not None and self._selected_menu_id() is not None),
-            (LEXSubmenuPostCreatePatch, self._on_create_patch,
-             self.actions.create_patch is not None and self._selected_menu_id() is not None),
-            (LEXSubmenuIconMenuItem, self._on_change_icon, self._icon_editable() is not None),
-            (LEXSubmenuTreeOpenItem, self._on_open_item, self.openButton.IsEnabled()),
-            (LEXSubmenuTreeRemoveItem, self._on_remove_member, self.removeButton.IsEnabled()),
-            (LEXSubmenuTreeCopyId, self._on_copy_id, self.copyButton.IsEnabled()),
-        ):
-            item_id = wx.NewIdRef()
-            item = menu.Append(item_id, label)
-            item.Enable(bool(enabled))
-            ids[int(item_id)] = handler
-            self.Bind(wx.EVT_MENU, handler, id=item_id)
+        for button, label, handler in self._action_buttons:
+            item = menu.Append(wx.ID_ANY, label)
+            item.Enable(button.IsEnabled())
+            self.Bind(wx.EVT_MENU, handler, id=item.GetId())
         self.PopupMenu(menu)
         menu.Destroy()
 
-    def _on_new_submenu(self, event):
+    @_action
+    def _on_new_submenu(self):
         if self.actions.new_submenu is not None:
             self.actions.new_submenu(self._selected_menu_id())
-            self.Reload(force=True)
-        if hasattr(event, "Skip"):
-            event.Skip()
+            return True
 
-    def _on_edit_exemplars(self, event):
+    def _call_on_menu(self, callback):
         menu_id = self._selected_menu_id()
-        if self.actions.edit_exemplars is not None and menu_id is not None:
-            self.actions.edit_exemplars(menu_id)
-            self.Reload(force=True)
-        if hasattr(event, "Skip"):
-            event.Skip()
+        if callback is not None and menu_id is not None:
+            callback(menu_id)
+            return True
 
-    def _on_create_patch(self, event):
-        menu_id = self._selected_menu_id()
-        if self.actions.create_patch is not None and menu_id is not None:
-            self.actions.create_patch(menu_id)
-            self.Reload(force=True)
-        if hasattr(event, "Skip"):
-            event.Skip()
+    @_action
+    def _on_edit_exemplars(self):
+        return self._call_on_menu(self.actions.edit_exemplars)
 
-    def _on_change_icon(self, event):
+    @_action
+    def _on_create_patch(self):
+        return self._call_on_menu(self.actions.create_patch)
+
+    @_action
+    def _on_change_icon(self):
         menu = self._icon_editable()
-        if menu is not None and self.actions.change_icon(menu):
-            self.Reload(force=True)
-        if hasattr(event, "Skip"):
-            event.Skip()
+        return menu is not None and self.actions.change_icon(menu)
 
-    def _on_open_item(self, event):
+    @_action
+    def _on_open_item(self):
         target = self._openable()
         if target is not None:
             kind, payload = target
@@ -526,31 +437,24 @@ class SubmenuTreeDialog(wx.Dialog):
                 self.actions.open_descriptor(payload.descriptor)
             else:
                 self.actions.open_menu(payload.tgi)
-        if hasattr(event, "Skip"):
-            event.Skip()
 
-    def _on_remove_member(self, event):
+    @_action
+    def _on_remove_member(self):
         target = self._removable_member()
-        if target is not None:
-            menu_id, member = target
-            if self.actions.remove_member(menu_id, member):
-                self.Reload(force=True)
-        if hasattr(event, "Skip"):
-            event.Skip()
+        return target is not None and self.actions.remove_member(*target)
 
-    def _on_copy_id(self, event):
+    @_action
+    def _on_copy_id(self):
         kind, payload = self._selected_data()
         if kind == KIND_MENU and wx.TheClipboard.Open():
             try:
                 wx.TheClipboard.SetData(wx.TextDataObject(payload.hex))
             finally:
                 wx.TheClipboard.Close()
-        if hasattr(event, "Skip"):
-            event.Skip()
 
 
 def open_submenu_tree(parent, virtual_dat, actions: typing.Optional[SubmenuTreeActions] = None):
-    """Show the tree, reusing the window if it is already open on ``parent``."""
+    """Show the tree, reusing the window already open on parent."""
     existing = getattr(parent, "_submenu_tree_dialog", None)
     if existing:
         try:
@@ -559,26 +463,24 @@ def open_submenu_tree(parent, virtual_dat, actions: typing.Optional[SubmenuTreeA
             return existing
         except RuntimeError:  # the C++ side is gone
             pass
-    dlg = SubmenuTreeDialog(parent, virtual_dat, actions=actions)
+    dialog = SubmenuTreeDialog(parent, virtual_dat, actions=actions)
     try:
-        parent._submenu_tree_dialog = dlg
+        parent._submenu_tree_dialog = dialog
     except AttributeError:
         pass
 
-    def _forget(event):
-        # Bound after the dialog's own EVT_CLOSE handler, so this one runs
-        # first: set the flag here too or the selection events the imminent
-        # Destroy() fires would still reach a half-dead tree.
-        dlg._deactivate_tree_events()
+    def forget(event):
+        # Runs before the dialog's own close handler, so deactivate here too.
+        dialog._deactivate_tree_events()
         try:
-            if getattr(parent, "_submenu_tree_dialog", None) is dlg:
+            if getattr(parent, "_submenu_tree_dialog", None) is dialog:
                 parent._submenu_tree_dialog = None
         except AttributeError:
             pass
         event.Skip()
-        dlg.Destroy()
+        dialog.Destroy()
 
-    dlg.Bind(wx.EVT_CLOSE, _forget)
-    _centre_on_top_level(dlg, parent)
-    dlg.Show()
-    return dlg
+    dialog.Bind(wx.EVT_CLOSE, forget)
+    centre_on_top_level(dialog, parent)
+    dialog.Show()
+    return dialog
